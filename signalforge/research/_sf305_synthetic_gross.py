@@ -81,7 +81,9 @@ def _ratio_value(top: int, bottom: int) -> dict[str, str]:
     return {"status": "DEFINED", "value": _ratio(Decimal(top), Decimal(bottom))}
 
 
-def _cutoff(document: bytes, source: bytes, strict: bytes) -> tuple[dict[str, object], dict[str, Any]]:
+def _cutoff(
+    document: bytes, source: bytes, strict: bytes,
+) -> tuple[dict[str, object], dict[str, Any]]:
     """Use original persisted v2, never an in-memory runner or OOS projection."""
     disposition = verify_v2_structure(
         document, source, strict, science_scope="IS",
