@@ -3,6 +3,7 @@
 The handcrafted cutoff oracles are independent unit-level economic checks;
 mocked-systemd composition is not a real guarded-host operational proof.
 """
+
 from __future__ import annotations
 
 import json
