@@ -17,7 +17,6 @@ from scripts import sf296_guarded_v2 as guard
 from scripts import sf305_synthetic_gross as cli
 from signalforge.research import _sf305_synthetic_gross as sf
 
-
 START = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
 SPLIT = START + timedelta(hours=5)
 
