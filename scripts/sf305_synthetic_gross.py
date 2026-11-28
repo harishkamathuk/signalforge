@@ -16,11 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from signalforge.research._sf305_synthetic_gross import (  # noqa: E402
-    DENIAL,
-    owner_status,
-    safe_report,
-)
+from signalforge.research._sf305_synthetic_gross import DENIAL, owner_status, safe_report  # noqa: E402
+
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
