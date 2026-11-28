@@ -1,0 +1,217 @@
+"""SF-305 synthetic-only paired gross-R implementation and safety tests.
+
+The handcrafted cutoff oracles are independent unit-level economic checks;
+mocked-systemd composition is not a real guarded-host operational proof.
+"""
+from __future__ import annotations
+
+import json
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import sf296_guarded_v2 as guard
+from scripts import sf305_synthetic_gross as cli
+from signalforge.research import _sf305_synthetic_gross as sf
+
+
+START = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
+SPLIT = START + timedelta(hours=5)
+
+
+def _hand_record(index: int, r: str = "0.25") -> dict[str, object]:
+    signal = START + timedelta(minutes=5 * (index + 1))
+    entry = signal + timedelta(minutes=1)
+    exit_at = entry + timedelta(minutes=1)
+    return {
+        "signal_interval_end": signal.isoformat(),
+        "terminal_event_bucket": exit_at.isoformat(),
+        "entry_bucket": entry.isoformat(),
+        "exit_bucket": exit_at.isoformat(),
+        "state": "CLOSED",
+        "reason": "TARGET" if not r.startswith("-") else "STOP",
+        "r": r,
+        "holding_span_1m_buckets": 1,
+    }
+
+
+def _cutoff_fixture(
+    count: int, r: str = "0.25", *,
+    unresolved: int = 0, blocked: int = 0,
+) -> dict[str, object]:
+    rows = [_hand_record(i, r) for i in range(count)]
+    for i in range(unresolved):
+        signal = SPLIT - timedelta(minutes=5 * (unresolved - i))
+        entry = signal + timedelta(minutes=1)
+        # Synthetic hand-oracle final OOS terminal is deliberately ignored.
+        rows.append({
+            "signal_interval_end": signal.isoformat(),
+            "terminal_event_bucket": (SPLIT + timedelta(minutes=i)).isoformat(),
+            "entry_bucket": entry.isoformat(),
+            "exit_bucket": (SPLIT + timedelta(minutes=i)).isoformat(),
+            "state": "CLOSED",
+            "reason": "TARGET",
+            "r": "10",
+            "holding_span_1m_buckets": 1,
+        })
+    return {
+        "manifest": {
+            "session_and_window": {
+                "is_start": START.isoformat(), "oos_start": SPLIT.isoformat(),
+            },
+            "fills": {"profile_id": "REFERENCE_RAW"},
+        },
+        "result": {
+            "is_observed": 60,
+            "outcomes": rows,
+            "blocked_decisions": [
+                {"interval_end": (START + timedelta(minutes=5 * (i + 1))).isoformat()}
+                for i in range(blocked)
+            ],
+        },
+    }
+
+
+def _hand_cutoff(monkeypatch, fixture: dict[str, object]) -> dict[str, object]:
+    monkeypatch.setattr(sf, "verify_v2_structure", lambda *a, **kw: "COMPLETE")
+    monkeypatch.setattr(sf, "_decode_canonical", lambda *_: fixture)
+    row, _ = sf._cutoff(b"synthetic", b"source", b"strict")
+    return row
+
+
+@pytest.mark.parametrize("r,expected", [
+    ("0.25", "POSITIVE_CONDITIONAL_SCREEN"),
+    ("0.249", "INCONCLUSIVE"),
+    ("-0.5", "NEGATIVE_CONDITIONAL_SCREEN"),
+])
+def test_independent_30_closed_and_mean_boundaries(monkeypatch, r, expected):
+    row = _hand_cutoff(monkeypatch, _cutoff_fixture(30, r))
+    assert row["population"]["A"] == 30
+    assert row["population"]["T"] == 30
+    assert row["population"]["C"] == 30
+    assert row["gross_r"]["average_r_expectancy"] == {
+        "status": "DEFINED", "value": r,
+    }
+    assert sf._classify([row, row]) == expected
+
+
+def test_cutoff_ignores_eventual_oos_closed_and_terminal_at_split(monkeypatch):
+    fixture = _cutoff_fixture(30, "0.25", unresolved=10, blocked=10)
+    row = _hand_cutoff(monkeypatch, fixture)
+    pop = row["population"]
+    assert (pop["A"], pop["B"], pop["T"], pop["C"]) == (40, 10, 50, 30)
+    assert pop["U_open"] == 10 and pop["U_armed"] == 0
+    assert pop["unresolved_fraction"] == {"status": "DEFINED", "value": "0.25"}
+    assert pop["blocked_fraction"] == {"status": "DEFINED", "value": "0.2"}
+    assert sf._classify([row, row]) == "POSITIVE_CONDITIONAL_SCREEN"
+    # No future outcome P&L, terminal status or signal IDs appear in the row.
+    assert "10" not in json.dumps(row["gross_r"]["average_r_expectancy"])
+    # A terminal exactly at the split must be censored, never IS-contained.
+    fixture["result"]["outcomes"][-1]["terminal_event_bucket"] = SPLIT.isoformat()
+    row2 = _hand_cutoff(monkeypatch, fixture)
+    assert row2["population"] == pop
+    assert row2["gross_r"] == row["gross_r"]
+
+
+def test_blocked_boundary_and_empty_undefined(monkeypatch):
+    good = _hand_cutoff(monkeypatch, _cutoff_fixture(30, "0.25", blocked=10))
+    assert good["population"]["blocked_fraction"]["value"] == "0.25"
+    assert sf._classify([good, good]) == "POSITIVE_CONDITIONAL_SCREEN"
+    over = _hand_cutoff(monkeypatch, _cutoff_fixture(30, "0.25", blocked=11))
+    assert sf._classify([good, over]) == "INCONCLUSIVE"
+    zero = _hand_cutoff(monkeypatch, _cutoff_fixture(0))
+    assert zero["gross_r"]["average_r_expectancy"] == {
+        "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES",
+    }
+    assert zero["population"]["blocked_fraction"]["status"] == "UNDEFINED"
+    assert sf._classify([zero, zero]) == "INCONCLUSIVE"
+
+
+def test_both_raw_required_and_discordant_screens(monkeypatch):
+    ref = _hand_cutoff(monkeypatch, _cutoff_fixture(30, "0.5"))
+    adv = _hand_cutoff(monkeypatch, _cutoff_fixture(30, "-0.5"))
+    assert sf._classify([ref, adv]) == "MIXED"
+    with pytest.raises(sf.SyntheticBlocked):
+        sf._classify([ref])
+
+
+def test_missing_science_never_yields_partial_gross(monkeypatch):
+    def not_qualified(*args, **kwargs):
+        return "WITHHELD"
+    monkeypatch.setattr(sf, "verify_v2_structure", not_qualified)
+    monkeypatch.setattr(sf, "_decode_canonical", lambda *_: _cutoff_fixture(30))
+    with pytest.raises(sf.ScienceUnqualified):
+        sf._cutoff(b"result", b"source", b"strict")
+
+
+def test_public_denial_on_authentication_and_unqualified_sources(
+    monkeypatch, tmp_path: Path,
+):
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(sf.os, "geteuid", lambda: tmp_path.stat().st_uid + 1)
+    assert sf.safe_report(tmp_path) == sf.DENIAL
+    assert sf.owner_status(tmp_path) == sf.DENIAL
+    monkeypatch.setattr(sf.os, "geteuid", lambda: tmp_path.stat().st_uid)
+    monkeypatch.setattr(sf, "project_paired", lambda *a: (_ for _ in ()).throw(
+        sf.ScienceUnqualified("INTERNAL_PRIVATE_REASON"),
+    ))
+    assert sf.owner_status(tmp_path) == {
+        "contract": sf.STATUS_CONTRACT, "status": "SCIENCE_UNQUALIFIED",
+    }
+    assert sf.safe_report(tmp_path) == sf.DENIAL
+
+
+def test_cli_no_external_source_or_recipient_and_generic_denial(capsys):
+    assert cli.main(["--run-paired", "--root", "/not-real", "--source", "/protected"]) == 1
+    assert json.loads(capsys.readouterr().out) == sf.DENIAL
+    assert cli.main(["--report", "--root", "/not-real", "--recipient", "owner"]) == 1
+    assert json.loads(capsys.readouterr().out) == sf.DENIAL
+
+
+def test_paired_real_saved_bytes_with_mocked_systemd_only(
+    monkeypatch, tmp_path: Path,
+):
+    """Real frozen runner, two producers, original v2 and parent+worker T2.
+
+    This mocks only systemd cgroup launching; no claim of actual guarded host
+    execution is made by this CI test.
+    """
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(guard, "_checkout", lambda: "synthetic-sf305-test-revision")
+    monkeypatch.setattr(guard, "_limits", lambda: None)
+    monkeypatch.setattr(guard, "_command", lambda *a: ["mock-synthetic-scope"])
+    monkeypatch.setattr(guard, "_stop", lambda *_: True)
+
+    def simulate_worker(command, **_kwargs):
+        assert command == ["mock-synthetic-scope"]
+        marker = json.loads((tmp_path / guard.MARKER).read_bytes())
+        guard._worker(tmp_path, marker["profile"], marker["attempt"])
+        return SimpleNamespace(returncode=0)
+
+    with monkeypatch.context() as context:
+        context.setattr(guard.subprocess, "run", simulate_worker)
+        report = sf.run_paired(tmp_path)
+    assert report["status"] == "IS_ONLY_QUALIFIED"
+    assert report["classification"] == "INCONCLUSIVE"
+    assert [p["profile_id"] for p in report["profiles"]] == list(guard.PROFILES)
+    assert report["oos"] == "SEALED"
+    assert "adjusted_r" not in json.dumps(report)
+    assert "funding_events" not in json.dumps(report)
+    for profile in guard.PROFILES:
+        name = guard._name(profile, 1)
+        assert (tmp_path / name / guard.WORKER_RECEIPT).exists()
+        assert (tmp_path / (name + ".complete.json")).exists()
+        assert guard._verify_set(tmp_path, name) == "COMPLETE"
+    assert sf.project_paired(tmp_path) == report
+    assert sf.owner_status(tmp_path)["status"] == "COMPLETE"
+
+    # A one-byte corrupt saved source, without changing T2 receipt, denies all
+    # economics despite the other RAW profile being intact.
+    path = tmp_path / guard._name(guard.PROFILES[1], 1) / guard.FILES[0]
+    path.write_bytes(path.read_bytes() + b" ")
+    assert sf.safe_report(tmp_path) == sf.DENIAL
+    assert sf.owner_status(tmp_path)["status"] == "DENIED"
+    assert not (tmp_path / guard.MARKER).exists()
