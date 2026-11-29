@@ -106,6 +106,12 @@ def test_offline_diagnostic_bridge_preserves_unrounded_raw_prices(
     assert evidence.dataset.bars[0].open.value == Decimal("100.03")
     assert "UNQUALIFIED_HISTORICAL_METADATA" in evidence.dataset.manifest.limitations
     assert not (protected / "canonical-dataset.json").exists()
+    # Canonical 0-defect counts plus a synthetic audit marker do not satisfy
+    # SF308's independently pinned full-year original-source admission.
+    from signalforge.research.sf308_historical_identity import require_original_lineage
+
+    with pytest.raises(ValueError, match="original source lineage NOT PROVEN"):
+        require_original_lineage(evidence)
     assert evidence.historical_lineage == {
         "source_generation": "generation-0001",
         "independent_audit_sha256": "a" * 64,
