@@ -138,6 +138,35 @@ def test_sf308_protected_mode_denied_before_loader_or_operator(
     assert not any(root.iterdir())
 
 
+
+def test_sf308_operator_public_projection_is_is_only_and_denial_has_no_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    _all_four(root)
+    assert op.main(["--compare-synthetic", "--root", str(root)]) == 0
+    published = json.loads(capsys.readouterr().out)
+    assert published["status"] == "NON_ECONOMIC_EVIDENCE_VERIFIED"
+    assert published["diagnostic_tier"] == "SYNTHETIC_TEST_ONLY"
+    assert published["oos"] == "SEALED"
+    assert published["economic_release"] == "WITHHELD"
+    assert set(published["is_non_economic_counts"]) == set(PROFILES)
+    assert all(x not in json.dumps(published) for x in (
+        "gross_r", "exit_price", "entry_price", "signal_interval_start",
+        "oos_observed", "TARGET", "STOP",
+    ))
+
+    original = root / op._name(POLICIES[0], PROFILES[0]) / "scenario-result.json"
+    original.write_bytes(original.read_bytes() + b"forged")
+    assert op.main(["--compare-synthetic", "--root", str(root)]) == 1
+    denial = json.loads(capsys.readouterr().out)
+    assert denial["status"] == "VALIDATION_BLOCKED"
+    assert "is_non_economic_counts" not in denial
+    assert "diagnostic_tier" not in denial
+
+
 def test_sf308_science_insufficient_must_withhold_all_four(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
