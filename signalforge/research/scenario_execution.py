@@ -30,6 +30,7 @@ from signalforge.domain.provenance import RunIdentity
 from signalforge.domain.signals import Signal
 from signalforge.research import audited_source_slice_v1 as sf260_slice
 from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
     FROZEN_ORIGINAL_AUDIT_SHA256,
     FROZEN_PROVISIONAL_REPORT_SHA256,
     RawDiagnosticSource,
@@ -252,6 +253,8 @@ class ScenarioResearchRequest:
                 or original["source_diagnostic_id"]
                 != FROZEN_PROVISIONAL_REPORT_SHA256
                 or original["source_generation"] != "generation-0001"
+                or original["dataset_content_hash"]
+                != FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
                 or original["dataset_content_hash"]
                 != self.source.dataset.content_hash
             ):
