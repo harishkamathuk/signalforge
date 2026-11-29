@@ -269,7 +269,7 @@ def _frozen_strategy_wave_request(profile: str, revision: str, original):
         request, source=source, synthetic_fixture_identity="synthetic-sf305-wave-v1",
         oos_start=start + timedelta(minutes=6250), measured_end=end,
         resources=replace(
-            request.resources, max_bars=2500, max_events=6000,
+            request.resources, max_bars=8000, max_events=6000,
             max_outcomes=2500, max_trace_records=12000,
         ),
     )
