@@ -123,7 +123,7 @@ def test_blocked_boundary_and_empty_undefined(monkeypatch):
     assert sf._classify([good, over]) == "INCONCLUSIVE"
     zero = _hand_cutoff(monkeypatch, _cutoff_fixture(0))
     assert zero["gross_r"]["average_r_expectancy"] == {
-        "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES",
+        "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES", "value": None,
     }
     assert zero["population"]["blocked_fraction"]["status"] == "UNDEFINED"
     assert sf._classify([zero, zero]) == "INCONCLUSIVE"
