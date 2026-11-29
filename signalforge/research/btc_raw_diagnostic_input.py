@@ -43,6 +43,10 @@ FROZEN_PROVISIONAL_REPORT_SHA256 = (
 FROZEN_FIVE_MINUTE_CLOSE_SHA256 = (
     "0787429a8203913b08b954c40d8dc57a0bad0be4b367a7d39580cdaf311733b8"
 )
+# Independently retained SF-088 generation-0001 original-source audit digest.
+FROZEN_ORIGINAL_AUDIT_SHA256 = (
+    "cecc741b67e394e93fa73d578c6c710a806c46b8a26712830d508048de8269e7"
+)
 
 
 @dataclass(frozen=True, slots=True)
