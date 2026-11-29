@@ -36,13 +36,15 @@ def main(argv: list[str] | None = None) -> int:
     modes.add_argument("--owner-status", action="store_true")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--attempt", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--case", choices=("flat-v1", "gain-v1", "loss-v1"),
+                        default="flat-v1")
     try:
         args = parser.parse_args(argv)
         if args.owner_status:
-            record: dict[str, object] = owner_status(args.root, args.attempt)
+            record: dict[str, object] = owner_status(args.root, args.attempt, args.case)
         else:
             record = safe_report(
-                args.root, args.attempt, execute=args.run_paired,
+                args.root, args.attempt, args.case, execute=args.run_paired,
             )
     except Exception:
         record = dict(DENIAL)
