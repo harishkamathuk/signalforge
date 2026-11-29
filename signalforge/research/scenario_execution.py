@@ -97,14 +97,14 @@ _REGISTERED_RULES = (
 _OLHC_RULES = (VersionedRule("OPEN_LOW_HIGH_CLOSE", "1.0.0-proposal"),
                *_REGISTERED_RULES[1:])
 
-_SCENARIO_CALCULATIONS = {
+_SCENARIO_CALCULATIONS = MappingProxyType({
     ("BTC_OHLC_PATH_V1", "0.1.0-proposal"): (
         _REGISTERED_RULES, "btc-ohlc-path-scenario-v1",
     ),
     ("BTC_OLHC_PATH_V1", "0.1.0-proposal"): (
         _OLHC_RULES, "btc-olhc-path-scenario-v1",
     ),
-}
+})
 
 
 @dataclass(frozen=True, slots=True)
