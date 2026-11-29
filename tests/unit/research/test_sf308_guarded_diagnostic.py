@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import sf308_guarded_diagnostic as op
+from signalforge.research.scenario_reportability import ReportabilityError
 from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
 from signalforge.research.sf308_is_comparison import compare_saved_is_only
 
@@ -90,7 +91,7 @@ def test_sf308_t2_receipt_tamper_and_missing_set_fail_closed(
     file = root / name / "scenario-result.json"
     before = file.read_bytes()
     file.write_bytes(before + b"\n")
-    with pytest.raises((op.AdmissionBlocked, op.guard.OperatorBlocked)):
+    with pytest.raises(ReportabilityError, match="NONCANONICAL_SAVED_BYTES"):
         op._compare(root, op.FIXTURE_KIND)
     file.write_bytes(before)
     ack = root / (name + ".complete.json")
