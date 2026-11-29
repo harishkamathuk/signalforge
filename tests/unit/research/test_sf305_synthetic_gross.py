@@ -389,12 +389,12 @@ def test_same_is_different_admissible_oos_has_identical_actual_path_research(
             patch.setattr(guard, "_stop", lambda *_: True)
             patch.setattr(
                 guard, "_fixture_and_request",
-                lambda profile, revision: _oos_variant_request(
+                lambda profile, revision, upward=upward: _oos_variant_request(
                     profile, revision, original, upward=upward,
                 ),
             )
 
-            def simulate_worker(command, **_kwargs):
+            def simulate_worker(command, *, root=root, **_kwargs):
                 assert command == ["mock-synthetic-scope"]
                 marker = json.loads((root / guard.MARKER).read_bytes())
                 guard._worker(root, marker["profile"], marker["attempt"])
