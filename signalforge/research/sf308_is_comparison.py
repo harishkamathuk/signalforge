@@ -13,7 +13,11 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Any, cast
 
+from signalforge.research.historical_execution import (
+    HistoricalExecutionAssumptionProfile,
+)
 from signalforge.research.prospective_saved_verifier import verify_v2_structure
+from signalforge.research.scenario_execution import ScenarioAssumptionSet
 from signalforge.research.scenario_reportability import (
     _decode_canonical,
     _items,
@@ -158,9 +162,21 @@ def _checked_set(key: tuple[str, str], evidence: SavedSet, revision: str,
         "btc-ohlc-path-scenario-v1" if policy == POLICIES[0]
         else "btc-olhc-path-scenario-v1"
     )
+    registered = (
+        ScenarioAssumptionSet.btc_ohlc_path_v1()
+        if policy == POLICIES[0]
+        else ScenarioAssumptionSet.btc_olhc_path_v1()
+    )
+    approved_fill = (
+        HistoricalExecutionAssumptionProfile.reference_raw()
+        if profile == PROFILES[0]
+        else HistoricalExecutionAssumptionProfile.adverse_raw()
+    )
     _require(
-        assumed.get("scenario_id") == policy
-        and fill.get("profile_id") == profile
+        assumed == {
+            **registered.mapping(), "semantic_hash": registered.semantic_hash,
+        }
+        and fill == approved_fill.semantic_mapping()
         and mode.get("simulator") == expected_calc
         and implementation.get("scenario_calculation_version") == expected_calc
         and implementation.get("revision") == revision
