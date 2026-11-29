@@ -418,3 +418,59 @@ def test_same_is_different_admissible_oos_has_identical_actual_path_research(
     assert reports[0] == reports[1]
     assert reports[0]["oos"] == "SEALED"
     assert "adjusted_r" not in json.dumps(reports[0])
+
+
+def test_closed_versioned_selector_rejects_untrusted_source_cases():
+    """Do not infer source admission from an arbitrary case string or path."""
+    import pytest
+
+    for case in ("flat-v1", "gain-v1", "loss-v1"):
+        request = guard._selected_request(
+            "REFERENCE_RAW", "synthetic-review-revision", case,
+        )
+        binding = guard._source_binding(request)
+        assert binding["source_digest"] == request.source.dataset.content_hash
+        assert binding["fixture_identity"] == request.synthetic_fixture_identity
+        assert request.source.execution_valid is False
+        assert "SYNTHETIC_TEST_ONLY" in request.source.dataset.manifest.limitations
+    for case in ("", "source.json", "../protected", "SF088_HISTORICAL", "gain-v2"):
+        with pytest.raises(guard.OperatorBlocked):
+            guard._selected_request("REFERENCE_RAW", "revision", case)
+
+
+def test_fixed_case_identity_and_receipt_binding_fail_closed(
+    monkeypatch, tmp_path: Path,
+):
+    """Parent/worker real saved evidence and T2, with mocked OS scope only."""
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(guard, "_checkout", lambda: "synthetic-case-binding-revision")
+    monkeypatch.setattr(guard, "_limits", lambda: None)
+    monkeypatch.setattr(guard, "_command", lambda *args: ["mock-scope"])
+    monkeypatch.setattr(guard, "_stop", lambda *_: True)
+
+    def worker(command, **_kwargs):
+        assert command == ["mock-scope"]
+        marker = json.loads((tmp_path / guard.MARKER).read_bytes())
+        guard._worker(
+            tmp_path, marker["profile"], marker["attempt"], marker["case"],
+        )
+        return SimpleNamespace(returncode=0)
+
+    with monkeypatch.context() as context:
+        context.setattr(guard.subprocess, "run", worker)
+        assert guard._parent(tmp_path, "REFERENCE_RAW", 1, "flat-v1") == "COMPLETE"
+    name = guard._name("REFERENCE_RAW", 1)
+    ack_path = tmp_path / (name + ".complete.json")
+    ack = json.loads(ack_path.read_bytes())
+    assert ack["case"] == "flat-v1"
+    assert ack["case_version"] == "sf305-synthetic-fixture-case-v1"
+    assert ack["source_binding"]["fixture_identity"] == "synthetic-sf296-flat-v1"
+    assert guard._verify_set(tmp_path, name) == "COMPLETE"
+    assert sf.safe_report(tmp_path) == sf.DENIAL  # second RAW profile absent
+
+    # Replacing only owner-settable ack case is detected before any economics.
+    ack["case"] = "loss-v1"
+    ack_path.write_text(json.dumps(ack) + "\n", encoding="utf-8")
+    with pytest.raises(guard.OperatorBlocked):
+        guard._verify_set(tmp_path, name)
+    assert sf.safe_report(tmp_path) == sf.DENIAL
