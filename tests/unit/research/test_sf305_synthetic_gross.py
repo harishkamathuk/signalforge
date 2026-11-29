@@ -335,3 +335,79 @@ def test_frozen_btc_strategy_wave_through_actual_parent_worker_producers(
     assert report["oos"] == "SEALED"
     assert all(guard._verify_set(tmp_path, guard._name(p, 1)) == "COMPLETE"
                for p in guard.PROFILES)
+
+
+def _oos_variant_request(profile: str, revision: str, original, *, upward: bool):
+    """Change only fictional postcutoff 1m OHLC; source/strict stay independent."""
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from signalforge.domain.money import Price
+    from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+    from signalforge.research.historical_bars import HistoricalBarDataset
+
+    request = original(profile, revision)
+    delta = Decimal("0.003") if upward else Decimal("-0.003")
+    start = request.oos_start
+    bars = []
+    for original_bar in request.source.dataset.bars:
+        if original_bar.interval.start < start:
+            bars.append(original_bar)
+            continue
+        minute = int(
+            (original_bar.interval.start - start) / timedelta(minutes=1)
+        )
+        opened = Decimal("100") + delta * minute
+        closed = opened + delta
+        bars.append(replace(
+            original_bar, open=Price(opened), close=Price(closed),
+            high=Price(max(opened, closed) + Decimal("0.05")),
+            low=Price(min(opened, closed) - Decimal("0.05")),
+        ))
+    ds = request.source.dataset
+    fixture = "synthetic-sf305-oos-up-v1" if upward else "synthetic-sf305-oos-down-v1"
+    source = RawDiagnosticSource(HistoricalBarDataset(ds.manifest, tuple(bars)), fixture)
+    return replace(
+        request, source=source, synthetic_fixture_identity=fixture,
+    )
+
+
+def test_same_is_different_admissible_oos_has_identical_actual_path_research(
+    monkeypatch, tmp_path: Path,
+):
+    """Two genuine guarded-parent/producer/v2/T2 paths, mocked OS scope only."""
+    original = guard._fixture_and_request
+    reports = []
+    source_sha = []
+    for upward in (True, False):
+        root = tmp_path / ("up" if upward else "down")
+        root.mkdir(mode=0o700)
+        with monkeypatch.context() as patch:
+            patch.setattr(guard, "_checkout", lambda: "synthetic-sf305-oos-pair-revision")
+            patch.setattr(guard, "_limits", lambda: None)
+            patch.setattr(guard, "_command", lambda *args: ["mock-synthetic-scope"])
+            patch.setattr(guard, "_stop", lambda *_: True)
+            patch.setattr(
+                guard, "_fixture_and_request",
+                lambda profile, revision: _oos_variant_request(
+                    profile, revision, original, upward=upward,
+                ),
+            )
+
+            def simulate_worker(command, **_kwargs):
+                assert command == ["mock-synthetic-scope"]
+                marker = json.loads((root / guard.MARKER).read_bytes())
+                guard._worker(root, marker["profile"], marker["attempt"])
+                return SimpleNamespace(returncode=0)
+
+            patch.setattr(guard.subprocess, "run", simulate_worker)
+            reports.append(sf.run_paired(root))
+            source_sha.append(
+                (root / guard._name("REFERENCE_RAW", 1)
+                 / "scenario-result.json").read_bytes()
+            )
+    # The canonical full-run bytes differ; the permitted IS report does not.
+    assert source_sha[0] != source_sha[1]
+    assert reports[0] == reports[1]
+    assert reports[0]["oos"] == "SEALED"
+    assert "adjusted_r" not in json.dumps(reports[0])
