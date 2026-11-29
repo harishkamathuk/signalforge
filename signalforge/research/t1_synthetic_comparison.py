@@ -7,7 +7,7 @@ or selection of a preferred path is permitted by this module.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from signalforge.research.scenario_execution import (
     ScenarioMethodStatus,
@@ -24,7 +24,7 @@ def _require(ok: bool, message: str) -> None:
 
 
 def _identity(result: ScenarioResearchResult) -> dict[str, Any]:
-    manifest = result.manifest.mapping()
+    manifest = cast(dict[str, Any], result.manifest.mapping())
     assumptions = manifest["assumptions"]
     _require(isinstance(assumptions, dict), "assumption identity")
     _require(assumptions["scenario_id"] in _POLICIES, "registered policy")
@@ -82,6 +82,8 @@ def _population(
     signals: dict[tuple[str, str], str] = {}
     entered = 0
     for outcome in result.outcomes:
+        if outcome.signal_interval_start is None or outcome.signal_interval_end is None:
+            raise ValueError("T1 comparison WITHHELD: missing source signal interval")
         key = (outcome.signal_interval_start.isoformat(),
                outcome.signal_interval_end.isoformat())
         _require(key not in signals, "duplicate source signal interval")
@@ -101,16 +103,16 @@ def _population(
         _require(key not in signals, "blocked and created same source signal")
         signals[key] = "BLOCKED"
     created = len(result.outcomes)
-    blocked = len(result.blocked_decisions)
+    blocked_count = len(result.blocked_decisions)
     return {
-        "source_actionable_signals": created + blocked,
+        "source_actionable_signals": created + blocked_count,
         "created_opportunities": created,
-        "blocked_actionable_signals": blocked,
+        "blocked_actionable_signals": blocked_count,
         "modeled_entries": entered,
         **counts,
         "right_censored": counts["OPEN"] + counts["ARMED"],
         "opportunity_denominator": created,
-        "signal_denominator": created + blocked,
+        "signal_denominator": created + blocked_count,
     }, signals
 
 
