@@ -513,3 +513,17 @@ def test_guarded_worker_rejects_tampered_case_or_source_binding(
     assert not (tmp_path / name).exists()
     assert not (tmp_path / (name + ".complete.json")).exists()
     assert sf.safe_report(tmp_path) == sf.DENIAL
+
+
+def test_verify_rejects_explicit_case_parameter_instead_of_ignoring_it(
+    tmp_path: Path, capsys,
+):
+    """Verification discovers authenticated case from T2, not caller assertions."""
+    tmp_path.chmod(0o700)
+    status = guard.main([
+        "--verify", "--root", str(tmp_path),
+        "--profile", "REFERENCE_RAW", "--attempt", "1",
+        "--case", "loss-v1",
+    ])
+    assert status == 1
+    assert json.loads(capsys.readouterr().out) == guard._status("VALIDATION_BLOCKED")
