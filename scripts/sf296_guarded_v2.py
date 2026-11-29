@@ -468,7 +468,9 @@ def _verify_set(root: Path, name: str) -> str:
     receipt = json.loads(receipt_raw)
     require(type(receipt) is dict)
     from signalforge.research._sf305_synthetic_fixtures import (
-        CASE_VERSION, CASES, IDENTITIES,
+        CASE_VERSION,
+        CASES,
+        IDENTITIES,
     )
 
     require(type(receipt.get("case")) is str and receipt["case"] in CASES)
