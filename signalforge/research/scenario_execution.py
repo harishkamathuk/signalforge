@@ -1,8 +1,8 @@
 """Isolated, research-only OHLC-path scenario simulation (SF-258).
 
 This module never asserts observed intraminute order, creates broker fills or
-alters the strict historical runner. The registered paths are hypothetical Open -> High -> Low -> Close and
-Open -> Low -> High -> Close first-crossing orders; OLHC is synthetic-only.
+alters the strict historical runner. The registered hypothetical paths are
+Open -> High -> Low -> Close and Open -> Low -> High -> Close; OLHC is synthetic-only.
 """
 
 from __future__ import annotations
