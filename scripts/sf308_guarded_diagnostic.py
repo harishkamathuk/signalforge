@@ -1,0 +1,409 @@
+"""SF-308 guarded four-set diagnostic engineering path.
+
+Synthetic guarded runs are executable. Protected source reads remain disabled
+until a separate 00 decision is pinned in PROTECTED_EXECUTION_DECISION.
+Never publish private receipts, raw source, OOS events or modeled economics.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from scripts import sf296_guarded_v2 as guard
+from signalforge.research.sf308_historical_identity import (
+    FROZEN_ORIGINAL_AUDIT_SHA256,
+    POLICIES,
+    PROFILES,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = Path(__file__).resolve()
+# NO protected execution approval exists for #308. A separately reviewed
+# source-controlled authorisation update is necessary even if an operator
+# manufactures a plausible local grant JSON.
+PROTECTED_EXECUTION_DECISION: str | None = None
+SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
+FIXTURE_KIND = "SYNTHETIC_TEST_ONLY"
+MARKER = ".sf308-active.json"
+LOCK = ".sf308-launch.lock"
+FILES = ("source-quality.json", "strict-reference.json", "scenario-result.json")
+RECEIPT = "worker-receipt.json"
+AUDIT = "sf308-future-study-owner-grant.json"
+
+
+class AdmissionBlocked(RuntimeError):
+    """Untrusted or incomplete operation; report only fixed generic denial."""
+
+
+def require(ok: bool) -> None:
+    if not ok:
+        raise AdmissionBlocked("SF308_WITHHELD")
+
+
+def _root(root: Path) -> Path:
+    try:
+        return guard._root(root)
+    except Exception as exc:
+        raise AdmissionBlocked("SF308_WITHHELD") from exc
+
+
+def _name(policy: str, profile: str) -> str:
+    require(policy in POLICIES and profile in PROFILES)
+    return ("ohlc" if policy == POLICIES[0] else "olhc") + "-" + profile.lower()
+
+
+def _grant(root: Path, revision: str) -> None:
+    """No protected source read without a separate pinned 00 decision and OS grant."""
+    require(PROTECTED_EXECUTION_DECISION is not None)
+    # A file created by a caller alone cannot override the hard closed gate.
+    record = guard._record(root / AUDIT, root=root)
+    require(
+        record.get("schema") == "sf308-protected-non-economic-grant-v1"
+        and record.get("decision_url") == PROTECTED_EXECUTION_DECISION
+        and record.get("decision") == "AUTHORISE_PROTECTED_NON_ECONOMIC_EXECUTION"
+        and record.get("source_generation") == "generation-0001"
+        and record.get("original_audit_sha256") == FROZEN_ORIGINAL_AUDIT_SHA256
+        and record.get("source_kind") == SOURCE_KIND
+        and record.get("study") == "SF308_NON_ECONOMIC_IS_V1"
+        and record.get("revision") == revision
+        and record.get("owner_uid") == os.getuid()
+        and record.get("policies") == list(POLICIES)
+        and record.get("profiles") == list(PROFILES)
+        and record.get("oos") == "SEALED"
+        and record.get("economic_release") == "WITHHELD"
+    )
+
+
+def _request(kind: str, policy: str, profile: str, revision: str,
+             root: Path) -> Any:
+    from signalforge.research.scenario_execution import ScenarioAssumptionSet
+
+    if kind == FIXTURE_KIND:
+        request = guard._fixture_and_request(profile, revision)
+        return replace(
+            request,
+            assumptions=(
+                ScenarioAssumptionSet.btc_ohlc_path_v1()
+                if policy == POLICIES[0]
+                else ScenarioAssumptionSet.btc_olhc_path_v1()
+            ),
+        )
+    require(kind == SOURCE_KIND)
+    _grant(root, revision)  # Hard-disabled until a separate pinned decision.
+    from scripts.stage6_guarded_launcher import _source_dir
+    from signalforge.research.btc_raw_diagnostic_input import (
+        load_sf095_raw_diagnostic_source,
+    )
+    from signalforge.research.sf308_historical_identity import (
+        frozen_historical_request,
+    )
+
+    # Exact source location is repository-fixed, never CLI-supplied.
+    source = load_sf095_raw_diagnostic_source(_source_dir())
+    return frozen_historical_request(
+        source, policy=policy, profile=profile, revision=revision,
+    )
+
+
+def _command(root: Path, policy: str, profile: str,
+             kind: str, scope: str) -> list[str]:
+    tools = [shutil.which(x) for x in ("systemd-run", "timeout", "prlimit")]
+    require(all(tools))
+    systemd, timeout, prlimit = tools
+    assert systemd and timeout and prlimit
+    return [
+        systemd, "--user", "--scope", "--quiet", "--collect",
+        "--slice=sf296.slice", f"--unit={scope}",
+        "-p", f"MemoryMax={guard.MEMORY}",
+        "-p", "MemorySwapMax=0", "-p", f"TasksMax={guard.PIDS}",
+        timeout, "--signal=TERM", "--kill-after=5s", f"{guard.SECONDS}s",
+        prlimit, f"--as={guard.ADDRESS}:{guard.ADDRESS}",
+        f"--fsize={guard.FILE_LIMIT}:{guard.FILE_LIMIT}",
+        f"--cpu={guard.SECONDS}:{guard.SECONDS}", "--",
+        sys.executable, str(SCRIPT), "--internal-worker",
+        "--root", str(root), "--policy", policy, "--profile", profile,
+        "--kind", kind,
+    ]
+
+
+def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
+    """Run inside the same guarded real Linux parent/worker control pattern."""
+    from signalforge.research.scenario_execution import ScenarioResearchRunner
+    from signalforge.research.scenario_report_evidence import (
+        write_source_quality_evidence,
+    )
+    from signalforge.research.strict_reference_producer import (
+        produce_strict_reference_evidence,
+    )
+    from signalforge.research.prospective_saved_verifier import verify_v2_structure
+
+    guard._limits()  # Before any source read, including future protected mode.
+    os.umask(0o077)
+    root = _root(root)
+    marker = guard._record(root / MARKER, root=root)
+    revision = guard._checkout()
+    require(
+        marker.get("schema") == "sf308-active-parent-v1"
+        and marker.get("policy") == policy
+        and marker.get("profile") == profile
+        and marker.get("kind") == kind
+        and marker.get("revision") == revision
+        and type(marker.get("nonce")) is str
+        and type(marker.get("scope")) is str
+    )
+    # Lock must be held by the parent, not a self-started worker.
+    lockfd = os.open(root / LOCK, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        import fcntl
+
+        try:
+            fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            fcntl.flock(lockfd, fcntl.LOCK_UN)
+            raise AdmissionBlocked("NO_GUARDED_PARENT")
+    finally:
+        os.close(lockfd)
+    request = _request(kind, policy, profile, revision, root)
+    stage = guard._private(root / (_name(policy, profile) + ".staging"), 0o700,
+                           root=root)
+    result = ScenarioResearchRunner().run_verified(request)
+    require(not result.execution_valid and result.failure is None)
+    source, strict, saved = (stage / item for item in FILES)
+    write_source_quality_evidence(request, result, source)
+    produce_strict_reference_evidence(request, result, strict)
+    result.write_reportable_new(saved, source_companion=source,
+                                strict_companion=strict)
+    blobs = [guard._read(stage / item, root=root) for item in FILES]
+    disposition = verify_v2_structure(
+        blobs[2], blobs[0], blobs[1], science_scope="IS",
+        historical_audit_sha256=(
+            None if kind == FIXTURE_KIND else FROZEN_ORIGINAL_AUDIT_SHA256
+        ),
+    )
+    # A scientific insufficiency is not a successfully admitted completed set.
+    require(disposition == "COMPLETE")
+    receipt: dict[str, object] = {
+        "schema": "sf308-worker-receipt-v1", "status": "COMPLETE",
+        "nonce": marker["nonce"], "scope": marker["scope"],
+        "revision": revision, "policy": policy, "profile": profile,
+        "source_kind": kind, "disposition": disposition,
+        "files": {
+            item: {"sha256": guard._sha(raw), "bytes": len(raw)}
+            for item, raw in zip(FILES, blobs, strict=True)
+        },
+    }
+    guard._json(stage / RECEIPT, receipt)
+    guard._sync_dir(stage)
+
+
+def _saved_set(root: Path, policy: str, profile: str, kind: str,
+               revision: str) -> Any:
+    from signalforge.research.prospective_saved_verifier import verify_v2_structure
+    from signalforge.research.sf308_is_comparison import SavedSet
+
+    require(not (root / MARKER).exists())
+    name = _name(policy, profile)
+    complete = guard._private(root / name, 0o700, root=root)
+    require({x.name for x in complete.iterdir()} == set(FILES) | {RECEIPT})
+    receipt_raw = guard._read(complete / RECEIPT, root=root)
+    receipt = json.loads(receipt_raw)
+    ack_raw = guard._read(root / (name + ".complete.json"), root=root)
+    ack = json.loads(ack_raw)
+    require(type(receipt) is dict and type(ack) is dict)
+    blobs = [guard._read(complete / item, root=root) for item in FILES]
+    require(
+        receipt.get("source_kind") == kind
+        and receipt.get("policy") == policy and receipt.get("profile") == profile
+        and receipt.get("revision") == revision
+        and receipt.get("status") == "COMPLETE"
+        and ack.get("receipt_sha256") == guard._sha(receipt_raw)
+        and ack.get("scope_confirmed_inactive") is True
+        and receipt.get("files") == {
+            item: {"sha256": guard._sha(raw), "bytes": len(raw)}
+            for item, raw in zip(FILES, blobs, strict=True)
+        }
+    )
+    require(verify_v2_structure(
+        blobs[2], blobs[0], blobs[1], science_scope="IS",
+        historical_audit_sha256=(
+            None if kind == FIXTURE_KIND else FROZEN_ORIGINAL_AUDIT_SHA256
+        ),
+    ) == "COMPLETE")
+    return SavedSet(blobs[2], blobs[0], blobs[1], receipt_raw, ack_raw)
+
+
+def _parent(root: Path, policy: str, profile: str, kind: str) -> str:
+    import fcntl
+
+    root = _root(root)
+    revision = guard._checkout()
+    if kind == SOURCE_KIND:
+        _grant(root, revision)
+    else:
+        require(kind == FIXTURE_KIND)
+    name = _name(policy, profile)
+    lockfd = os.open(root / LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(lockfd, 0o600)
+        fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(not (root / MARKER).exists())
+        require(not any((root / candidate).exists() for candidate in (
+            name, name + ".staging", name + ".complete.json",
+        )))
+        scope = f"sf308-{name}-{os.getpid()}.scope"
+        command = _command(root, policy, profile, kind, scope)
+        nonce = secrets.token_hex(16)
+        stage = root / (name + ".staging")
+        stage.mkdir(mode=0o700)
+        guard._json(root / MARKER, {
+            "schema": "sf308-active-parent-v1",
+            "nonce": nonce, "scope": scope,
+            "revision": revision, "kind": kind,
+            "policy": policy, "profile": profile,
+            "parent_pid": os.getpid(),
+        })
+        guard._sync_dir(root)
+        code = 127
+        try:
+            with open(os.devnull, "wb") as quiet:
+                result = subprocess.run(
+                    command, stdout=quiet, stderr=quiet,
+                    timeout=guard.SECONDS + 45, check=False,
+                )
+            code = result.returncode
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        inactive = guard._stop(scope)
+        if code != 0 or not inactive:
+            if inactive:
+                (root / MARKER).unlink()
+                guard._sync_dir(root)
+            raise AdmissionBlocked("WORKER_FAILED")
+        worker = guard._read(stage / RECEIPT, root=root)
+        receipt = json.loads(worker)
+        require(
+            receipt.get("status") == "COMPLETE"
+            and receipt.get("nonce") == nonce and receipt.get("scope") == scope
+            and receipt.get("revision") == revision
+            and receipt.get("policy") == policy and receipt.get("profile") == profile
+            and receipt.get("source_kind") == kind
+        )
+        blobs = [guard._read(stage / item, root=root) for item in FILES]
+        require(receipt.get("files") == {
+            item: {"sha256": guard._sha(raw), "bytes": len(raw)}
+            for item, raw in zip(FILES, blobs, strict=True)
+        })
+        from signalforge.research.prospective_saved_verifier import verify_v2_structure
+        require(verify_v2_structure(
+            blobs[2], blobs[0], blobs[1], science_scope="IS",
+            historical_audit_sha256=(
+                None if kind == FIXTURE_KIND else FROZEN_ORIGINAL_AUDIT_SHA256
+            ),
+        ) == "COMPLETE")
+        guard._sync_dir(stage)
+        guard._no_replace_directory(stage, root / name)
+        guard._sync_dir(root)
+        guard._json(root / (name + ".complete.json"), {
+            "schema": "sf308-parent-ack-v1",
+            "policy": policy, "profile": profile,
+            "nonce": nonce, "scope": scope, "revision": revision,
+            "scope_confirmed_inactive": True,
+            "receipt_sha256": guard._sha(worker),
+        })
+        guard._sync_dir(root)
+        (root / MARKER).unlink()
+        try:
+            guard._sync_dir(root)
+        except OSError:
+            pass
+        _saved_set(root, policy, profile, kind, revision)
+        return "COMPLETE"
+    finally:
+        os.close(lockfd)
+
+
+def _compare(root: Path, kind: str) -> dict[str, object]:
+    from signalforge.research.sf308_is_comparison import compare_saved_is_only
+
+    root = _root(root)
+    revision = guard._checkout()
+    if kind == SOURCE_KIND:
+        _grant(root, revision)
+    else:
+        require(kind == FIXTURE_KIND)
+    sets = {
+        (policy, profile): _saved_set(root, policy, profile, kind, revision)
+        for policy in POLICIES for profile in PROFILES
+    }
+    return compare_saved_is_only(
+        sets, revision=revision, synthetic_test_only=(kind == FIXTURE_KIND),
+    )
+
+
+def _status(status: str) -> dict[str, object]:
+    return {
+        "contract": "sf308-guarded-non-economic-v1",
+        "status": status, "oos": "SEALED",
+        "economic_release": "WITHHELD", "execution_valid": False,
+        "protected_historical_authorised": False,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, add_help=False)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--run-synthetic", action="store_true")
+    group.add_argument("--run-historical", action="store_true")
+    group.add_argument("--compare-synthetic", action="store_true")
+    group.add_argument("--compare-historical", action="store_true")
+    group.add_argument("--internal-worker", action="store_true",
+                       help=argparse.SUPPRESS)
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--policy", choices=POLICIES)
+    parser.add_argument("--profile", choices=PROFILES)
+    parser.add_argument("--kind", choices=(FIXTURE_KIND, SOURCE_KIND))
+    try:
+        args = parser.parse_args(argv)
+        require(args.root is not None)
+        if args.internal_worker:
+            require(args.policy in POLICIES and args.profile in PROFILES
+                    and args.kind in (FIXTURE_KIND, SOURCE_KIND))
+            _worker(args.root, args.policy, args.profile, args.kind)
+            return 0  # Worker stdout is suppressed by guarded parent.
+        if args.run_synthetic or args.run_historical:
+            require(args.policy in POLICIES and args.profile in PROFILES
+                    and args.kind is None)
+            kind = FIXTURE_KIND if args.run_synthetic else SOURCE_KIND
+            status = "NON_ECONOMIC_EVIDENCE_VERIFIED" if _parent(
+                args.root, args.policy, args.profile, kind,
+            ) == "COMPLETE" else "WITHHELD"
+        elif args.compare_synthetic or args.compare_historical:
+            require(args.policy is None and args.profile is None
+                    and args.kind is None)
+            kind = FIXTURE_KIND if args.compare_synthetic else SOURCE_KIND
+            result = _compare(args.root, kind)
+            # The research calculation is retained in trusted process memory.
+            # Public status intentionally never prints counts or model signals:
+            # actual protected IS-report authority is a separate owner gate.
+            status = "NON_ECONOMIC_EVIDENCE_VERIFIED" if result else "WITHHELD"
+        else:
+            raise AdmissionBlocked("NO_OPERATION")
+    except Exception:
+        status = "VALIDATION_BLOCKED"
+    print(json.dumps(_status(status), sort_keys=True, separators=(",", ":")))
+    return 0 if status == "NON_ECONOMIC_EVIDENCE_VERIFIED" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
