@@ -1,8 +1,8 @@
 """Isolated, research-only OHLC-path scenario simulation (SF-258).
 
 This module never asserts observed intraminute order, creates broker fills or
-alters the strict historical runner. The only registered path is a hypothetical
-Open -> High -> Low -> Close first-crossing order.
+alters the strict historical runner. The registered paths are hypothetical Open -> High -> Low -> Close and
+Open -> Low -> High -> Close first-crossing orders; OLHC is synthetic-only.
 """
 
 from __future__ import annotations
@@ -94,6 +94,18 @@ _REGISTERED_RULES = (
     VersionedRule("RAW_PROFILE_AFTER_BASE_V1", "1.0.0-proposal"),
 )
 
+_OLHC_RULES = (VersionedRule("OPEN_LOW_HIGH_CLOSE", "1.0.0-proposal"),
+               *_REGISTERED_RULES[1:])
+
+_SCENARIO_CALCULATIONS = {
+    ("BTC_OHLC_PATH_V1", "0.1.0-proposal"): (
+        _REGISTERED_RULES, "btc-ohlc-path-scenario-v1",
+    ),
+    ("BTC_OLHC_PATH_V1", "0.1.0-proposal"): (
+        _OLHC_RULES, "btc-olhc-path-scenario-v1",
+    ),
+}
+
 
 @dataclass(frozen=True, slots=True)
 class ScenarioAssumptionSet:
@@ -108,21 +120,32 @@ class ScenarioAssumptionSet:
     fill_application_policy: VersionedRule
 
     def __post_init__(self) -> None:
-        if (self.scenario_id, self.scenario_version) != (
-            "BTC_OHLC_PATH_V1", "0.1.0-proposal"
-        ):
-            raise ValueError("Only approved BTC_OHLC_PATH_V1 version is registered")
+        expected = _SCENARIO_CALCULATIONS.get(
+            (self.scenario_id, self.scenario_version)
+        )
         actual = (
             self.price_path_rule, self.event_tie_policy, self.gap_policy,
             self.time_boundary_policy, self.fill_application_policy,
         )
-        if actual != _REGISTERED_RULES:
-            raise ValueError("Unknown or contradictory scenario subpolicy identity")
+        if expected is None or actual != expected[0]:
+            raise ValueError("Unknown or contradictory scenario identity/subpolicy")
+
+    @property
+    def calculation_version(self) -> str:
+        """Exact calculation identity registered for this complete assumption set."""
+        return _SCENARIO_CALCULATIONS[
+            (self.scenario_id, self.scenario_version)
+        ][1]
 
     @classmethod
     def btc_ohlc_path_v1(cls) -> ScenarioAssumptionSet:
-        """Construct the sole explicitly registered scenario; never a request default."""
+        """Construct the existing registered OHLC scenario without defaults."""
         return cls("BTC_OHLC_PATH_V1", "0.1.0-proposal", *_REGISTERED_RULES)
+
+    @classmethod
+    def btc_olhc_path_v1(cls) -> ScenarioAssumptionSet:
+        """Construct separately identified, hypothetical OLHC (synthetic-only)."""
+        return cls("BTC_OLHC_PATH_V1", "0.1.0-proposal", *_OLHC_RULES)
 
     def mapping(self) -> dict[str, object]:
         """Return all five independent rule versions without implicit defaults."""
@@ -201,6 +224,11 @@ class ScenarioResearchRequest:
             raise ValueError("ScenarioResearchRequest must use SCENARIO_RESEARCH")
         if not isinstance(self.assumptions, ScenarioAssumptionSet):
             raise TypeError("Registered explicit scenario assumptions required")
+        if (
+            self.assumptions.scenario_id == "BTC_OLHC_PATH_V1"
+            and not self.source.source_diagnostic_id.startswith("synthetic-")
+        ):
+            raise ValueError("T1 OLHC is authorised only for synthetic source")
         if not isinstance(self.resources, ScenarioResourcePolicy):
             raise TypeError("Explicit finite scenario resource policy required")
         if (
@@ -746,8 +774,10 @@ def _walk_bar(
     strategy: Strategy,
     profile: HistoricalExecutionAssumptionProfile,
     bar: HistoricalBar,
+    *,
+    price_path_rule: VersionedRule = _REGISTERED_RULES[0],
 ) -> None:
-    """Apply the sole registered O-H-L-C scenario without source-event fabrication."""
+    """Apply the explicit ordered hypothetical path without inferred tick times."""
     active = work.active
     if active is None:
         return
@@ -770,7 +800,12 @@ def _walk_bar(
         ))
         work.active = None
         return
-    levels = (bar.open.value, bar.high.value, bar.low.value, bar.close.value)
+    if price_path_rule == _REGISTERED_RULES[0]:
+        levels = (bar.open.value, bar.high.value, bar.low.value, bar.close.value)
+    elif price_path_rule == _OLHC_RULES[0]:
+        levels = (bar.open.value, bar.low.value, bar.high.value, bar.close.value)
+    else:
+        raise ValueError("Unregistered price path")
     _step(work, strategy, profile, bar, levels[0], levels[0], opening=True)
     for start, end in zip(levels[:-1], levels[1:], strict=True):
         if work.failure is not None or work.active is None:
@@ -810,10 +845,11 @@ def _arm(
 def _manifest(request: ScenarioResearchRequest, strategy: Strategy,
               candles: tuple[CompletedCandle, ...]) -> ScenarioExecutionManifest:
     ds = request.source.dataset
+    calculation = request.assumptions.calculation_version
     return ScenarioExecutionManifest({
         "mode_and_schema": {
             "mode": request.mode.value, "schema": "scenario-manifest-v1",
-            "simulator": "btc-ohlc-path-scenario-v1",
+            "simulator": calculation,
             **({
                 "study_variant": SF260_90D_VARIANT,
                 "sample_status": "REPEATED_SAMPLE",
@@ -860,7 +896,7 @@ def _manifest(request: ScenarioResearchRequest, strategy: Strategy,
         "implementation": {
             "revision": request.repository_revision,
             "canonical_serializer": "canonical-config-json-v1",
-            "scenario_calculation_version": "btc-ohlc-path-scenario-v1",
+            "scenario_calculation_version": calculation,
         },
     })
 
@@ -1009,7 +1045,10 @@ class ScenarioResearchRunner:
                     work.failure_bucket = bar.interval.start
                     return finish()
             if work.active is not None:
-                _walk_bar(work, strategy, request.profile, bar)
+                _walk_bar(
+                    work, strategy, request.profile, bar,
+                    price_path_rule=request.assumptions.price_path_rule,
+                )
                 if work.failure is not None:
                     return finish()
             if (
