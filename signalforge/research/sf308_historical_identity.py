@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 from signalforge.config.strategy_registry import StrategySelection
 from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
     FROZEN_ORIGINAL_AUDIT_SHA256,
     FROZEN_PROVISIONAL_REPORT_SHA256,
     RawDiagnosticSource,
@@ -42,6 +43,8 @@ def require_original_lineage(source: RawDiagnosticSource) -> dict[str, str]:
         or evidence["source_generation"] != "generation-0001"
         or evidence["source_diagnostic_id"] != FROZEN_PROVISIONAL_REPORT_SHA256
         or evidence["independent_audit_sha256"] != FROZEN_ORIGINAL_AUDIT_SHA256
+        or evidence["dataset_content_hash"]
+            != FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
         or evidence["dataset_content_hash"] != source.dataset.content_hash
         or manifest.provider != "delta_exchange_india"
         or manifest.acquisition_adapter != "sf095-protected-first-pass-read-only"
