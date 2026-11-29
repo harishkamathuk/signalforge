@@ -474,3 +474,42 @@ def test_fixed_case_identity_and_receipt_binding_fail_closed(
     with pytest.raises(guard.OperatorBlocked):
         guard._verify_set(tmp_path, name)
     assert sf.safe_report(tmp_path) == sf.DENIAL
+
+
+@pytest.mark.parametrize("fault", ["case", "case_version", "source_digest"])
+def test_guarded_worker_rejects_tampered_case_or_source_binding(
+    monkeypatch, tmp_path: Path, fault: str,
+):
+    """Verify child rejects changed marker before producing an economic report."""
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(guard, "_checkout", lambda: "synthetic-binding-test-revision")
+    monkeypatch.setattr(guard, "_limits", lambda: None)
+    monkeypatch.setattr(guard, "_command", lambda *args: ["mock-scope"])
+    monkeypatch.setattr(guard, "_stop", lambda *_: True)
+
+    def tamper_and_launch(command, **_kwargs):
+        assert command == ["mock-scope"]
+        marker_path = tmp_path / guard.MARKER
+        marker = json.loads(marker_path.read_bytes())
+        if fault == "source_digest":
+            marker["source_binding"]["source_digest"] = "0" * 64
+        elif fault == "case_version":
+            marker["case_version"] = "unapproved-version"
+        else:
+            marker["case"] = "loss-v1"
+        marker_path.write_text(
+            json.dumps(marker, sort_keys=True) + "\n", encoding="utf-8",
+        )
+        with pytest.raises(guard.OperatorBlocked):
+            guard._worker(tmp_path, "REFERENCE_RAW", 1, "flat-v1")
+        return SimpleNamespace(returncode=1)
+
+    with monkeypatch.context() as context:
+        context.setattr(guard.subprocess, "run", tamper_and_launch)
+        with pytest.raises(guard.OperatorBlocked):
+            guard._parent(tmp_path, "REFERENCE_RAW", 1, "flat-v1")
+
+    name = guard._name("REFERENCE_RAW", 1)
+    assert not (tmp_path / name).exists()
+    assert not (tmp_path / (name + ".complete.json")).exists()
+    assert sf.safe_report(tmp_path) == sf.DENIAL
