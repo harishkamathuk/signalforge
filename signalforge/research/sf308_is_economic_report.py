@@ -16,6 +16,8 @@ from signalforge.research.scenario_reportability import (
     _items,
     _map,
     _number,
+    _source_quality,
+    _strict_reference,
     _utc,
 )
 from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
@@ -188,7 +190,23 @@ def reconstruct_four_is_saved(
             )
             saved = _decode_canonical(evidence.result)
             result = _map(saved["result"], "result")
-            pairs[(policy, profile)] = _is_pair(manifest, result, population)
+            row = _is_pair(manifest, result, population)
+            windows = _map(manifest["session_and_window"], "windows")
+            begin, split, finish = (
+                _utc(windows[key])
+                for key in ("is_start", "oos_start", "measured_end")
+            )
+            bounds = {"IS": (begin, split), "OOS": (split, finish)}
+            only_is = frozenset({"IS"})
+            row["is_source_quality"] = _source_quality(
+                _decode_canonical(evidence.source), bounds,
+                qualified_windows=only_is,
+            )["IS"]
+            row["is_independent_strict"] = _strict_reference(
+                _decode_canonical(evidence.strict), bounds, manifest,
+                qualified_windows=only_is,
+            )["IS"]
+            pairs[(policy, profile)] = row
 
     outcome = classify_four(pairs)
     return {
