@@ -175,6 +175,58 @@ def test_cutoff_same_is_different_oos_and_cross_window() -> None:
     assert "STOP" not in a["modeled_exit_reason_counts"]
 
 
+
+def test_independent_gross_arithmetic_positive_negative_zero_and_undefined() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    def at(minutes: int) -> str:
+        return (start + timedelta(minutes=minutes)).isoformat()
+    manifest = {"session_and_window": {
+        "is_start": at(0), "oos_start": at(30),
+    }}
+    outcomes = [
+        {
+            "signal_interval_end": at(5), "terminal_event_bucket": at(7),
+            "entry_bucket": at(6), "exit_bucket": at(7),
+            "state": "CLOSED", "reason": "TARGET", "r": Decimal("1"),
+            "holding_span_1m_buckets": 2,
+        },
+        {
+            "signal_interval_end": at(15), "terminal_event_bucket": at(17),
+            "entry_bucket": at(16), "exit_bucket": at(17),
+            "state": "CLOSED", "reason": "STOP", "r": Decimal("-1"),
+            "holding_span_1m_buckets": 2,
+        },
+    ]
+    counts = {"created_opportunities": 2, "blocked_actionable_signals": 0}
+    report = _is_pair(manifest, {"is_observed": 6, "outcomes": outcomes}, counts)
+    assert report["total_gross_modeled_r"] == "0"
+    assert Decimal(report["average_r_expectancy"]["value"]) == Decimal(0)
+    assert Decimal(report["win_rate"]["value"]) == Decimal("0.5")
+    assert Decimal(report["profit_factor_r"]["value"]) == Decimal(1)
+    assert Decimal(report["maximum_cumulative_r_drawdown"]["value"]) == Decimal(1)
+    assert report["modeled_exit_reason_counts"] == {"STOP": 1, "TARGET": 1}
+    assert report["holding_duration_1m_buckets"]["minimum_1m_buckets"] == 2
+    assert report["holding_duration_1m_buckets"]["maximum_1m_buckets"] == 2
+
+    negative = _is_pair(
+        manifest, {"is_observed": 6, "outcomes": outcomes[1:]},
+        {"created_opportunities": 1, "blocked_actionable_signals": 0},
+    )
+    assert negative["total_gross_modeled_r"] == "-1"
+    assert Decimal(negative["average_r_expectancy"]["value"]) == Decimal(-1)
+    assert Decimal(negative["profit_factor_r"]["value"]) == Decimal(0)
+    assert Decimal(negative["maximum_cumulative_r_drawdown"]["value"]) == Decimal(1)
+
+    empty = _is_pair(
+        manifest, {"is_observed": 6, "outcomes": []},
+        {"created_opportunities": 0, "blocked_actionable_signals": 0},
+    )
+    assert empty["average_r_expectancy"]["status"] == "UNDEFINED"
+    assert empty["profit_factor_r"]["reason"] == "NO_CLOSED_TRADES"
+    assert empty["exclusion_fraction"]["reason"] == "NO_CREATED_OPPORTUNITIES"
+    assert empty["qualified_is_contained_closed_q"] == 0
+
+
 def test_same_guarded_four_persisted_sets_no_rerun_and_owner_grant(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
