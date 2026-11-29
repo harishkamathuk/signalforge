@@ -216,7 +216,9 @@ def test_paired_real_saved_bytes_with_mocked_systemd_only(
     assert not (tmp_path / guard.MARKER).exists()
 
 
-def _frozen_strategy_wave_request(profile: str, revision: str, original):
+def _frozen_strategy_wave_request(
+    profile: str, revision: str, original, *, negative: bool,
+):
     """Independent fictional 1m OHLC stimulus, never an injected strategy.
 
     Exact unchanged BTC strategy/RAW/scenario engine and independent producers
@@ -242,8 +244,15 @@ def _frozen_strategy_wave_request(profile: str, revision: str, original):
     for i in range(minute_count):
         # Eight bullish then eight bearish 5m candles, with a modest net drift.
         # This stimulates the actual EMA/RSI/ADX gates, not a mock signal.
-        move = Decimal("0.17") if i // 5 % 16 < 8 else Decimal("-0.10")
-        next_close = close + move / 5
+        phase = i // 5 % 16
+        move = Decimal("0.17") if phase < 8 else Decimal("-0.10")
+        if negative and phase == 3:
+            # Enter before a later 1m stop in the same 5m candle: the
+            # independent strict runner can observe the causal minute order.
+            step = tuple(map(Decimal, ("0.18", "0.15", "-0.55", "0.20", "0.19")))[i % 5]
+        else:
+            step = move / 5
+        next_close = close + step
         at = start + timedelta(minutes=i)
         bars.append(replace(
             original, interval=CandleInterval(at, at + timedelta(minutes=1)),
@@ -262,11 +271,11 @@ def _frozen_strategy_wave_request(profile: str, revision: str, original):
         ),
         raw_row_count=minute_count, canonical_row_count=minute_count,
     )
-    source = RawDiagnosticSource(
-        HistoricalBarDataset(manifest, tuple(bars)), "synthetic-sf305-wave-v1",
-    )
+    fixture = ("synthetic-sf305-wave-loss-v1" if negative
+               else "synthetic-sf305-wave-gain-v1")
+    source = RawDiagnosticSource(HistoricalBarDataset(manifest, tuple(bars)), fixture)
     return replace(
-        request, source=source, synthetic_fixture_identity="synthetic-sf305-wave-v1",
+        request, source=source, synthetic_fixture_identity=fixture,
         oos_start=start + timedelta(minutes=6250), measured_end=end,
         resources=replace(
             request.resources, max_bars=8000, max_events=6000,
@@ -275,8 +284,12 @@ def _frozen_strategy_wave_request(profile: str, revision: str, original):
     )
 
 
+@pytest.mark.parametrize(("negative", "expected"), [
+    (False, "POSITIVE_CONDITIONAL_SCREEN"),
+    (True, "NEGATIVE_CONDITIONAL_SCREEN"),
+])
 def test_frozen_btc_strategy_wave_through_actual_parent_worker_producers(
-    monkeypatch, tmp_path: Path,
+    monkeypatch, tmp_path: Path, negative: bool, expected: str,
 ):
     """True frozen strategy; only OS scope and synthetic source are test doubles.
 
@@ -288,7 +301,7 @@ def test_frozen_btc_strategy_wave_through_actual_parent_worker_producers(
     monkeypatch.setattr(
         guard, "_fixture_and_request",
         lambda profile, revision: _frozen_strategy_wave_request(
-            profile, revision, original,
+            profile, revision, original, negative=negative,
         ),
     )
     monkeypatch.setattr(guard, "_checkout", lambda: "synthetic-sf305-wave-revision")
@@ -312,6 +325,12 @@ def test_frozen_btc_strategy_wave_through_actual_parent_worker_producers(
         "Synthetic frozen-strategy stimulus did not prove 30 IS closes: "
         + repr([(x["profile_id"], x["population"],
                  x["gross_r"]["average_r_expectancy"]) for x in rows])
+    )
+    assert report["classification"] == expected, (
+        "Unexpected synthetic gross classification: " + repr([
+            (x["profile_id"], x["population"], x["gross_r"]["average_r_expectancy"])
+            for x in rows
+        ])
     )
     assert report["oos"] == "SEALED"
     assert all(guard._verify_set(tmp_path, guard._name(p, 1)) == "COMPLETE"
