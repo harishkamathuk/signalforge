@@ -1,0 +1,242 @@
+"""SF-308 fictional four-set IS gross-R: independent arithmetic and custody tests."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import sf308_guarded_diagnostic as op
+from scripts import sf308_is_economic_report as cli
+from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
+from signalforge.research.sf308_is_economic_report import (
+    _is_pair,
+    classify_four,
+    reconstruct_four_is_saved,
+)
+
+REVISION = "b" * 40
+
+
+def _operator(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
+    monkeypatch.setattr(op.guard, "_limits", lambda: None)
+    monkeypatch.setattr(op.guard, "_stop", lambda _scope: True)
+    monkeypatch.setattr(op, "_command", lambda *_args: ["fictional-guarded-worker"])
+
+    def fake_scope(_cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        marker = json.loads((root / op.MARKER).read_text())
+        op._worker(root, marker["policy"], marker["profile"], marker["kind"])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(op.subprocess, "run", fake_scope)
+
+
+def _sets(root: Path) -> dict[tuple[str, str], object]:
+    for policy in POLICIES:
+        for profile in PROFILES:
+            assert op._parent(root, policy, profile, op.FIXTURE_KIND) == "COMPLETE"
+    return {
+        (policy, profile): op._saved_set(
+            root, policy, profile, op.FIXTURE_KIND, REVISION,
+        )
+        for policy in POLICIES for profile in PROFILES
+    }
+
+
+def _grant(root: Path, sets: dict[tuple[str, str], object],
+           recipient: str = "owner") -> Path:
+    raw = {
+        "contract": cli.GRANT_CONTRACT,
+        "study_id": "SF308_SYNTHETIC_ECONOMIC_PROOF_V1",
+        "revision": REVISION,
+        "recipient": recipient,
+        "owner_uid": os.getuid(),
+        "source_kind": op.FIXTURE_KIND,
+        "scope": "IS_ONLY_GROSS_MODELED_R",
+        "revoked": False,
+        "saved_sha256": {
+            op._name(policy, profile): {
+                "result": sha256(e.result).hexdigest(),
+                "source": sha256(e.source).hexdigest(),
+                "strict": sha256(e.strict).hexdigest(),
+                "worker": sha256(e.worker_receipt).hexdigest(),
+                "parent": sha256(e.parent_ack).hexdigest(),
+            }
+            for (policy, profile), e in sets.items()
+        },
+    }
+    dest = root / cli.GRANT_FILE
+    dest.write_text(json.dumps(raw))
+    dest.chmod(0o600)
+    return dest
+
+
+def _row(r: str, q: int = 100, a: int = 100) -> dict[str, object]:
+    return {
+        "created_opportunities_a": a,
+        "qualified_is_contained_closed_q": q,
+        "exclusion_fraction": {
+            "status": "UNDEFINED", "reason": "NO_CREATED_OPPORTUNITIES",
+        } if a == 0 else {
+            "status": "DEFINED", "value": str(Decimal(a - q) / Decimal(a)),
+        },
+        "average_r_expectancy": {
+            "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES",
+        } if q == 0 else {"status": "DEFINED", "value": r},
+    }
+
+
+def _four(means: tuple[str, str, str, str], q: int = 100,
+          a: int = 100) -> dict[tuple[str, str], dict[str, object]]:
+    return {
+        k: _row(value, q=q, a=a)
+        for k, value in zip(
+            ((p, f) for p in POLICIES for f in PROFILES), means, strict=True,
+        )
+    }
+
+
+@pytest.mark.parametrize(("means", "expected"), [
+    (("0.10", "0.10", "0.10", "0.10"), "POSITIVE"),
+    (("-0.10", "-0.10", "-0.10", "-0.10"), "NEGATIVE"),
+    (("0.1000000000000000001", "0.20", "0.10", "0.11"), "POSITIVE"),
+    (("0.0999999999999999999", "0.20", "0.10", "0.11"), "INCONCLUSIVE"),
+    (("-0.0999999999999999999", "-0.20", "-0.10", "-0.11"), "INCONCLUSIVE"),
+    (("0.20", "-0.20", "0.20", "-0.20"), "INCONCLUSIVE"),
+])
+def test_independent_exact_threshold_classification(
+    means: tuple[str, str, str, str], expected: str,
+) -> None:
+    assert classify_four(_four(means)) == expected
+
+
+@pytest.mark.parametrize(("a", "q", "expected"), [
+    (100, 100, "POSITIVE"), (100, 99, "INCONCLUSIVE"),
+    (100, 0, "INCONCLUSIVE"), (0, 0, "INCONCLUSIVE"),
+    (400, 300, "POSITIVE"), (400, 299, "INCONCLUSIVE"),
+    (133, 100, "POSITIVE"), (134, 100, "INCONCLUSIVE"),
+])
+def test_independent_cohort_and_exclusion_boundary(
+    a: int, q: int, expected: str,
+) -> None:
+    assert classify_four(_four(("0.10",) * 4, q=q, a=a)) == expected
+
+
+def test_cutoff_same_is_different_oos_and_cross_window() -> None:
+    begin = datetime(2026, 1, 1, tzinfo=UTC)
+    split = begin + timedelta(minutes=15)
+    def at(minutes: int) -> str:
+        return (begin + timedelta(minutes=minutes)).isoformat()
+    close = {
+        "signal_interval_end": at(5), "terminal_event_bucket": at(8),
+        "entry_bucket": at(6), "exit_bucket": at(8),
+        "state": "CLOSED", "reason": "TARGET", "r": Decimal("1"),
+        "holding_span_1m_buckets": 3,
+    }
+    crossing = {
+        "signal_interval_end": at(15), "terminal_event_bucket": at(17),
+        "entry_bucket": at(15), "exit_bucket": at(17),
+        "state": "CLOSED", "reason": "STOP", "r": Decimal("-1"),
+        "holding_span_1m_buckets": 3,
+    }
+    common = {"is_observed": 3, "outcomes": [close, crossing]}
+    population = {
+        "created_opportunities": 2, "blocked_actionable_signals": 1,
+    }
+    # Independent hand arithmetic: Q=1 of A=2, 1R, 3 inclusive 1m buckets.
+    # Exit at split is OOS; a signal ending exactly at split remains IS.
+    m = {"session_and_window": {
+        "is_start": at(0), "oos_start": at(15),
+    }}
+    a = _is_pair(m, common, population)
+    changed = {
+        "is_observed": 3,
+        "outcomes": [close, {**crossing, "reason": "TARGET",
+                             "r": Decimal("50"),
+                             "terminal_event_bucket": at(24),
+                             "exit_bucket": at(24)}],
+    }
+    b = _is_pair(m, changed, population)
+    assert a == b
+    assert a["qualified_is_contained_closed_q"] == 1
+    assert a["created_opportunities_a"] == 2
+    assert a["excluded_or_censored_x"] == 1
+    assert a["total_gross_modeled_r"] == "1"
+    assert a["cutoff_lifecycle"]["right_censored_armed"] == 1
+    assert a["holding_duration_1m_buckets"]["average_1m_buckets"] == "3"
+    assert "STOP" not in a["modeled_exit_reason_counts"]
+
+
+def test_same_guarded_four_persisted_sets_no_rerun_and_owner_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "private"
+    _operator(monkeypatch, root)
+    sets = _sets(root)
+    _grant(root, sets)
+
+    def no_runner(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a detached economic reader must never run strategy")
+    monkeypatch.setattr(op, "_worker", no_runner)
+    report = reconstruct_four_is_saved(
+        sets, revision=REVISION, synthetic_test_only=True,
+    )
+    assert report["status"] == "SYNTHETIC_TEST_ONLY"
+    assert report["oos"] == "SEALED"
+    assert set(report["four_combinations"]) == set(PROFILES)
+    assert report["classification"] == "INCONCLUSIVE"
+    assert cli.main(["--synthetic-only", "--root", str(root),
+                     "--recipient", "owner"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["authenticated_owner_only"] is True
+    assert output["oos"] == "SEALED"
+    assert all(forbidden not in json.dumps(output) for forbidden in (
+        "entry_price", "exit_price", "signal_interval_start",
+        "oos_observed", "gross_r_sorted", "entry_bucket", "exit_bucket",
+    ))
+    assert cli.main(["--root", str(root), "--recipient", "owner"]) == 2
+    assert "four_combinations" not in capsys.readouterr().out
+
+
+def test_denials_no_partial_economics_and_protected_never_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "private"
+    _operator(monkeypatch, root)
+    sets = _sets(root)
+    grant = _grant(root, sets)
+    assert op.PROTECTED_EXECUTION_DECISION is None
+    for mutation in ("wrong_recipient", "revoke", "wrong_bytes"):
+        raw = json.loads(grant.read_text())
+        if mutation == "wrong_recipient":
+            raw["recipient"] = "someone_else"
+        elif mutation == "revoke":
+            raw["revoked"] = True
+        else:
+            first = next(iter(raw["saved_sha256"]))
+            raw["saved_sha256"][first]["result"] = "0" * 64
+        grant.write_text(json.dumps(raw))
+        assert cli.main(["--synthetic-only", "--root", str(root),
+                         "--recipient", "owner"]) == 2
+        denial = json.loads(capsys.readouterr().out)
+        assert denial == {
+            "contract": cli.PUBLIC_CONTRACT, "status": "RELEASE_BLOCKED",
+            "oos": "SEALED", "economic_release": "WITHHELD",
+        }
+    _grant(root, sets)
+    file = root / op._name(POLICIES[0], PROFILES[0]) / "scenario-result.json"
+    file.write_bytes(file.read_bytes() + b"forged")
+    assert cli.main(["--synthetic-only", "--root", str(root),
+                     "--recipient", "owner"]) == 2
+    assert "four_combinations" not in capsys.readouterr().out
