@@ -237,7 +237,7 @@ def _frozen_strategy_wave_request(
     dataset = request.source.dataset
     original = dataset.bars[0]
     start = dataset.manifest.effective_grid.coverage[0].start
-    minute_count = 7250
+    minute_count = 4450
     end = start + timedelta(minutes=minute_count)
     close = Decimal("100")
     bars = []
@@ -276,9 +276,9 @@ def _frozen_strategy_wave_request(
     source = RawDiagnosticSource(HistoricalBarDataset(manifest, tuple(bars)), fixture)
     return replace(
         request, source=source, synthetic_fixture_identity=fixture,
-        oos_start=start + timedelta(minutes=6250), measured_end=end,
+        oos_start=start + timedelta(minutes=4250), measured_end=end,
         resources=replace(
-            request.resources, max_bars=8000, max_events=6000,
+            request.resources, max_bars=4000, max_events=6000,
             max_outcomes=2500, max_trace_records=12000,
         ),
     )
