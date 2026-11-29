@@ -133,7 +133,6 @@ def test_independent_cohort_and_exclusion_boundary(
 
 def test_cutoff_same_is_different_oos_and_cross_window() -> None:
     begin = datetime(2026, 1, 1, tzinfo=UTC)
-    split = begin + timedelta(minutes=15)
     def at(minutes: int) -> str:
         return (begin + timedelta(minutes=minutes)).isoformat()
     close = {
