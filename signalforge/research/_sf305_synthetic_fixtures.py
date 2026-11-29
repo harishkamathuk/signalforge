@@ -22,6 +22,11 @@ FLAT = "flat-v1"
 GAIN = "gain-v1"
 LOSS = "loss-v1"
 CASES = (FLAT, GAIN, LOSS)
+IDENTITIES = {
+    FLAT: ("synthetic-sf296", "synthetic-sf296-flat-v1"),
+    GAIN: ("synthetic-sf305-gain-v1", "synthetic-sf305-gain-v1"),
+    LOSS: ("synthetic-sf305-loss-v1", "synthetic-sf305-loss-v1"),
+}
 
 
 def select_case(
@@ -30,6 +35,12 @@ def select_case(
     """Select fixed artificial bars; retain frozen RAW, strategy and scenario."""
     if case not in CASES or type(case) is not str:
         raise ValueError("UNKNOWN_SYNTHETIC_CASE")
+    if (
+        baseline.synthetic_fixture_identity != IDENTITIES[FLAT][1]
+        or baseline.source.source_diagnostic_id != IDENTITIES[FLAT][0]
+        or baseline.source.execution_valid
+    ):
+        raise ValueError("NOT_ORIGINAL_SYNTHETIC_BASE")
     if case == FLAT:
         return baseline
     ds = baseline.source.dataset
