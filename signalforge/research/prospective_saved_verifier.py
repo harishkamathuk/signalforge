@@ -86,10 +86,8 @@ def verify_v2_structure(
             )
         else:
             from signalforge.research.btc_raw_diagnostic_input import (
-                FROZEN_PROVISIONAL_REPORT_SHA256,
-            )
-            from signalforge.research.sf308_historical_identity import (
                 FROZEN_ORIGINAL_AUDIT_SHA256,
+                FROZEN_PROVISIONAL_REPORT_SHA256,
             )
 
             lineage = _map(source_manifest.get("historical_lineage"), "original_lineage")
