@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts import sf296_guarded_v2 as guard
+from signalforge.research._sf305_synthetic_fixtures import CASES
 from signalforge.research.prospective_saved_verifier import verify_v2_structure
 from signalforge.research.scenario_reportability import (
     _count,
@@ -32,7 +33,6 @@ FLOOR = 30
 POSITIVE_R = Decimal("0.25")
 CEILING = Decimal("0.25")
 PROFILES = guard.PROFILES
-from signalforge.research._sf305_synthetic_fixtures import CASES
 
 
 class SyntheticBlocked(ValueError):
@@ -268,6 +268,6 @@ def safe_report(
     """One generic denial if private authentication, science or custody fails."""
     try:
         return (run_paired(root, attempt, case) if execute
-                else project_paired(root, attempt, case)
+                else project_paired(root, attempt, case))
     except Exception:
         return dict(DENIAL)
