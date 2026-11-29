@@ -199,10 +199,15 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
     # A scientific insufficiency is not a successfully admitted completed set.
     require(disposition == "COMPLETE")
     receipt: dict[str, object] = {
-        "schema": "sf308-worker-receipt-v1", "status": "COMPLETE",
+        "schema": "sf296-worker-receipt-v1",
         "nonce": marker["nonce"], "scope": marker["scope"],
-        "revision": revision, "policy": policy, "profile": profile,
+        "revision": revision, "profile": profile,
+        "attempt": 1 if policy == POLICIES[0] else 2,
         "source_kind": kind, "disposition": disposition,
+        "source_producer": "canonical-source-grid-classifier-v1",
+        "strict_producer": "adr011-fail-closed-independent-strict-v1",
+        "writer": "scenario-result-v2",
+        "identities": guard._saved_ids(blobs[2]),
         "files": {
             item: {"sha256": guard._sha(raw), "bytes": len(raw)}
             for item, raw in zip(FILES, blobs, strict=True)
@@ -228,12 +233,17 @@ def _saved_set(root: Path, policy: str, profile: str, kind: str,
     require(type(receipt) is dict and type(ack) is dict)
     blobs = [guard._read(complete / item, root=root) for item in FILES]
     require(
-        receipt.get("source_kind") == kind
-        and receipt.get("policy") == policy and receipt.get("profile") == profile
+        receipt.get("schema") == "sf296-worker-receipt-v1"
+        and ack.get("schema") == "sf296-complete-set-v1"
+        and receipt.get("source_kind") == kind
+        and receipt.get("profile") == profile
+        and receipt.get("attempt") == (1 if policy == POLICIES[0] else 2)
+        and ack.get("name") == name
         and receipt.get("revision") == revision
-        and receipt.get("status") == "COMPLETE"
+        and ack.get("revision") == revision
         and ack.get("receipt_sha256") == guard._sha(receipt_raw)
         and ack.get("scope_confirmed_inactive") is True
+        and receipt.get("identities") == guard._saved_ids(blobs[2])
         and receipt.get("files") == {
             item: {"sha256": guard._sha(raw), "bytes": len(raw)}
             for item, raw in zip(FILES, blobs, strict=True)
@@ -298,11 +308,15 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> str:
         worker = guard._read(stage / RECEIPT, root=root)
         receipt = json.loads(worker)
         require(
-            receipt.get("status") == "COMPLETE"
+            receipt.get("schema") == "sf296-worker-receipt-v1"
             and receipt.get("nonce") == nonce and receipt.get("scope") == scope
             and receipt.get("revision") == revision
-            and receipt.get("policy") == policy and receipt.get("profile") == profile
+            and receipt.get("profile") == profile
+            and receipt.get("attempt") == (1 if policy == POLICIES[0] else 2)
             and receipt.get("source_kind") == kind
+            and receipt.get("identities") == guard._saved_ids(
+                guard._read(stage / FILES[2], root=root)
+            )
         )
         blobs = [guard._read(stage / item, root=root) for item in FILES]
         require(receipt.get("files") == {
@@ -320,8 +334,8 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> str:
         guard._no_replace_directory(stage, root / name)
         guard._sync_dir(root)
         guard._json(root / (name + ".complete.json"), {
-            "schema": "sf308-parent-ack-v1",
-            "policy": policy, "profile": profile,
+            "schema": "sf296-complete-set-v1",
+            "name": name,
             "nonce": nonce, "scope": scope, "revision": revision,
             "scope_confirmed_inactive": True,
             "receipt_sha256": guard._sha(worker),
