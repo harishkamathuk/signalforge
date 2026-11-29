@@ -467,7 +467,9 @@ def _verify_set(root: Path, name: str) -> str:
     receipt_raw = _read(completed / WORKER_RECEIPT, root=root)
     receipt = json.loads(receipt_raw)
     require(type(receipt) is dict)
-    from signalforge.research._sf305_synthetic_fixtures import CASE_VERSION, CASES
+    from signalforge.research._sf305_synthetic_fixtures import (
+        CASE_VERSION, CASES, IDENTITIES,
+    )
 
     require(type(receipt.get("case")) is str and receipt["case"] in CASES)
     require(receipt.get("case_version") == CASE_VERSION
@@ -505,7 +507,9 @@ def _verify_set(root: Path, name: str) -> str:
     })
     require(binding["source_digest"] == identities["source_digest"]
             and binding["source_diagnostic_id"] == identities["source_diagnostic_id"]
-            and binding["fixture_identity"] == identities["fixture_identity"])
+            and binding["fixture_identity"] == identities["fixture_identity"]
+            and (binding["source_diagnostic_id"], binding["fixture_identity"])
+                == IDENTITIES[receipt["case"]])
     require(actual == receipt["disposition"])
     return actual
 
