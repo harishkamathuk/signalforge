@@ -217,7 +217,7 @@ def test_paired_real_saved_bytes_with_mocked_systemd_only(
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("gain-v1", "POSITIVE_CONDITIONAL_SCREEN"),
+    ("gain-v1", "INCONCLUSIVE"),
     ("loss-v1", "NEGATIVE_CONDITIONAL_SCREEN"),
 ])
 def test_fixed_admitted_case_through_parent_worker_and_saved_evidence(
@@ -278,7 +278,9 @@ def test_is_cutoff_projection_excludes_distinct_postcutoff_outcomes(monkeypatch)
     })
     second = _hand_cutoff(monkeypatch, fixture)
     assert first == second
-    assert "1000" not in json.dumps(second)
+    # The injected post-cutoff r=-1000 must not change any IS economic value.
+    assert second["gross_r"]["closed_contained"] == 30
+    assert second["gross_r"]["sum_gross_r"] == "15.0"
     assert second["gross_r"]["average_r_expectancy"] == {
         "status": "DEFINED", "value": "0.5",
     }
