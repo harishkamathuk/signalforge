@@ -137,6 +137,7 @@ def _command(root: Path, policy: str, profile: str,
 
 def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
     """Run inside the same guarded real Linux parent/worker control pattern."""
+    from signalforge.research.prospective_saved_verifier import verify_v2_structure
     from signalforge.research.scenario_execution import ScenarioResearchRunner
     from signalforge.research.scenario_report_evidence import (
         write_source_quality_evidence,
@@ -144,7 +145,6 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
     from signalforge.research.strict_reference_producer import (
         produce_strict_reference_evidence,
     )
-    from signalforge.research.prospective_saved_verifier import verify_v2_structure
 
     guard._limits()  # Before any source read, including future protected mode.
     os.umask(0o077)
