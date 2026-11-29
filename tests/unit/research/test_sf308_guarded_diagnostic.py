@@ -94,7 +94,7 @@ def test_sf308_t2_receipt_tamper_and_missing_set_fail_closed(
     file.write_bytes(before)
     ack = root / (name + ".complete.json")
     ack.unlink()
-    with pytest.raises(Exception):
+    with pytest.raises((FileNotFoundError, op.guard.OperatorBlocked)):
         op._compare(root, op.FIXTURE_KIND)
 
 
