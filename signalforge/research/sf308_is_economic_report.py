@@ -77,6 +77,17 @@ def _is_pair(manifest: dict[str, Any], result: dict[str, Any],
     if a != sum(classification.values()) or q != classification["CLOSED"] or q > a:
         raise ValueError("UNRECONCILED_COHORT")
     gross = _economics(contained, expected, observed)
+    durations = gross["holding_span_1m_buckets_sorted"]
+    duration = {
+        "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES",
+    } if not durations else {
+        "status": "DEFINED",
+        "minimum_1m_buckets": durations[0],
+        "maximum_1m_buckets": durations[-1],
+        "average_1m_buckets": str(
+            Decimal(sum(durations)) / Decimal(len(durations))
+        ),
+    }
     exclusion = None if a == 0 else Decimal(a - q) / Decimal(a)
     fraction = {
         "status": "UNDEFINED", "reason": "NO_CREATED_OPPORTUNITIES",
@@ -108,9 +119,8 @@ def _is_pair(manifest: dict[str, Any], result: dict[str, Any],
         "frequency_per_1000_expected_5m_decisions": (
             gross["frequency_per_1000_expected_5m_decisions"]
         ),
-        "holding_span_1m_buckets_sorted": gross["holding_span_1m_buckets_sorted"],
+        "holding_duration_1m_buckets": duration,
         "modeled_exit_reason_counts": gross["exit_reason_counts"],
-        "gross_r_sorted": gross["realised_r_sorted"],
     }
 
 
