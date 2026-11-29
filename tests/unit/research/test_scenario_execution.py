@@ -3354,3 +3354,43 @@ def test_t1_s06_s13_s16_unsupported_and_budget_withhold_both_paths():
         assert exhausted.failure is not None
         assert exhausted.outcomes == ()
         assert exhausted.trace == ()
+
+
+@pytest.mark.parametrize("assumptions", [
+    ScenarioAssumptionSet.btc_ohlc_path_v1(),
+    ScenarioAssumptionSet.btc_olhc_path_v1(),
+])
+def test_t1_s11_s13_s15_repeatability_exact_cap_and_no_overwrite(
+    tmp_path: Path, assumptions: ScenarioAssumptionSet,
+):
+    req = replace(
+        _request(_t1_fixture("S01")), assumptions=assumptions,
+    )
+    runner = _runner(251)
+    first = runner.run_verified(req)
+    second = runner.run_verified(req)
+    assert first.manifest.run_id == second.manifest.run_id
+    assert first.result_id == second.result_id
+    assert first.mapping() == second.mapping()
+    assert first.replay_verified
+    assert first.method_status is ScenarioMethodStatus.INCONCLUSIVE
+
+    # Exactly 50 measured one-minute buckets are permitted; 49 withholds.
+    at_capacity = runner.run_verified(replace(
+        req, resources=replace(req.resources, max_bars=50),
+    ))
+    assert at_capacity.failure is None
+    past_capacity = runner.run_verified(replace(
+        req, resources=replace(req.resources, max_bars=49),
+    ))
+    assert past_capacity.failure is not None
+    assert past_capacity.failure.startswith("BUDGET_EXHAUSTED")
+    assert past_capacity.outcomes == ()
+    assert past_capacity.trace == ()
+
+    path = tmp_path / "t1-synthetic.json"
+    first.write_new(path)
+    saved = path.read_bytes()
+    with pytest.raises(FileExistsError):
+        first.write_new(path)
+    assert path.read_bytes() == saved
