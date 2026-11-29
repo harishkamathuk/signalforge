@@ -3211,6 +3211,17 @@ def test_t1_comparison_fail_closed_and_no_cross_path_ordinal_pairing():
     with pytest.raises(ValueError, match="WITHHELD"):
         compare_synthetic_paths(a, adverse_b)
 
+    # S12: a contradictory OLHC manifest must not be accepted merely because
+    # its simulator calculation string appears valid.
+    from signalforge.research.scenario_execution import ScenarioExecutionManifest
+
+    forged = b.manifest.mapping()
+    forged["assumptions"]["price_path_rule"]["id"] = "OPEN_HIGH_LOW_CLOSE"
+    with pytest.raises(ValueError, match="WITHHELD"):
+        compare_synthetic_paths(
+            a, replace(b, manifest=ScenarioExecutionManifest(forged)),
+        )
+
 
 def test_t1_existing_ohlc_mapping_and_projection_unchanged():
     # Explicit legacy semantic mapping stays intact with new OLHC registration.
