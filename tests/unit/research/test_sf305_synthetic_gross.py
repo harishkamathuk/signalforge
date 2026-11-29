@@ -246,10 +246,13 @@ def _frozen_strategy_wave_request(
         # This stimulates the actual EMA/RSI/ADX gates, not a mock signal.
         phase = i // 5 % 16
         move = Decimal("0.17") if phase < 8 else Decimal("-0.10")
+        if negative and phase == 4:
+            # Offset the phase-3 close change without changing cycle drift.
+            move = Decimal("0.14")
         if negative and phase == 3:
             # Enter before a later 1m stop in the same 5m candle: the
             # independent strict runner can observe the causal minute order.
-            step = tuple(map(Decimal, ("0.18", "0.15", "-0.55", "0.20", "0.19")))[i % 5]
+            step = tuple(map(Decimal, ("0.18", "0.15", "-0.55", "0.20", "0.22")))[i % 5]
         else:
             step = move / 5
         next_close = close + step
