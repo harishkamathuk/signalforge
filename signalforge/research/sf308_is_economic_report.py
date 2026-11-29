@@ -1,0 +1,190 @@
+"""SF-308 four-set, IS-only modeled gross-R from detached, T2-attested saved bytes.
+
+Private full-file structural admission precedes the projection. No bars, strategy
+runner, funding/fee assumptions, OOS economic metrics or private trade export.
+Economic release is a separate owner gate; this module is calculation-only.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+from signalforge.research.scenario_reportability import (
+    _decode_canonical,
+    _economics,
+    _items,
+    _map,
+    _number,
+    _utc,
+)
+from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
+from signalforge.research.sf308_is_comparison import (
+    SavedSet,
+    _checked_set,
+    compare_saved_is_only,
+)
+
+MIN_Q = 100
+MAX_EXCLUSION = Decimal("0.25")
+MATERIAL_R = Decimal("0.10")
+CONTRACT = "sf308-four-set-is-gross-r-v1"
+
+
+def _is_pair(manifest: dict[str, Any], result: dict[str, Any],
+             population: dict[str, int]) -> dict[str, object]:
+    windows = _map(manifest["session_and_window"], "window")
+    begin = _utc(windows["is_start"])
+    split = _utc(windows["oos_start"])
+    expected = int((split - begin).total_seconds() // 300)
+    observed = result["is_observed"]
+    if type(observed) is not int or observed != expected:
+        raise ValueError("INVALID_IS_GRID")
+    contained: list[dict[str, Any]] = []
+    classification = {
+        "CLOSED": 0, "EXPIRED": 0, "REJECTED": 0,
+        "OPEN": 0, "ARMED": 0,
+    }
+    for row in _items(result["outcomes"], "outcomes"):
+        signaled = _utc(row["signal_interval_end"])
+        if not begin < signaled <= split:
+            continue
+        terminal = _utc(row["terminal_event_bucket"])
+        entry = row["entry_bucket"]
+        exit_bucket = row["exit_bucket"]
+        entered = entry is not None and _utc(entry) < split
+        if terminal >= split and not (
+            terminal == split and row["state"] == "EXPIRED"
+            and row["reason"] == "VALIDITY_WINDOW_END"
+        ):
+            classification["OPEN" if entered else "ARMED"] += 1
+            continue
+        state = row["state"]
+        if state not in ("CLOSED", "EXPIRED", "REJECTED"):
+            raise ValueError("INVALID_CUTOFF_LIFECYCLE")
+        classification[state] += 1
+        if state == "CLOSED":
+            if (
+                not entered or exit_bucket is None
+                or _utc(exit_bucket) >= split
+                or _utc(entry) >= split
+            ):
+                raise ValueError("CROSS_WINDOW_CLOSED")
+            contained.append(row)
+    a = population["created_opportunities"]
+    b = population["blocked_actionable_signals"]
+    q = len(contained)
+    if a != sum(classification.values()) or q != classification["CLOSED"] or q > a:
+        raise ValueError("UNRECONCILED_COHORT")
+    gross = _economics(contained, expected, observed)
+    exclusion = None if a == 0 else Decimal(a - q) / Decimal(a)
+    fraction = {
+        "status": "UNDEFINED", "reason": "NO_CREATED_OPPORTUNITIES",
+    } if exclusion is None else {
+        "status": "DEFINED", "value": str(exclusion),
+    }
+    # OOS source/strict masks and model outcomes never reach the release dict.
+    return {
+        "certainty": "SCENARIO_CONDITIONED",
+        "created_opportunities_a": a,
+        "blocked_actionable_signals_b": b,
+        "total_actionable_a_plus_b": a + b,
+        "qualified_is_contained_closed_q": q,
+        "excluded_or_censored_x": a - q,
+        "exclusion_fraction": fraction,
+        "cutoff_lifecycle": {
+            "CLOSED": q, "EXPIRED": classification["EXPIRED"],
+            "REJECTED": classification["REJECTED"],
+            "right_censored_open": classification["OPEN"],
+            "right_censored_armed": classification["ARMED"],
+        },
+        "expected_5m_decisions": expected,
+        "observed_5m_decisions": observed,
+        "total_gross_modeled_r": gross["sum_gross_r"],
+        "average_r_expectancy": gross["average_r_expectancy"],
+        "win_rate": gross["win_rate"],
+        "profit_factor_r": gross["profit_factor_r"],
+        "maximum_cumulative_r_drawdown": gross["maximum_cumulative_r_drawdown"],
+        "frequency_per_1000_expected_5m_decisions": (
+            gross["frequency_per_1000_expected_5m_decisions"]
+        ),
+        "holding_span_1m_buckets_sorted": gross["holding_span_1m_buckets_sorted"],
+        "modeled_exit_reason_counts": gross["exit_reason_counts"],
+        "gross_r_sorted": gross["realised_r_sorted"],
+    }
+
+
+def classify_four(pairs: dict[tuple[str, str], dict[str, object]]) -> str:
+    """Owner-approved precedence after independent integrity/science admission."""
+    if set(pairs) != {(p, f) for p in POLICIES for f in PROFILES}:
+        raise ValueError("INCOMPLETE_FOUR_SET")
+    means: list[Decimal] = []
+    for key in ((p, f) for p in POLICIES for f in PROFILES):
+        row = pairs[key]
+        a, q = row["created_opportunities_a"], row["qualified_is_contained_closed_q"]
+        if type(a) is not int or type(q) is not int or a < 0 or q < 0 or q > a:
+            raise ValueError("INVALID_COHORT")
+        fraction = _map(row["exclusion_fraction"], "exclusion")
+        avg = _map(row["average_r_expectancy"], "average")
+        if a == 0 or q < MIN_Q or fraction.get("status") != "DEFINED":
+            return "INCONCLUSIVE"
+        if _number(fraction["value"]) > MAX_EXCLUSION:
+            return "INCONCLUSIVE"
+        if avg.get("status") != "DEFINED":
+            return "INCONCLUSIVE"
+        means.append(_number(avg["value"]))
+    if all(v >= MATERIAL_R for v in means):
+        return "POSITIVE"
+    if all(v <= -MATERIAL_R for v in means):
+        return "NEGATIVE"
+    return "INCONCLUSIVE"
+
+
+def reconstruct_four_is_saved(
+    sets: dict[tuple[str, str], SavedSet], *, revision: str,
+    synthetic_test_only: bool = False,
+) -> dict[str, object]:
+    """Compute only IS gross aggregates after exact four-set T2/IS verification.
+
+    Does NOT grant reporting or protected access. Caller must separately prove
+    an authenticated study-specific release before emitting this result.
+    """
+    compare_saved_is_only(sets, revision=revision, synthetic_test_only=synthetic_test_only)
+    pairs: dict[tuple[str, str], dict[str, object]] = {}
+    for policy in POLICIES:
+        for profile in PROFILES:
+            evidence = sets[(policy, profile)]
+            manifest, population, _signals = _checked_set(
+                (policy, profile), evidence, revision,
+                synthetic_test_only=synthetic_test_only,
+            )
+            saved = _decode_canonical(evidence.result)
+            result = _map(saved["result"], "result")
+            pairs[(policy, profile)] = _is_pair(manifest, result, population)
+
+    outcome = classify_four(pairs)
+    return {
+        "contract": CONTRACT,
+        "status": "SYNTHETIC_TEST_ONLY" if synthetic_test_only
+            else "UNRELEASED_PROTECTED_RESEARCH",
+        "classification": outcome,
+        "window": "IS",
+        "oos": "SEALED",
+        "certainty": "SCENARIO_CONDITIONED",
+        "execution_valid": False,
+        "economic_basis": "GROSS_MODELED_R_NOT_NET_PROFITABILITY",
+        "four_combinations": {
+            profile: {policy: pairs[(policy, profile)] for policy in POLICIES}
+            for profile in PROFILES
+        },
+        "assumption_sensitivity": {
+            "basis": "INDEPENDENT_NON_POOLED_RESULTS",
+            "profile_and_path_means": {
+                profile: {
+                    policy: pairs[(policy, profile)]["average_r_expectancy"]
+                    for policy in POLICIES
+                }
+                for profile in PROFILES
+            },
+        },
+    }
