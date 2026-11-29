@@ -43,14 +43,25 @@ FROZEN_PROVISIONAL_REPORT_SHA256 = (
 FROZEN_FIVE_MINUTE_CLOSE_SHA256 = (
     "0787429a8203913b08b954c40d8dc57a0bad0be4b367a7d39580cdaf311733b8"
 )
+# Independently retained SF-088 generation-0001 original-source audit digest.
+FROZEN_ORIGINAL_AUDIT_SHA256 = (
+    "cecc741b67e394e93fa73d578c6c710a806c46b8a26712830d508048de8269e7"
+)
+# Existing protected Stage 6 source-only operator's frozen SF-095 dataset hash.
+FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH = (
+    "85d89887078504385a5023eaba007ffcdeeb7f4c67689c79cd5db9a407c999f9"
+)
 
 
 @dataclass(frozen=True, slots=True)
 class _ProtectedAuditProof:
-    """Bind one audited evidence generation to exact canonical diagnostic bars."""
+    """Bind original audited raw evidence to canonical diagnostic observations."""
 
     dataset_content_hash: str
     source_diagnostic_id: str
+    independent_audit_sha256: str
+    source_generation: str
+    original_raw_integrity_assessed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +72,21 @@ class RawDiagnosticSource:
     source_diagnostic_id: str
     execution_valid: bool = False
     _audit_proof: object | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def historical_lineage(self) -> dict[str, str] | None:
+        """Original-capture audit identity, never inferred from canonical zeros."""
+        proof = self._audit_proof
+        if not isinstance(proof, _ProtectedAuditProof):
+            return None
+        if not proof.original_raw_integrity_assessed:
+            return None
+        return {
+            "source_generation": proof.source_generation,
+            "independent_audit_sha256": proof.independent_audit_sha256,
+            "source_diagnostic_id": proof.source_diagnostic_id,
+            "dataset_content_hash": proof.dataset_content_hash,
+        }
 
     def __post_init__(self) -> None:
         # A production evidence ID is minted only after the protected source audit.
@@ -73,6 +99,11 @@ class RawDiagnosticSource:
             if (
                 proof.source_diagnostic_id != self.source_diagnostic_id
                 or proof.dataset_content_hash != self.dataset.content_hash
+                or proof.source_generation != "generation-0001"
+                or not proof.original_raw_integrity_assessed
+                or len(proof.independent_audit_sha256) != 64
+                or any(c not in "0123456789abcdef"
+                       for c in proof.independent_audit_sha256)
             ):
                 raise ValueError("Frozen source evidence does not match diagnostic dataset")
         elif not self.source_diagnostic_id.startswith("synthetic-"):
@@ -101,6 +132,7 @@ def load_sf095_raw_diagnostic_source(generation_dir: Path) -> RawDiagnosticSourc
     # This independently audits both passes and every first-pass content digest.
     report = explore_generation(root)
     derived = cast(dict[str, object], report["derived_price_diagnostics"])
+    audit_sha = report.get("independent_audit_sha256")
     if (
         report["report_sha256"] != FROZEN_PROVISIONAL_REPORT_SHA256
         or derived["five_minute_close_sha256"]
@@ -108,6 +140,11 @@ def load_sf095_raw_diagnostic_source(generation_dir: Path) -> RawDiagnosticSourc
         or report["historical_metadata_status"] != "UNQUALIFIED_HISTORICAL_METADATA"
         or report["canonical_dataset_published"] is not False
         or report["independent_audit_status"] != "PASS_WITH_UNQUALIFIED_METADATA"
+        or report.get("source_generation") != "generation-0001"
+        or report.get("source_prices_repaired") is not False
+        or not isinstance(audit_sha, str)
+        or len(audit_sha) != 64
+        or any(c not in "0123456789abcdef" for c in audit_sha)
     ):
         raise ValueError("Protected source differs from frozen SF-094 diagnostic identity")
     frozen = json.loads((root / "evidence-only-report.json").read_text(encoding="utf-8"))
@@ -201,5 +238,8 @@ def load_sf095_raw_diagnostic_source(generation_dir: Path) -> RawDiagnosticSourc
         _audit_proof=_ProtectedAuditProof(
             dataset_content_hash=dataset.content_hash,
             source_diagnostic_id=FROZEN_PROVISIONAL_REPORT_SHA256,
+            independent_audit_sha256=audit_sha,
+            source_generation="generation-0001",
+            original_raw_integrity_assessed=True,
         ),
     )

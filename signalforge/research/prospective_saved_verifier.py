@@ -39,6 +39,7 @@ class EvidenceBlocked(ValueError):
 def verify_v2_structure(
     result_bytes: bytes, source_bytes: bytes, strict_bytes: bytes, *,
     science_scope: str = "FULL",
+    historical_audit_sha256: str | None = None,
 ) -> EvidenceDisposition:
     """Check saved canonical identity, source/strict and lifecycle without economics.
 
@@ -47,7 +48,10 @@ def verify_v2_structure(
     FULL is the unchanged legacy default. IS retains full structural checks
     but requires scientific source/strict completeness only before the split.
     No supplied bytes are presumed to prove historical B3/source authenticity.
+    The historical argument is an independently authenticated parent-bound
+    original-source audit digest, NEVER a trust grant from a saved manifest.
     """
+
     try:
         envelope = _decode_canonical(result_bytes)
         _require(
@@ -69,16 +73,40 @@ def verify_v2_structure(
         )
         strategy = _map(manifest.get("strategy"), "strategy")
         fixture = strategy.get("synthetic_fixture_identity")
-        _require(
-            type(fixture) is str and fixture.startswith("synthetic-"),
-            "SYNTHETIC_IDENTITY_REQUIRED",
-        )
         source_manifest = _map(manifest.get("source"), "source")
         source_id = source_manifest.get("source_diagnostic_id")
-        _require(
-            type(source_id) is str and source_id.startswith("synthetic-"),
-            "SYNTHETIC_SOURCE_REQUIRED",
-        )
+        if historical_audit_sha256 is None:
+            _require(
+                type(fixture) is str and fixture.startswith("synthetic-"),
+                "SYNTHETIC_IDENTITY_REQUIRED",
+            )
+            _require(
+                type(source_id) is str and source_id.startswith("synthetic-"),
+                "SYNTHETIC_SOURCE_REQUIRED",
+            )
+        else:
+            from signalforge.research.btc_raw_diagnostic_input import (
+                FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                FROZEN_ORIGINAL_AUDIT_SHA256,
+                FROZEN_PROVISIONAL_REPORT_SHA256,
+            )
+
+            lineage = _map(source_manifest.get("historical_lineage"), "original_lineage")
+            mode = _map(manifest.get("mode_and_schema"), "mode_and_schema")
+            _require(
+                historical_audit_sha256 == FROZEN_ORIGINAL_AUDIT_SHA256
+                and source_id == FROZEN_PROVISIONAL_REPORT_SHA256
+                and fixture is None
+                and mode.get("admission_contract") == "SF308_HISTORICAL_V1"
+                and lineage.get("source_generation") == "generation-0001"
+                and lineage.get("source_diagnostic_id") == source_id
+                and lineage.get("independent_audit_sha256")
+                    == FROZEN_ORIGINAL_AUDIT_SHA256
+                and lineage.get("dataset_content_hash")
+                    == source_manifest.get("content_hash")
+                    == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                "HISTORICAL_ORIGINAL_LINEAGE_MISMATCH",
+            )
         run_id = _identity({"domain": "scenario-run-v1", "inputs": manifest})
         _require(result.get("scenario_run_id") == run_id, "RUN_ID_MISMATCH")
         _require(

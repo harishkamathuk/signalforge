@@ -29,7 +29,12 @@ from signalforge.domain.money import Price
 from signalforge.domain.provenance import RunIdentity
 from signalforge.domain.signals import Signal
 from signalforge.research import audited_source_slice_v1 as sf260_slice
-from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+    FROZEN_ORIGINAL_AUDIT_SHA256,
+    FROZEN_PROVISIONAL_REPORT_SHA256,
+    RawDiagnosticSource,
+)
 from signalforge.research.historical_bars import (
     HistoricalBar,
     HistoricalPriceBasis,
@@ -218,17 +223,42 @@ class ScenarioResearchRequest:
     repository_revision: str
     synthetic_fixture_identity: str | None = None
     study_variant: str = FULL_YEAR_VARIANT
+    historical_admission: str | None = None
 
     def __post_init__(self) -> None:
         if self.mode is not ScenarioMode.SCENARIO_RESEARCH:
             raise ValueError("ScenarioResearchRequest must use SCENARIO_RESEARCH")
         if not isinstance(self.assumptions, ScenarioAssumptionSet):
             raise TypeError("Registered explicit scenario assumptions required")
-        if (
+        protected_olhc = (
             self.assumptions.scenario_id == "BTC_OLHC_PATH_V1"
             and not self.source.source_diagnostic_id.startswith("synthetic-")
-        ):
-            raise ValueError("T1 OLHC is authorised only for synthetic source")
+        )
+        if protected_olhc and self.historical_admission != "SF308_HISTORICAL_V1":
+            raise ValueError("OLHC historical admission requires explicit SF308 permit")
+        if self.historical_admission is not None:
+            if (
+                self.historical_admission != "SF308_HISTORICAL_V1"
+                or self.study_variant != FULL_YEAR_VARIANT
+                or not isinstance(self.source, RawDiagnosticSource)
+                or self.source.source_diagnostic_id.startswith("synthetic-")
+                or self.source.historical_lineage is None
+            ):
+                raise ValueError("SF308 protected source admission lacks original audit")
+            original = self.source.historical_lineage
+            assert original is not None
+            if (
+                original["independent_audit_sha256"]
+                != FROZEN_ORIGINAL_AUDIT_SHA256
+                or original["source_diagnostic_id"]
+                != FROZEN_PROVISIONAL_REPORT_SHA256
+                or original["source_generation"] != "generation-0001"
+                or original["dataset_content_hash"]
+                != FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
+                or original["dataset_content_hash"]
+                != self.source.dataset.content_hash
+            ):
+                raise ValueError("SF308 source original audit identity differs")
         if not isinstance(self.resources, ScenarioResourcePolicy):
             raise TypeError("Explicit finite scenario resource policy required")
         if (
@@ -850,6 +880,8 @@ def _manifest(request: ScenarioResearchRequest, strategy: Strategy,
         "mode_and_schema": {
             "mode": request.mode.value, "schema": "scenario-manifest-v1",
             "simulator": calculation,
+            **({"admission_contract": "SF308_HISTORICAL_V1"}
+               if request.historical_admission is not None else {}),
             **({
                 "study_variant": SF260_90D_VARIANT,
                 "sample_status": "REPEATED_SAMPLE",
@@ -863,6 +895,9 @@ def _manifest(request: ScenarioResearchRequest, strategy: Strategy,
             "source_diagnostic_id": request.source.source_diagnostic_id,
             **({"audited_slice_lineage": request.source.lineage_preimage()}
                if isinstance(request.source, sf260_slice.AuditedSourceSliceV1) else {}),
+            **({"historical_lineage": request.source.historical_lineage}
+               if request.historical_admission is not None
+               and isinstance(request.source, RawDiagnosticSource) else {}),
             "five_minute_close_digest": config_hash({
                 "close": [None if c.close is None else c.close.value for c in candles],
             }),

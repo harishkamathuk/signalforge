@@ -1,0 +1,221 @@
+"""SF-308 fictional guarded-path acceptance. No protected original source read."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import sf308_guarded_diagnostic as op
+from signalforge.research.scenario_reportability import ReportabilityError
+from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
+from signalforge.research.sf308_is_comparison import compare_saved_is_only
+
+REVISION = "b" * 40
+
+
+def _fictional_operator(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
+    monkeypatch.setattr(op.guard, "_limits", lambda: None)
+    monkeypatch.setattr(op.guard, "_stop", lambda _scope: True)
+    monkeypatch.setattr(op, "_command", lambda *_args: ["fictional-guarded-worker"])
+
+    def fake_scope(_cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        marker = json.loads((root / op.MARKER).read_text())
+        op._worker(root, marker["policy"], marker["profile"], marker["kind"])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(op.subprocess, "run", fake_scope)
+
+
+def _all_four(root: Path) -> None:
+    for policy in POLICIES:
+        for profile in PROFILES:
+            assert op._parent(root, policy, profile, op.FIXTURE_KIND) == "COMPLETE"
+
+
+def test_sf308_all_four_v2_original_saved_bytes_synthetic_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    _all_four(root)
+
+    result = op._compare(root, op.FIXTURE_KIND)
+    assert result["status"] == "SYNTHETIC_TEST_ONLY"
+    assert result["execution_valid"] is False
+    assert result["economic_release"] == "WITHHELD"
+    assert result["oos_release"] == "SEALED"
+    assert set(result["profiles"]) == set(PROFILES)
+    for profile in PROFILES:
+        assert set(result["profiles"][profile]) == set(POLICIES)
+        for policy in POLICIES:
+            counts = result["profiles"][profile][policy]
+            assert counts["source_signal_denominator"] == (
+                counts["created_opportunities"] + counts["blocked_actionable_signals"]
+            )
+            assert counts["right_censored_at_is_cutoff"] == (
+                counts["OPEN"] + counts["ARMED"]
+            )
+    forbidden = (
+        "signal_interval_start", "exit_price", "entry_price", "gross_r",
+        "outcome_id", "oos_observed", "source_identity", "TARGET", "STOP",
+    )
+    public = str(result)
+    assert all(word not in public for word in forbidden)
+
+    for policy in POLICIES:
+        for profile in PROFILES:
+            directory = root / op._name(policy, profile)
+            assert directory.stat().st_mode & 0o777 == 0o700
+            for item in (*op.FILES, op.RECEIPT):
+                assert (directory / item).stat().st_mode & 0o777 == 0o600
+            assert (root / (directory.name + ".complete.json")).is_file()
+
+    with pytest.raises(op.AdmissionBlocked):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+
+
+def test_sf308_t2_receipt_tamper_and_missing_set_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    _all_four(root)
+    name = op._name(POLICIES[0], PROFILES[0])
+    file = root / name / "scenario-result.json"
+    before = file.read_bytes()
+    file.write_bytes(before + b"\n")
+    with pytest.raises(ReportabilityError, match="NONCANONICAL_SAVED_BYTES"):
+        op._compare(root, op.FIXTURE_KIND)
+    file.write_bytes(before)
+    ack = root / (name + ".complete.json")
+    ack.unlink()
+    with pytest.raises((FileNotFoundError, op.guard.OperatorBlocked)):
+        op._compare(root, op.FIXTURE_KIND)
+
+
+def test_sf308_no_partial_comparator_or_swapped_raw_or_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    _all_four(root)
+    original = {
+        (policy, profile): op._saved_set(
+            root, policy, profile, op.FIXTURE_KIND, REVISION,
+        )
+        for policy in POLICIES for profile in PROFILES
+    }
+    with pytest.raises(ValueError, match="SF308_WITHHELD"):
+        compare_saved_is_only(dict(list(original.items())[:3]), revision=REVISION,
+                              synthetic_test_only=True)
+    shuffled = dict(original)
+    shuffled[(POLICIES[0], PROFILES[0])] = original[(POLICIES[1], PROFILES[0])]
+    with pytest.raises(ValueError, match="SF308_WITHHELD"):
+        compare_saved_is_only(shuffled, revision=REVISION,
+                              synthetic_test_only=True)
+    with pytest.raises(ValueError, match="SF308_WITHHELD"):
+        compare_saved_is_only(original, revision="0" * 40,
+                              synthetic_test_only=True)
+
+
+def test_sf308_protected_mode_denied_before_loader_or_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    assert op.PROTECTED_EXECUTION_DECISION is None
+    with pytest.raises(op.AdmissionBlocked):
+        op._parent(root, POLICIES[0], PROFILES[0], op.SOURCE_KIND)
+    with pytest.raises(op.AdmissionBlocked):
+        op._request(op.SOURCE_KIND, POLICIES[0], PROFILES[0], REVISION, root)
+    with pytest.raises(op.AdmissionBlocked):
+        op._compare(root, op.SOURCE_KIND)
+    assert not any(root.iterdir())
+
+
+
+def test_sf308_operator_public_projection_is_is_only_and_denial_has_no_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    _all_four(root)
+    assert op.main(["--compare-synthetic", "--root", str(root)]) == 0
+    published = json.loads(capsys.readouterr().out)
+    assert published["status"] == "NON_ECONOMIC_EVIDENCE_VERIFIED"
+    assert published["diagnostic_tier"] == "SYNTHETIC_TEST_ONLY"
+    assert published["oos"] == "SEALED"
+    assert published["economic_release"] == "WITHHELD"
+    assert set(published["is_non_economic_counts"]) == set(PROFILES)
+    assert all(x not in json.dumps(published) for x in (
+        "gross_r", "exit_price", "entry_price", "signal_interval_start",
+        "oos_observed", "TARGET", "STOP",
+    ))
+
+    original = root / op._name(POLICIES[0], PROFILES[0]) / "scenario-result.json"
+    original.write_bytes(original.read_bytes() + b"forged")
+    assert op.main(["--compare-synthetic", "--root", str(root)]) == 1
+    denial = json.loads(capsys.readouterr().out)
+    assert denial["status"] == "VALIDATION_BLOCKED"
+    assert "is_non_economic_counts" not in denial
+    assert "diagnostic_tier" not in denial
+
+
+
+def test_sf308_is_cutoff_censors_differing_oos_stop_vs_target() -> None:
+    from signalforge.research.sf308_is_comparison import _population
+
+    begin = datetime(2026, 1, 1, tzinfo=UTC)
+    split = begin + timedelta(minutes=10)
+    past = begin + timedelta(minutes=15)
+    origin = {
+        "signal_interval_start": begin.isoformat(),
+        "signal_interval_end": (begin + timedelta(minutes=5)).isoformat(),
+        "entry_bucket": (begin + timedelta(minutes=6)).isoformat(),
+        "terminal_event_bucket": past.isoformat(),
+        "state": "CLOSED",
+    }
+    future = {
+        **origin,
+        "signal_interval_start": split.isoformat(),
+        "signal_interval_end": past.isoformat(),
+        "entry_bucket": (past + timedelta(minutes=1)).isoformat(),
+        "terminal_event_bucket": (past + timedelta(minutes=2)).isoformat(),
+    }
+    a, signals_a = _population({
+        "outcomes": [{**origin, "reason": "TARGET"},
+                     {**future, "reason": "STOP"}],
+        "blocked_decisions": [],
+    }, split, begin)
+    b, signals_b = _population({
+        "outcomes": [{**origin, "reason": "STOP"},
+                     {**future, "reason": "TARGET"}],
+        "blocked_decisions": [],
+    }, split, begin)
+    assert a == b
+    assert signals_a == signals_b
+    assert a["actionable_signals"] == 1
+    assert a["OPEN"] == 1
+    assert a["CLOSED"] == 0
+    assert a["right_censored_at_is_cutoff"] == 1
+
+
+def test_sf308_science_insufficient_must_withhold_all_four(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    _all_four(root)
+    import signalforge.research.sf308_is_comparison as comparison
+
+    monkeypatch.setattr(comparison, "verify_v2_structure", lambda *_a, **_kw: "WITHHELD")
+    with pytest.raises(ValueError, match="SF308_WITHHELD"):
+        op._compare(root, op.FIXTURE_KIND)
