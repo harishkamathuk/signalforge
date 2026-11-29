@@ -124,6 +124,7 @@ def load_sf095_raw_diagnostic_source(generation_dir: Path) -> RawDiagnosticSourc
     # This independently audits both passes and every first-pass content digest.
     report = explore_generation(root)
     derived = cast(dict[str, object], report["derived_price_diagnostics"])
+    audit_sha = report.get("independent_audit_sha256")
     if (
         report["report_sha256"] != FROZEN_PROVISIONAL_REPORT_SHA256
         or derived["five_minute_close_sha256"]
@@ -133,10 +134,9 @@ def load_sf095_raw_diagnostic_source(generation_dir: Path) -> RawDiagnosticSourc
         or report["independent_audit_status"] != "PASS_WITH_UNQUALIFIED_METADATA"
         or report.get("source_generation") != "generation-0001"
         or report.get("source_prices_repaired") is not False
-        or not isinstance(report.get("independent_audit_sha256"), str)
-        or len(report["independent_audit_sha256"]) != 64
-        or any(c not in "0123456789abcdef"
-               for c in report["independent_audit_sha256"])
+        or not isinstance(audit_sha, str)
+        or len(audit_sha) != 64
+        or any(c not in "0123456789abcdef" for c in audit_sha)
     ):
         raise ValueError("Protected source differs from frozen SF-094 diagnostic identity")
     frozen = json.loads((root / "evidence-only-report.json").read_text(encoding="utf-8"))
@@ -230,7 +230,7 @@ def load_sf095_raw_diagnostic_source(generation_dir: Path) -> RawDiagnosticSourc
         _audit_proof=_ProtectedAuditProof(
             dataset_content_hash=dataset.content_hash,
             source_diagnostic_id=FROZEN_PROVISIONAL_REPORT_SHA256,
-            independent_audit_sha256=report["independent_audit_sha256"],
+            independent_audit_sha256=audit_sha,
             source_generation="generation-0001",
             original_raw_integrity_assessed=True,
         ),
