@@ -159,3 +159,35 @@ SF-088 or SF-096 protected market archives.
 Future Stage 6 historical experiments require a **separate** approval
 after Stage 5 code review, CI and FIN. The market-data SF-098 and
 possible-worlds #251 workstreams remain independent.
+
+
+## T1 additional hypothetical path and diagnostic comparison (#298)
+
+The preceding one-path description remains accurate for legacy
+`BTC_OHLC_PATH_V1 / 0.1.0-proposal`. The bounded T1 change also registers
+`BTC_OLHC_PATH_V1 / 0.1.0-proposal` with
+`OPEN_LOW_HIGH_CLOSE / 1.0.0-proposal` and a distinct
+`btc-olhc-path-scenario-v1` calculation identity in both new OLHC manifest
+fields. Legacy OHLC manifests retain `btc-ohlc-path-scenario-v1`.
+The other four explicit versioned policies and the frozen typed strategy
+lifecycle are unchanged. Only synthetic diagnostic requests may select OLHC;
+strict, NSE and protected 90-day/year launchers remain unaffected.
+
+`signalforge.research.t1_synthetic_comparison.compare_synthetic_paths`
+accepts an independently replay-verified OHLC result and independently
+replay-verified OLHC result from *identical fictional fixture, BTC strategy,
+session/windows and RAW profile*. Its bounded fail-closed in-memory projection
+contains only hypothetical lifecycle/source-signal counts, denominators,
+cautious signal-interval correspondence, policy identity and synthetic status;
+it does not write files or publish R/P&L. A missing, partial, mismatched,
+unsupported or unbounded result raises a withholding error instead of
+returning a partial comparison.
+
+Two typed test oracles S01 and S02 prove opposite entry/invalidation and
+TARGET/STOP outcomes, respectively; see
+`docs/validation/btc-momentum-baseline-v0-scenario-validation-v0-proposal.md`.
+Additional S03–S16, AC01–AC16, regressions, independent review and
+exact-head CI remain prerequisites to completion under owner
+[IMP approval](https://github.com/harishkamathuk/signalforge/issues/298#issuecomment-7259605990).
+The comparator does not upgrade synthetic method status, prove historical
+chronology, release OOS economics or authorise PAPER/live.
