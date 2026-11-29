@@ -285,7 +285,12 @@ def test_frozen_btc_strategy_wave_through_actual_parent_worker_producers(
     """
     tmp_path.chmod(0o700)
     original = guard._fixture_and_request
-    monkeypatch.setattr(\n        guard, "_fixture_and_request",\n        lambda profile, revision: _frozen_strategy_wave_request(profile, revision, original),\n    )
+    monkeypatch.setattr(
+        guard, "_fixture_and_request",
+        lambda profile, revision: _frozen_strategy_wave_request(
+            profile, revision, original,
+        ),
+    )
     monkeypatch.setattr(guard, "_checkout", lambda: "synthetic-sf305-wave-revision")
     monkeypatch.setattr(guard, "_limits", lambda: None)
     monkeypatch.setattr(guard, "_command", lambda *args: ["mock-synthetic-scope"])
