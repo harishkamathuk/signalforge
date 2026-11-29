@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any, cast
 
 from signalforge.research.scenario_execution import (
+    ScenarioAssumptionSet,
     ScenarioMethodStatus,
     ScenarioResearchResult,
 )
@@ -28,6 +29,15 @@ def _identity(result: ScenarioResearchResult) -> dict[str, Any]:
     assumptions = manifest["assumptions"]
     _require(isinstance(assumptions, dict), "assumption identity")
     _require(assumptions["scenario_id"] in _POLICIES, "registered policy")
+    approved = (
+        ScenarioAssumptionSet.btc_ohlc_path_v1()
+        if assumptions["scenario_id"] == "BTC_OHLC_PATH_V1"
+        else ScenarioAssumptionSet.btc_olhc_path_v1()
+    )
+    _require(
+        assumptions == {**approved.mapping(), "semantic_hash": approved.semantic_hash},
+        "unregistered or inconsistent five-rule policy",
+    )
     _require(result.method_status is ScenarioMethodStatus.INCONCLUSIVE,
              "synthetic method state must remain inconclusive")
     _require(manifest["strategy"]["synthetic_fixture_identity"] is not None,
