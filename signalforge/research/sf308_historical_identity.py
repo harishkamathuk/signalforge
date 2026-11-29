@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 from signalforge.config.strategy_registry import StrategySelection
 from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_ORIGINAL_AUDIT_SHA256,
     FROZEN_PROVISIONAL_REPORT_SHA256,
     RawDiagnosticSource,
 )
@@ -24,11 +25,7 @@ from signalforge.research.scenario_execution import (
     ScenarioResourcePolicy,
 )
 
-# Independently retained SF-088 generation-0001 original-capture audit digest.
-# Verified audit identity is necessary, but does not qualify historical ticks.
-FROZEN_ORIGINAL_AUDIT_SHA256 = (
-    "cecc741b67e394e93fa73d578c6c710a806c46b8a26712830d508048de8269e7"
-)
+# The single independent digest is pinned in the protected source contract.
 HISTORICAL_ADMISSION_CONTRACT = "SF308_HISTORICAL_V1"
 POLICIES = ("BTC_OHLC_PATH_V1", "BTC_OLHC_PATH_V1")
 PROFILES = ("REFERENCE_RAW", "ADVERSE_RAW")
