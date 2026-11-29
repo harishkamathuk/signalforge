@@ -214,3 +214,100 @@ def test_paired_real_saved_bytes_with_mocked_systemd_only(
     assert sf.safe_report(tmp_path) == sf.DENIAL
     assert sf.owner_status(tmp_path)["status"] == "DENIED"
     assert not (tmp_path / guard.MARKER).exists()
+
+
+def _frozen_strategy_wave_request(profile: str, revision: str, original):
+    """Independent fictional 1m OHLC stimulus, never an injected strategy.
+
+    Exact unchanged BTC strategy/RAW/scenario engine and independent producers
+    execute after this test-only source creation; no guarded API/schema change.
+    """
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from signalforge.domain.money import Price
+    from signalforge.domain.time import CandleInterval
+    from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+    from signalforge.research.historical_bars import HistoricalBarDataset
+    from signalforge.research.historical_grid import HistoricalBarGrid
+
+    request = original(profile, revision)
+    dataset = request.source.dataset
+    original = dataset.bars[0]
+    start = dataset.manifest.effective_grid.coverage[0].start
+    minute_count = 7250
+    end = start + timedelta(minutes=minute_count)
+    close = Decimal("100")
+    bars = []
+    for i in range(minute_count):
+        # Eight bullish then eight bearish 5m candles, with a modest net drift.
+        # This stimulates the actual EMA/RSI/ADX gates, not a mock signal.
+        move = Decimal("0.17") if i // 5 % 16 < 8 else Decimal("-0.10")
+        next_close = close + move / 5
+        at = start + timedelta(minutes=i)
+        bars.append(replace(
+            original, interval=CandleInterval(at, at + timedelta(minutes=1)),
+            open=Price(close), close=Price(next_close),
+            high=Price(max(close, next_close) + Decimal("0.001")),
+            low=Price(min(close, next_close) - Decimal("0.001")),
+            provider_timestamp_raw=at.isoformat(),
+            provider_timestamp_interpreted=at,
+        ))
+        close = next_close
+    manifest = replace(
+        dataset.manifest,
+        requested_end=end, returned_end=end,
+        grid=HistoricalBarGrid(
+            "scenario-synthetic", "1", (CandleInterval(start, end),),
+        ),
+        raw_row_count=minute_count, canonical_row_count=minute_count,
+    )
+    source = RawDiagnosticSource(
+        HistoricalBarDataset(manifest, tuple(bars)), "synthetic-sf305-wave-v1",
+    )
+    return replace(
+        request, source=source, synthetic_fixture_identity="synthetic-sf305-wave-v1",
+        oos_start=start + timedelta(minutes=6250), measured_end=end,
+        resources=replace(
+            request.resources, max_bars=2500, max_events=6000,
+            max_outcomes=2500, max_trace_records=12000,
+        ),
+    )
+
+
+def test_frozen_btc_strategy_wave_through_actual_parent_worker_producers(
+    monkeypatch, tmp_path: Path,
+):
+    """True frozen strategy; only OS scope and synthetic source are test doubles.
+
+    Synthetic hand-authored OHLC, never historical SF-088/SF-095 admission.
+    CI does not establish an actual Linux cgroup-host run.
+    """
+    tmp_path.chmod(0o700)
+    original = guard._fixture_and_request
+    monkeypatch.setattr(\n        guard, "_fixture_and_request",\n        lambda profile, revision: _frozen_strategy_wave_request(profile, revision, original),\n    )
+    monkeypatch.setattr(guard, "_checkout", lambda: "synthetic-sf305-wave-revision")
+    monkeypatch.setattr(guard, "_limits", lambda: None)
+    monkeypatch.setattr(guard, "_command", lambda *args: ["mock-synthetic-scope"])
+    monkeypatch.setattr(guard, "_stop", lambda *_: True)
+
+    def simulate_worker(command, **_kwargs):
+        assert command == ["mock-synthetic-scope"]
+        marker = json.loads((tmp_path / guard.MARKER).read_bytes())
+        guard._worker(tmp_path, marker["profile"], marker["attempt"])
+        return SimpleNamespace(returncode=0)
+
+    with monkeypatch.context() as context:
+        context.setattr(guard.subprocess, "run", simulate_worker)
+        report = sf.run_paired(tmp_path)
+    rows = report["profiles"]
+    assert [x["profile_id"] for x in rows] == list(guard.PROFILES)
+    counts = [x["population"]["C"] for x in rows]
+    assert min(counts) >= 30, (
+        "Synthetic frozen-strategy stimulus did not prove 30 IS closes: "
+        + repr([(x["profile_id"], x["population"],
+                 x["gross_r"]["average_r_expectancy"]) for x in rows])
+    )
+    assert report["oos"] == "SEALED"
+    assert all(guard._verify_set(tmp_path, guard._name(p, 1)) == "COMPLETE"
+               for p in guard.PROFILES)
