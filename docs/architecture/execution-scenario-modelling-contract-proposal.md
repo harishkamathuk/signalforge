@@ -486,3 +486,40 @@ scenario semantics. This is **contract compatibility, not approval**:
 #253 has approved the material assumption selection for specification
 finalisation only. Final normative Gate B acceptance and required review/
 merge evidence remain pending before either proposal becomes operative.
+
+
+## T1 v0.2.2 — approved bounded synthetic comparison increment
+
+The earlier single-policy architecture describes the first Stage 5 OHLC
+increment. It is not an enduring restriction against the *separately approved*
+T1 OLHC synthetic diagnostic. The [T1 owner IMP gate](https://github.com/harishkamathuk/signalforge/issues/298#issuecomment-7259605990)
+permits implementing two immutable named hypothetical price paths while
+preserving their non-observed, non-execution-valid interpretation.
+
+The versioned assumption/calculation pairs are:
+`BTC_OHLC_PATH_V1 / 0.1.0-proposal` +
+`OPEN_HIGH_LOW_CLOSE / 1.0.0-proposal` +
+`btc-ohlc-path-scenario-v1`; and
+`BTC_OLHC_PATH_V1 / 0.1.0-proposal` +
+`OPEN_LOW_HIGH_CLOSE / 1.0.0-proposal` +
+`btc-olhc-path-scenario-v1`. Other four subordinate policies remain
+unchanged and exact-version allowlisted. The calculation version must agree in
+both manifest descriptor fields with the assumption tuple.
+
+The T1 comparison consumes *two separate replay-verified complete synthetic*
+`ScenarioResearchResult` values with equivalent source content/fixture,
+strategy, UTC measurement/grid/session, RAW profile and resource budget.
+It rejects mismatches/failure/unsupported/incomplete or unbounded evidence
+before revealing any partial cohort detail. It supplies non-economic per-path
+actionable source signals, created opportunities, blocked decisions, entered,
+CLOSED_STOP, CLOSED_TARGET, EXPIRED, REJECTED, terminal OPEN/ARMED and
+right-censored counts with independent denominators. Source-completed-five-
+minute signal interval is the sole cautious correspondence key. Run-specific
+opportunity IDs and trade ordinals must not be paired.
+
+This is an in-memory diagnostic, not a new durable result API, schema, CLI,
+protected launcher, actual tick-history method or strategy optimiser. Previous
+OHLC serialized evidence remains intact; no synthetic result promotes
+historical method validity or bypasses SF-293 economic gates. The broader
+SF-254/255 original proposal and strict ADR-011 historical-governance gates
+remain applicable outside this bounded T1 implementation.

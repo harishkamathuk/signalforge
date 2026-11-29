@@ -697,3 +697,42 @@ SF-255 is ready for parent acceptance only when:
 - parent #253 records final Gate B normative-contract acceptance after those evidence gates.
 
 Until then, this file is a **proposal only** and no historical scenario performance may be executed.
+
+
+## T1 v0.2.2 — accepted synthetic-only validation addendum
+
+This section applies the owner-accepted [T1 v0.2.2 contract](https://github.com/harishkamathuk/signalforge/issues/298)
+to the separate synthetic OHLC/OLHC comparison. It does **not** establish
+final historical Gate B/D/E admission or change the frozen long-only BTC
+strategy, continuous lifecycle, strict ADR-011, RAW or existing protected
+source boundaries.
+
+S01 corrected independent numerical oracle (B3-C01): a valid preceding
+completed-5m synthetic candle has Close=90400, Low=89500; frozen
+`arm_intent` gives exact raw trigger 90490.4. The next 1m bar is
+O/H/L/C=90000/91000/89000/90200, REFERENCE_RAW zero bps.
+OHLC: ENTRY at 90490.4 then STOP at 89500, CLOSED -1R.
+OLHC: PRE_ENTRY_INVALIDATION at 89500 before entry, EXPIRED, no fill/R.
+Construct and prove the actual typed strategy and valid signal window.
+
+S02 independent oracle: establish an already OPEN long from a preceding
+typed strategy signal (same close/low and trigger as S01) and a separate
+observed-Open gap entry at fill=90500 without intervening exit. Its
+strategy-derived stop=89500, target=92000. Tested later 1m bar
+O/H/L/C=90000/92500/89000/90500. OHLC: TARGET 92000 (+1.5R).
+OLHC: STOP 89500 (-1R). This is end-to-end lifecycle evidence, not an
+invented internal position.
+
+S03–S16 and AC01–AC16 from the linked #298 contract remain mandatory,
+including gap bases, one RAW application, defensive ties, unknown in-minute
+cutoff, 5m expiry-before-arm, midnight/cutoff carry, right-censoring, distinct
+eligibility/count populations, identity/replay, exact finite caps, failure
+withholding, OHLC/strict/NSE/protected-interface nonregression and no new
+persisted comparator. Expected results are independent of implementation
+outputs; numerical R here is a **synthetic fixture oracle only**, never
+historical performance evidence. The in-memory comparison does not publish
+conditional R aggregates or select a winning policy.
+
+Synthetic traversal completeness never means `SCENARIO_METHOD_VALID`,
+`execution_valid=true` or qualified historical source/IS/OOS economics.
+Authentic SF-088/SF-095 evidence and T09b remain separately gated.
