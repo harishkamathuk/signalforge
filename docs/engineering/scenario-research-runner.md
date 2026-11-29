@@ -227,9 +227,10 @@ OOS signals, exact event timestamps, profile ranking or strategy performance.
 disabled via `PROTECTED_EXECUTION_DECISION=None`; no ad hoc grant JSON, path,
 profile or test fixture can override it. The value must not be filled without
 a separate approved protected-study owner gate and review. Even after a future
-permit, the operator's public output is only a fixed coarse status, NOT a
-release of the in-memory counts. Any IS count publication requires distinct
-pre-exposure owner/04 authorisation and independent saved-science qualification.
+permit, the operator emits IS-only non-economic population counts ONLY after
+all four independently verified committed sets pass; otherwise it publishes
+a fixed generic denial. Any real IS-count release requires a distinct
+pre-exposure owner/04 study grant and independent saved-science qualification.
 This engineering increment does not authorise SF-088/SF-095 protected reads,
 Gate D/E, T09b PASS, historical execution or economic release.
 
