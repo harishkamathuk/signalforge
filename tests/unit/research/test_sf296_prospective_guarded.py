@@ -36,9 +36,9 @@ def test_guarded_command_uses_dedicated_slice_and_preserves_limits(
     assert ["-p", f"MemoryMax={op.MEMORY}"] == command[7:9]
     assert ["-p", "MemorySwapMax=0"] == command[9:11]
     assert ["-p", f"TasksMax={op.PIDS}"] == command[11:13]
-    assert command[-7:] == [
+    assert command[-9:] == [
         "--internal-worker", "--root", str(tmp_path), "--profile",
-        profile, "--attempt", "1",
+        profile, "--attempt", "1", "--case", "flat-v1",
     ]
     assert f"--as={op.ADDRESS}:{op.ADDRESS}" in command
     assert f"--fsize={op.FILE_LIMIT}:{op.FILE_LIMIT}" in command
