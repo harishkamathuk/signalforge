@@ -29,7 +29,11 @@ from signalforge.domain.money import Price
 from signalforge.domain.provenance import RunIdentity
 from signalforge.domain.signals import Signal
 from signalforge.research import audited_source_slice_v1 as sf260_slice
-from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_ORIGINAL_AUDIT_SHA256,
+    FROZEN_PROVISIONAL_REPORT_SHA256,
+    RawDiagnosticSource,
+)
 from signalforge.research.historical_bars import (
     HistoricalBar,
     HistoricalPriceBasis,
@@ -240,6 +244,18 @@ class ScenarioResearchRequest:
                 or self.source.historical_lineage is None
             ):
                 raise ValueError("SF308 protected source admission lacks original audit")
+            original = self.source.historical_lineage
+            assert original is not None
+            if (
+                original["independent_audit_sha256"]
+                != FROZEN_ORIGINAL_AUDIT_SHA256
+                or original["source_diagnostic_id"]
+                != FROZEN_PROVISIONAL_REPORT_SHA256
+                or original["source_generation"] != "generation-0001"
+                or original["dataset_content_hash"]
+                != self.source.dataset.content_hash
+            ):
+                raise ValueError("SF308 source original audit identity differs")
         if not isinstance(self.resources, ScenarioResourcePolicy):
             raise TypeError("Explicit finite scenario resource policy required")
         if (
