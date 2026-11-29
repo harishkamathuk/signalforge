@@ -86,6 +86,7 @@ def verify_v2_structure(
             )
         else:
             from signalforge.research.btc_raw_diagnostic_input import (
+                FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
                 FROZEN_ORIGINAL_AUDIT_SHA256,
                 FROZEN_PROVISIONAL_REPORT_SHA256,
             )
@@ -102,7 +103,8 @@ def verify_v2_structure(
                 and lineage.get("independent_audit_sha256")
                     == FROZEN_ORIGINAL_AUDIT_SHA256
                 and lineage.get("dataset_content_hash")
-                    == source_manifest.get("content_hash"),
+                    == source_manifest.get("content_hash")
+                    == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
                 "HISTORICAL_ORIGINAL_LINEAGE_MISMATCH",
             )
         run_id = _identity({"domain": "scenario-run-v1", "inputs": manifest})
