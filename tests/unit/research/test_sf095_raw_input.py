@@ -66,6 +66,9 @@ def test_offline_diagnostic_bridge_preserves_unrounded_raw_prices(
         "historical_metadata_status": "UNQUALIFIED_HISTORICAL_METADATA",
         "canonical_dataset_published": False,
         "independent_audit_status": "PASS_WITH_UNQUALIFIED_METADATA",
+        "independent_audit_sha256": "a" * 64,
+        "source_generation": "generation-0001",
+        "source_prices_repaired": False,
     })
     content = b"test-raw-capture"
     digest = sha256(content).hexdigest()
@@ -103,6 +106,20 @@ def test_offline_diagnostic_bridge_preserves_unrounded_raw_prices(
     assert evidence.dataset.bars[0].open.value == Decimal("100.03")
     assert "UNQUALIFIED_HISTORICAL_METADATA" in evidence.dataset.manifest.limitations
     assert not (protected / "canonical-dataset.json").exists()
+    assert evidence.historical_lineage == {
+        "source_generation": "generation-0001",
+        "independent_audit_sha256": "a" * 64,
+        "source_diagnostic_id": "test-report",
+        "dataset_content_hash": evidence.dataset.content_hash,
+    }
+    with pytest.raises(ValueError, match="does not match diagnostic dataset"):
+        replace(evidence, _audit_proof=replace(
+            evidence._audit_proof, independent_audit_sha256="invalid",
+        ))
+    with pytest.raises(ValueError, match="does not match diagnostic dataset"):
+        replace(evidence, _audit_proof=replace(
+            evidence._audit_proof, original_raw_integrity_assessed=False,
+        ))
     # Standard dataclasses.replace carries init fields, including an audit proof.
     # That copied proof must not authenticate modified OHLCV or a new dataset.
     original = evidence.dataset
