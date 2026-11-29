@@ -291,27 +291,21 @@ def _frozen_strategy_wave_request(
     )
 
 
-@pytest.mark.parametrize(("negative", "expected"), [
-    (False, "POSITIVE_CONDITIONAL_SCREEN"),
-    (True, "NEGATIVE_CONDITIONAL_SCREEN"),
-])
-def test_frozen_btc_strategy_wave_through_actual_parent_worker_producers(
-    monkeypatch, tmp_path: Path, negative: bool, expected: str,
-):
-    """True frozen strategy; only OS scope and synthetic source are test doubles.
 
-    Synthetic hand-authored OHLC, never historical SF-088/SF-095 admission.
-    CI does not establish an actual Linux cgroup-host run.
+@pytest.mark.parametrize(("case", "expected"), [
+    ("gain-v1", "POSITIVE_CONDITIONAL_SCREEN"),
+    ("loss-v1", "NEGATIVE_CONDITIONAL_SCREEN"),
+])
+def test_fixed_admitted_case_through_parent_worker_and_saved_evidence(
+    monkeypatch, tmp_path: Path, case: str, expected: str,
+):
+    """Run the exact closed fixture selector through guarded parent and worker.
+
+    Only systemd launching and host cgroup checks are mocked; registered BTC
+    strategy, RAW profiles, independent companions, v2 and T2 are unchanged.
     """
     tmp_path.chmod(0o700)
-    original = guard._fixture_and_request
-    monkeypatch.setattr(
-        guard, "_fixture_and_request",
-        lambda profile, revision: _frozen_strategy_wave_request(
-            profile, revision, original, negative=negative,
-        ),
-    )
-    monkeypatch.setattr(guard, "_checkout", lambda: "synthetic-sf305-wave-revision")
+    monkeypatch.setattr(guard, "_checkout", lambda: "synthetic-sf305-case-revision")
     monkeypatch.setattr(guard, "_limits", lambda: None)
     monkeypatch.setattr(guard, "_command", lambda *args: ["mock-synthetic-scope"])
     monkeypatch.setattr(guard, "_stop", lambda *_: True)
@@ -319,29 +313,29 @@ def test_frozen_btc_strategy_wave_through_actual_parent_worker_producers(
     def simulate_worker(command, **_kwargs):
         assert command == ["mock-synthetic-scope"]
         marker = json.loads((tmp_path / guard.MARKER).read_bytes())
-        guard._worker(tmp_path, marker["profile"], marker["attempt"])
+        guard._worker(
+            tmp_path, marker["profile"], marker["attempt"], marker["case"],
+        )
         return SimpleNamespace(returncode=0)
 
     with monkeypatch.context() as context:
         context.setattr(guard.subprocess, "run", simulate_worker)
-        report = sf.run_paired(tmp_path)
+        report = sf.run_paired(tmp_path, case=case)
     rows = report["profiles"]
     assert [x["profile_id"] for x in rows] == list(guard.PROFILES)
-    counts = [x["population"]["C"] for x in rows]
-    assert min(counts) >= 30, (
-        "Synthetic frozen-strategy stimulus did not prove 30 IS closes: "
-        + repr([(x["profile_id"], x["population"],
-                 x["gross_r"]["average_r_expectancy"]) for x in rows])
-    )
-    assert report["classification"] == expected, (
-        "Unexpected synthetic gross classification: " + repr([
-            (x["profile_id"], x["population"], x["gross_r"]["average_r_expectancy"])
-            for x in rows
-        ])
-    )
+    assert all(x["population"]["C"] >= 30 for x in rows), rows
+    assert report["classification"] == expected, rows
     assert report["oos"] == "SEALED"
-    assert all(guard._verify_set(tmp_path, guard._name(p, 1)) == "COMPLETE"
-               for p in guard.PROFILES)
+    for profile in guard.PROFILES:
+        name = guard._name(profile, 1)
+        assert guard._verify_set(tmp_path, name) == "COMPLETE"
+        ack = json.loads((tmp_path / (name + ".complete.json")).read_bytes())
+        assert ack["case"] == case
+        assert ack["source_binding"]["source_digest"] == (
+            guard._selected_request(
+                profile, "synthetic-sf305-case-revision", case,
+            ).source.dataset.content_hash
+        )
 
 
 def _oos_variant_request(profile: str, revision: str, original, *, upward: bool):
