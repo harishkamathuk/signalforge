@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
-from typing import Any
+from typing import Any, cast
 
 from signalforge.research.prospective_saved_verifier import verify_v2_structure
 from signalforge.research.scenario_reportability import (
@@ -49,7 +49,7 @@ def _require(ok: bool) -> None:
 def _json(raw: bytes) -> dict[str, Any]:
     obj = json.loads(raw)
     _require(type(obj) is dict)
-    return obj
+    return cast(dict[str, Any], obj)
 
 
 def _digest(raw: bytes) -> str:
@@ -82,7 +82,8 @@ def _population(result: dict[str, Any], split: datetime, begin: datetime,
             terminal == split and state == "EXPIRED"
             and row.get("reason") == "VALIDITY_WINDOW_END"
         ):
-            _require(state in _COUNT_FIELDS)
+            _require(isinstance(state, str) and state in _COUNT_FIELDS)
+            assert isinstance(state, str)
             counts[state] += 1
         else:
             # No post-cutoff lifecycle information may decide IS status.
