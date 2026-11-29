@@ -28,7 +28,6 @@ from signalforge.research.sf308_is_comparison import (
 )
 
 MIN_Q = 100
-MAX_EXCLUSION = Decimal("0.25")
 MATERIAL_R = Decimal("0.10")
 CONTRACT = "sf308-four-set-is-gross-r-v1"
 
@@ -135,7 +134,7 @@ def classify_four(pairs: dict[tuple[str, str], dict[str, object]]) -> str:
     """Owner-approved precedence after independent integrity/science admission."""
     if set(pairs) != {(p, f) for p in POLICIES for f in PROFILES}:
         raise ValueError("INCOMPLETE_FOUR_SET")
-    means: list[Decimal] = []
+    gross_totals: list[tuple[Decimal, int]] = []
     for key in ((p, f) for p in POLICIES for f in PROFILES):
         row = pairs[key]
         a, q = row["created_opportunities_a"], row["qualified_is_contained_closed_q"]
@@ -145,14 +144,16 @@ def classify_four(pairs: dict[tuple[str, str], dict[str, object]]) -> str:
         avg = _map(row["average_r_expectancy"], "average")
         if a == 0 or q < MIN_Q or fraction.get("status") != "DEFINED":
             return "INCONCLUSIVE"
-        if _number(fraction["value"]) > MAX_EXCLUSION:
+        # Compare exact integer exclusions: never use a rounded X/A display.
+        if 4 * (a - q) > a:
             return "INCONCLUSIVE"
         if avg.get("status") != "DEFINED":
             return "INCONCLUSIVE"
-        means.append(_number(avg["value"]))
-    if all(v >= MATERIAL_R for v in means):
+        # Compare total R against Q×materiality, not potentially rounded mean.
+        gross_totals.append((_number(row["total_gross_modeled_r"]), q))
+    if all(total >= MATERIAL_R * q for total, q in gross_totals):
         return "POSITIVE"
-    if all(v <= -MATERIAL_R for v in means):
+    if all(total <= -MATERIAL_R * q for total, q in gross_totals):
         return "NEGATIVE"
     return "INCONCLUSIVE"
 
