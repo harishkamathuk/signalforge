@@ -75,7 +75,7 @@ def test_sf308_all_four_v2_original_saved_bytes_synthetic_only(
                 assert (directory / item).stat().st_mode & 0o777 == 0o600
             assert (root / (directory.name + ".complete.json")).is_file()
 
-    with pytest.raises(Exception):
+    with pytest.raises(op.AdmissionBlocked):
         op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
 
 
@@ -89,7 +89,7 @@ def test_sf308_t2_receipt_tamper_and_missing_set_fail_closed(
     file = root / name / "scenario-result.json"
     before = file.read_bytes()
     file.write_bytes(before + b"\n")
-    with pytest.raises(Exception):
+    with pytest.raises((op.AdmissionBlocked, op.guard.OperatorBlocked)):
         op._compare(root, op.FIXTURE_KIND)
     file.write_bytes(before)
     ack = root / (name + ".complete.json")
