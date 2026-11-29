@@ -47,10 +47,13 @@ FROZEN_FIVE_MINUTE_CLOSE_SHA256 = (
 
 @dataclass(frozen=True, slots=True)
 class _ProtectedAuditProof:
-    """Bind one audited evidence generation to exact canonical diagnostic bars."""
+    """Bind original audited raw evidence to canonical diagnostic observations."""
 
     dataset_content_hash: str
     source_diagnostic_id: str
+    independent_audit_sha256: str
+    source_generation: str
+    original_raw_integrity_assessed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +64,21 @@ class RawDiagnosticSource:
     source_diagnostic_id: str
     execution_valid: bool = False
     _audit_proof: object | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def historical_lineage(self) -> dict[str, str] | None:
+        """Original-capture audit identity, never inferred from canonical zeros."""
+        proof = self._audit_proof
+        if not isinstance(proof, _ProtectedAuditProof):
+            return None
+        if not proof.original_raw_integrity_assessed:
+            return None
+        return {
+            "source_generation": proof.source_generation,
+            "independent_audit_sha256": proof.independent_audit_sha256,
+            "source_diagnostic_id": proof.source_diagnostic_id,
+            "dataset_content_hash": proof.dataset_content_hash,
+        }
 
     def __post_init__(self) -> None:
         # A production evidence ID is minted only after the protected source audit.
@@ -73,6 +91,11 @@ class RawDiagnosticSource:
             if (
                 proof.source_diagnostic_id != self.source_diagnostic_id
                 or proof.dataset_content_hash != self.dataset.content_hash
+                or proof.source_generation != "generation-0001"
+                or not proof.original_raw_integrity_assessed
+                or len(proof.independent_audit_sha256) != 64
+                or any(c not in "0123456789abcdef"
+                       for c in proof.independent_audit_sha256)
             ):
                 raise ValueError("Frozen source evidence does not match diagnostic dataset")
         elif not self.source_diagnostic_id.startswith("synthetic-"):
@@ -108,6 +131,12 @@ def load_sf095_raw_diagnostic_source(generation_dir: Path) -> RawDiagnosticSourc
         or report["historical_metadata_status"] != "UNQUALIFIED_HISTORICAL_METADATA"
         or report["canonical_dataset_published"] is not False
         or report["independent_audit_status"] != "PASS_WITH_UNQUALIFIED_METADATA"
+        or report.get("source_generation") != "generation-0001"
+        or report.get("source_prices_repaired") is not False
+        or not isinstance(report.get("independent_audit_sha256"), str)
+        or len(report["independent_audit_sha256"]) != 64
+        or any(c not in "0123456789abcdef"
+               for c in report["independent_audit_sha256"])
     ):
         raise ValueError("Protected source differs from frozen SF-094 diagnostic identity")
     frozen = json.loads((root / "evidence-only-report.json").read_text(encoding="utf-8"))
@@ -201,5 +230,8 @@ def load_sf095_raw_diagnostic_source(generation_dir: Path) -> RawDiagnosticSourc
         _audit_proof=_ProtectedAuditProof(
             dataset_content_hash=dataset.content_hash,
             source_diagnostic_id=FROZEN_PROVISIONAL_REPORT_SHA256,
+            independent_audit_sha256=report["independent_audit_sha256"],
+            source_generation="generation-0001",
+            original_raw_integrity_assessed=True,
         ),
     )
