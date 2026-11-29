@@ -65,10 +65,9 @@ def _population(result: dict[str, Any], split: datetime, begin: datetime,
     for row in _items(result.get("outcomes"), "outcomes"):
         start = _utc(row.get("signal_interval_start"))
         end = _utc(row.get("signal_interval_end"))
-        _require(end > start and end <= split)
-        # All outcomes are retained for structural verification, but source
-        # signals created in OOS are NEVER projected into IS.
-        if end <= begin:
+        _require(end > start)
+        # Full results include OOS-originating signals, which are never projected.
+        if end <= begin or end > split:
             continue
         key = end.isoformat()
         _require(key not in signals)
