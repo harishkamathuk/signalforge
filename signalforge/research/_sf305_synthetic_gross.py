@@ -1,6 +1,6 @@
 """SF-305: synthetic-only, privately verified, paired IS gross-R projection.
 
-The only input source is the pre-existing guarded SF-296 synthetic fixture.
+Only fixed, versioned, test-only fixture cases are admitted.
 No path for historical admission, test-only cost/grants or OOS report exists.
 """
 from __future__ import annotations
@@ -32,6 +32,7 @@ FLOOR = 30
 POSITIVE_R = Decimal("0.25")
 CEILING = Decimal("0.25")
 PROFILES = guard.PROFILES
+from signalforge.research._sf305_synthetic_fixtures import CASES
 
 
 class SyntheticBlocked(ValueError):
@@ -58,8 +59,8 @@ def _owner_root(root: Path) -> Path:
     return private
 
 
-def _read_pair(root: Path, attempt: int) -> dict[str, tuple[bytes, bytes, bytes]]:
-    _need(attempt in (1, 2))
+def _read_pair(root: Path, attempt: int, case: str) -> dict[str, tuple[bytes, bytes, bytes]]:
+    _need(attempt in (1, 2) and type(case) is str and case in CASES)
     result: dict[str, tuple[bytes, bytes, bytes]] = {}
     for profile in PROFILES:
         name = guard._name(profile, attempt)
@@ -67,6 +68,8 @@ def _read_pair(root: Path, attempt: int) -> dict[str, tuple[bytes, bytes, bytes]
         # original worker SHA, companion hashes and detached T1 structure.
         disposition = guard._verify_set(root, name)
         _need(disposition in ("COMPLETE", "WITHHELD"))
+        ack = guard._record(root / (name + ".complete.json"), root=root)
+        _need(ack.get("case") == case)
         folder = guard._private(root / name, 0o700, root=root)
         source, strict, result_bytes = (
             guard._read(folder / filename, root=root) for filename in guard.FILES
@@ -186,10 +189,12 @@ def _classify(profiles: list[dict[str, object]]) -> str:
     return "INCONCLUSIVE"
 
 
-def project_paired(root: Path, attempt: int = 1) -> dict[str, object]:
+def project_paired(
+    root: Path, attempt: int = 1, case: str = "flat-v1",
+) -> dict[str, object]:
     """Verify two durable sets, then project only qualified IS aggregates."""
     private = _owner_root(root)
-    files = _read_pair(private, attempt)
+    files = _read_pair(private, attempt, case)
     rows: list[dict[str, object]] = []
     baselines: list[dict[str, Any]] = []
     for profile in PROFILES:
@@ -228,22 +233,26 @@ def project_paired(root: Path, attempt: int = 1) -> dict[str, object]:
     }
 
 
-def run_paired(root: Path, attempt: int = 1) -> dict[str, object]:
+def run_paired(
+    root: Path, attempt: int = 1, case: str = "flat-v1",
+) -> dict[str, object]:
     """Two sequential calls to the unchanged real systemd/cgroup guarded parent."""
     private = _owner_root(root)
     for profile in PROFILES:
-        guard._parent(private, profile, attempt)
-    return project_paired(private, attempt)
+        guard._parent(private, profile, attempt, case)
+    return project_paired(private, attempt, case)
 
 
-def owner_status(root: Path, attempt: int = 1) -> dict[str, str]:
+def owner_status(
+    root: Path, attempt: int = 1, case: str = "flat-v1",
+) -> dict[str, str]:
     """Separate fixed owner-only operational surface, never raw exception text."""
     try:
         _owner_root(root)
     except Exception:
         return dict(DENIAL)
     try:
-        project_paired(root, attempt)
+        project_paired(root, attempt, case)
         disposition = "COMPLETE"
     except ScienceUnqualified:
         disposition = "SCIENCE_UNQUALIFIED"
@@ -252,9 +261,13 @@ def owner_status(root: Path, attempt: int = 1) -> dict[str, str]:
     return {"contract": STATUS_CONTRACT, "status": disposition}
 
 
-def safe_report(root: Path, attempt: int = 1, *, execute: bool = False) -> dict[str, object]:
+def safe_report(
+    root: Path, attempt: int = 1, case: str = "flat-v1", *,
+    execute: bool = False,
+) -> dict[str, object]:
     """One generic denial if private authentication, science or custody fails."""
     try:
-        return run_paired(root, attempt) if execute else project_paired(root, attempt)
+        return (run_paired(root, attempt, case) if execute
+                else project_paired(root, attempt, case)
     except Exception:
         return dict(DENIAL)
