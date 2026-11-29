@@ -191,3 +191,53 @@ exact-head CI remain prerequisites to completion under owner
 [IMP approval](https://github.com/harishkamathuk/signalforge/issues/298#issuecomment-7259605990).
 The comparator does not upgrade synthetic method status, prove historical
 chronology, release OOS economics or authorise PAPER/live.
+
+
+## SF-308 — guarded historical diagnostic engineering (owner #7261397047)
+
+The operator path in `scripts/sf308_guarded_diagnostic.py` is a **separate,
+fail-closed integration** for exactly OHLC/OLHC × REFERENCE_RAW/ADVERSE_RAW,
+not a modification to the frozen SF-260 protected OHLC launcher, synthetic
+SF-296 operator, NSE/strict execution, raw fill semantics or BTC strategy.
+
+For protected original source admission, `sf308_historical_identity.py`
+requires the exact SF-095 `generation-0001` identity and immutable original
+SF-088 independently recomputed audit SHA, rather than trusting canonical
+zero duplicate/rejected counters alone. The original source is still
+`UNQUALIFIED_HISTORICAL_METADATA` and `execution_valid=false`; no contract
+tick-size applicability, real fills or economic conclusion is promoted.
+The new historical request is explicitly opt-in
+(`historical_admission=SF308_HISTORICAL_V1`), and legacy OHLC requests/manifests
+remain unchanged. A dedicated detached v2 verifier conditionally accepts
+only this original audit/manifest identity when independently supplied by
+the guarded parent; generic saved files cannot grant themselves authority.
+
+The operator reuses the existing Linux user-systemd scope, cgroup limits,
+RLIMIT/timeout, 0700/0600 custody, exclusive no-replace commit and independent
+worker receipt / parent acknowledgement pattern. The worker replays separately,
+writes canonical v2 plus independent source-quality and ADR-011 strict
+companions, and the parent re-reads the same original bytes and verifies T2.
+The `sf308_is_comparison.py` collector requires all four parent-committed,
+cross-identity-compatible sets before a sanitized non-economic IS-only
+population is even computed. It censors at the frozen IS boundary and never
+exposes raw outcome paths, IS or OOS modeled R, stop/target composition,
+OOS signals, exact event timestamps, profile ranking or strategy performance.
+
+**Current operating permit = DENIED.** The protected CLI is deliberately hard
+disabled via `PROTECTED_EXECUTION_DECISION=None`; no ad hoc grant JSON, path,
+profile or test fixture can override it. The value must not be filled without
+a separate approved protected-study owner gate and review. Even after a future
+permit, the operator's public output is only a fixed coarse status, NOT a
+release of the in-memory counts. Any IS count publication requires distinct
+pre-exposure owner/04 authorisation and independent saved-science qualification.
+This engineering increment does not authorise SF-088/SF-095 protected reads,
+Gate D/E, T09b PASS, historical execution or economic release.
+
+Fictional guarded-host acceptance calls the exact `_parent`/`_worker`,
+source/strict/v2 and receipt/ack verification path with mocked external
+systemd supervision in CI. It is NOT evidence of real-host cgroup enforcement
+or authentic historical source/IS science. Full original source custody,
+T09b applicability and the prospective study preregistration are independently
+gated before the first actual non-economic protected feasibility run, and a
+future conditional gross-R economic study must also satisfy existing
+#293 ER-01–10/G1–G7 and explicit 00 Gate D.
