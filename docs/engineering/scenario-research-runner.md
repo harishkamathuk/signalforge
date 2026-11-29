@@ -170,8 +170,12 @@ The preceding one-path description remains accurate for legacy
 `btc-olhc-path-scenario-v1` calculation identity in both new OLHC manifest
 fields. Legacy OHLC manifests retain `btc-ohlc-path-scenario-v1`.
 The other four explicit versioned policies and the frozen typed strategy
-lifecycle are unchanged. Only synthetic diagnostic requests may select OLHC;
-strict, NSE and protected 90-day/year launchers remain unaffected.
+lifecycle are unchanged. Under #298, only synthetic diagnostic requests could select OLHC. Under
+#308, the separate versioned `SF308_HISTORICAL_V1` historical admission
+contract also permits OLHC **only** with the frozen SF-095 original-source
+audit lineage; protected execution remains hard-disabled pending a distinct
+owner decision. Legacy OHLC, strict, NSE and the pre-existing protected
+90-day/year launchers remain unaffected.
 
 `signalforge.research.t1_synthetic_comparison.compare_synthetic_paths`
 accepts an independently replay-verified OHLC result and independently
