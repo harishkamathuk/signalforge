@@ -92,6 +92,7 @@ def _row(r: str, q: int = 100, a: int = 100) -> dict[str, object]:
         "average_r_expectancy": {
             "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES",
         } if q == 0 else {"status": "DEFINED", "value": r},
+        "total_gross_modeled_r": str(Decimal(r) * q),
     }
 
 
