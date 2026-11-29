@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -165,6 +166,45 @@ def test_sf308_operator_public_projection_is_is_only_and_denial_has_no_partial(
     assert denial["status"] == "VALIDATION_BLOCKED"
     assert "is_non_economic_counts" not in denial
     assert "diagnostic_tier" not in denial
+
+
+
+def test_sf308_is_cutoff_censors_differing_oos_stop_vs_target() -> None:
+    from signalforge.research.sf308_is_comparison import _population
+
+    begin = datetime(2026, 1, 1, tzinfo=UTC)
+    split = begin + timedelta(minutes=10)
+    past = begin + timedelta(minutes=15)
+    origin = {
+        "signal_interval_start": begin.isoformat(),
+        "signal_interval_end": (begin + timedelta(minutes=5)).isoformat(),
+        "entry_bucket": (begin + timedelta(minutes=6)).isoformat(),
+        "terminal_event_bucket": past.isoformat(),
+        "state": "CLOSED",
+    }
+    future = {
+        **origin,
+        "signal_interval_start": split.isoformat(),
+        "signal_interval_end": past.isoformat(),
+        "entry_bucket": (past + timedelta(minutes=1)).isoformat(),
+        "terminal_event_bucket": (past + timedelta(minutes=2)).isoformat(),
+    }
+    a, signals_a = _population({
+        "outcomes": [{**origin, "reason": "TARGET"},
+                     {**future, "reason": "STOP"}],
+        "blocked_decisions": [],
+    }, split, begin)
+    b, signals_b = _population({
+        "outcomes": [{**origin, "reason": "STOP"},
+                     {**future, "reason": "TARGET"}],
+        "blocked_decisions": [],
+    }, split, begin)
+    assert a == b
+    assert signals_a == signals_b
+    assert a["actionable_signals"] == 1
+    assert a["OPEN"] == 1
+    assert a["CLOSED"] == 0
+    assert a["right_censored_at_is_cutoff"] == 1
 
 
 def test_sf308_science_insufficient_must_withhold_all_four(
