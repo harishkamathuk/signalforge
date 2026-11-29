@@ -47,6 +47,10 @@ FROZEN_FIVE_MINUTE_CLOSE_SHA256 = (
 FROZEN_ORIGINAL_AUDIT_SHA256 = (
     "cecc741b67e394e93fa73d578c6c710a806c46b8a26712830d508048de8269e7"
 )
+# Existing protected Stage 6 source-only operator's frozen SF-095 dataset hash.
+FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH = (
+    "85d89887078504385a5023eaba007ffcdeeb7f4c67689c79cd5db9a407c999f9"
+)
 
 
 @dataclass(frozen=True, slots=True)
