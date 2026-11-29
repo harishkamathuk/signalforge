@@ -123,13 +123,20 @@ def _checked_set(key: tuple[str, str], evidence: SavedSet, revision: str,
         _FILES[2]: evidence.result,
     }
     _require(
-        receipt.get("schema") == "sf308-worker-receipt-v1"
-        and ack.get("schema") == "sf308-parent-ack-v1"
-        and receipt.get("status") == "COMPLETE"
-        and receipt.get("policy") == policy and receipt.get("profile") == profile
-        and ack.get("policy") == policy and ack.get("profile") == profile
+        receipt.get("schema") == "sf296-worker-receipt-v1"
+        and ack.get("schema") == "sf296-complete-set-v1"
+        and receipt.get("profile") == profile
+        and receipt.get("attempt") == (1 if policy == POLICIES[0] else 2)
+        and ack.get("name") == (
+            ("ohlc" if policy == POLICIES[0] else "olhc")
+            + "-" + profile.lower()
+        )
         and ack.get("receipt_sha256") == _digest(evidence.worker_receipt)
         and ack.get("scope_confirmed_inactive") is True
+        and receipt.get("writer") == "scenario-result-v2"
+        and receipt.get("source_producer") == "canonical-source-grid-classifier-v1"
+        and receipt.get("strict_producer")
+            == "adr011-fail-closed-independent-strict-v1"
         and receipt.get("revision") == revision == ack.get("revision")
         and receipt.get("nonce") == ack.get("nonce")
         and receipt.get("scope") == ack.get("scope")
@@ -150,7 +157,10 @@ def _checked_set(key: tuple[str, str], evidence: SavedSet, revision: str,
         ),
     )
     _require(outcome == "COMPLETE" and receipt.get("disposition") == outcome)
+    from scripts.sf296_guarded_v2 import _saved_ids
+
     saved = _decode_canonical(evidence.result)
+    _require(receipt.get("identities") == _saved_ids(evidence.result))
     manifest = _map(saved.get("manifest"), "manifest")
     result = _map(saved.get("result"), "result")
     assumed = _map(manifest.get("assumptions"), "assumptions")
