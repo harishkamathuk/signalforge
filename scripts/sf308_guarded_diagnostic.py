@@ -351,13 +351,21 @@ def _compare(root: Path, kind: str) -> dict[str, object]:
     )
 
 
-def _status(status: str) -> dict[str, object]:
-    return {
+def _status(
+    status: str, diagnostics: dict[str, object] | None = None,
+) -> dict[str, object]:
+    public: dict[str, object] = {
         "contract": "sf308-guarded-non-economic-v1",
         "status": status, "oos": "SEALED",
         "economic_release": "WITHHELD", "execution_valid": False,
-        "protected_historical_authorised": False,
+        "protected_historical_authorised": (
+            PROTECTED_EXECUTION_DECISION is not None
+        ),
     }
+    if status == "NON_ECONOMIC_EVIDENCE_VERIFIED" and diagnostics is not None:
+        public["diagnostic_tier"] = diagnostics["status"]
+        public["is_non_economic_counts"] = diagnostics["profiles"]
+    return public
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -373,6 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--policy", choices=POLICIES)
     parser.add_argument("--profile", choices=PROFILES)
     parser.add_argument("--kind", choices=(FIXTURE_KIND, SOURCE_KIND))
+    diagnostics: dict[str, object] | None = None
     try:
         args = parser.parse_args(argv)
         require(args.root is not None)
@@ -393,15 +402,15 @@ def main(argv: list[str] | None = None) -> int:
                     and args.kind is None)
             kind = FIXTURE_KIND if args.compare_synthetic else SOURCE_KIND
             result = _compare(args.root, kind)
-            # The research calculation is retained in trusted process memory.
-            # Public status intentionally never prints counts or model signals:
-            # actual protected IS-report authority is a separate owner gate.
+            # A separately owner-granted protected study may expose only
+            # approved IS counts. No R, trade, OOS event, masks or timestamps.
+            diagnostics = result
             status = "NON_ECONOMIC_EVIDENCE_VERIFIED" if result else "WITHHELD"
         else:
             raise AdmissionBlocked("NO_OPERATION")
     except Exception:
         status = "VALIDATION_BLOCKED"
-    print(json.dumps(_status(status), sort_keys=True, separators=(",", ":")))
+    print(json.dumps(_status(status, diagnostics), sort_keys=True, separators=(",", ":")))
     return 0 if status == "NON_ECONOMIC_EVIDENCE_VERIFIED" else 1
 
 
