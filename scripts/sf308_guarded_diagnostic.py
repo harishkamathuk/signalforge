@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any
 
 from scripts import sf296_guarded_v2 as guard
+from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+)
 from signalforge.research.sf308_historical_identity import (
     FROZEN_ORIGINAL_AUDIT_SHA256,
     POLICIES,
@@ -72,6 +75,8 @@ def _grant(root: Path, revision: str) -> None:
         and record.get("decision") == "AUTHORISE_PROTECTED_NON_ECONOMIC_EXECUTION"
         and record.get("source_generation") == "generation-0001"
         and record.get("original_audit_sha256") == FROZEN_ORIGINAL_AUDIT_SHA256
+        and record.get("dataset_content_hash")
+            == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
         and record.get("source_kind") == SOURCE_KIND
         and record.get("study") == "SF308_NON_ECONOMIC_IS_V1"
         and record.get("revision") == revision
