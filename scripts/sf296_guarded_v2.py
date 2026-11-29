@@ -185,7 +185,9 @@ def _limits() -> None:
     require(0 < resource.getrlimit(resource.RLIMIT_CPU)[0] <= SECONDS)
 
 
-def _command(profile: str, attempt: int, root: Path, scope: str, case: str = "flat-v1") -> list[str]:
+def _command(
+    profile: str, attempt: int, root: Path, scope: str, case: str = "flat-v1",
+) -> list[str]:
     tools = [shutil.which(x) for x in ("systemd-run", "timeout", "prlimit")]
     require(all(tools))
     systemd, timeout, prlimit = tools
@@ -372,7 +374,9 @@ def _saved_ids(raw: bytes) -> dict[str, object]:
         "scenario_result_v2_id": envelope.get("scenario_result_id"),
         "source_diagnostic_id": source.get("source_diagnostic_id"),
         "source_digest": source.get("content_hash"),
-        "fixture_identity": _map(manifest.get("strategy"), "strategy").get("synthetic_fixture_identity"),
+        "fixture_identity": _map(manifest.get("strategy"), "strategy").get(
+            "synthetic_fixture_identity",
+        ),
     }
 
 
