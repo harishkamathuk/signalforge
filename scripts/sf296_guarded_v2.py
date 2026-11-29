@@ -650,6 +650,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.run_synthetic:
                 result = _parent(args.root, args.profile, args.attempt, args.case or "flat-v1")
             else:
+                require(args.case is None)
                 result = _verify_set(
                     args.root, _name(args.profile, args.attempt),
                 )
