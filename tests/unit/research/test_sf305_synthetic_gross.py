@@ -246,8 +246,12 @@ def _frozen_strategy_wave_request(
         # This stimulates the actual EMA/RSI/ADX gates, not a mock signal.
         phase = i // 5 % 16
         move = Decimal("0.17") if phase < 8 else Decimal("-0.10")
-        if negative and phase == 4:
-            # Offset the phase-3 close change without changing cycle drift.
+        if phase == 3:
+            # Keep the next completed signal outside frozen RSI upper bound;
+            # a second signal here would manufacture a blocked-rate failure.
+            move = Decimal("0.20")
+        elif phase == 4:
+            # Retain exact net cycle drift and positive-trend indicator basis.
             move = Decimal("0.14")
         if negative and phase == 3:
             # Enter before a later 1m stop in the same 5m candle: the
