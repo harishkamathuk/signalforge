@@ -13,6 +13,9 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Any, cast
 
+from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_ORIGINAL_AUDIT_SHA256,
+)
 from signalforge.research.historical_execution import (
     HistoricalExecutionAssumptionProfile,
 )
@@ -24,11 +27,7 @@ from signalforge.research.scenario_reportability import (
     _map,
     _utc,
 )
-from signalforge.research.sf308_historical_identity import (
-    FROZEN_ORIGINAL_AUDIT_SHA256,
-    POLICIES,
-    PROFILES,
-)
+from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
 
 _FILES = ("source-quality.json", "strict-reference.json", "scenario-result.json")
 _COUNT_FIELDS = ("CLOSED", "EXPIRED", "REJECTED", "OPEN", "ARMED")
