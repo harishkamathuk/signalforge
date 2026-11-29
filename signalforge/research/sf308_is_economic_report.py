@@ -77,7 +77,12 @@ def _is_pair(manifest: dict[str, Any], result: dict[str, Any],
     if a != sum(classification.values()) or q != classification["CLOSED"] or q > a:
         raise ValueError("UNRECONCILED_COHORT")
     gross = _economics(contained, expected, observed)
-    durations = gross["holding_span_1m_buckets_sorted"]
+    duration_values = gross["holding_span_1m_buckets_sorted"]
+    if not isinstance(duration_values, list) or not all(
+        type(value) is int and value > 0 for value in duration_values
+    ):
+        raise ValueError("INVALID_HOLDING_DISTRIBUTION")
+    durations: list[int] = duration_values
     duration = {
         "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES",
     } if not durations else {
