@@ -6,7 +6,6 @@ or selection of a preferred path is permitted by this module.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -76,7 +75,9 @@ def _identity(result: ScenarioResearchResult) -> dict[str, Any]:
     return manifest
 
 
-def _population(result: ScenarioResearchResult) -> tuple[dict[str, int], dict[tuple[str, str], str]]:
+def _population(
+    result: ScenarioResearchResult,
+) -> tuple[dict[str, int], dict[tuple[str, str], str]]:
     counts = dict.fromkeys(_STATES, 0)
     signals: dict[tuple[str, str], str] = {}
     entered = 0
