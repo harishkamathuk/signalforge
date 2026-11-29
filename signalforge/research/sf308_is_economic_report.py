@@ -155,6 +155,19 @@ def classify_four(pairs: dict[tuple[str, str], dict[str, object]]) -> str:
     return "INCONCLUSIVE"
 
 
+def _expectancy_difference(
+    left: dict[str, object], right: dict[str, object],
+) -> dict[str, object]:
+    a = _map(left["average_r_expectancy"], "left_mean")
+    b = _map(right["average_r_expectancy"], "right_mean")
+    if a.get("status") != "DEFINED" or b.get("status") != "DEFINED":
+        return {"status": "UNDEFINED", "reason": "CONSTITUENT_UNDEFINED"}
+    return {
+        "status": "DEFINED",
+        "value": str(_number(a["value"]) - _number(b["value"])),
+    }
+
+
 def reconstruct_four_is_saved(
     sets: dict[tuple[str, str], SavedSet], *, revision: str,
     synthetic_test_only: bool = False,
@@ -194,12 +207,17 @@ def reconstruct_four_is_saved(
         },
         "assumption_sensitivity": {
             "basis": "INDEPENDENT_NON_POOLED_RESULTS",
-            "profile_and_path_means": {
-                profile: {
-                    policy: pairs[(policy, profile)]["average_r_expectancy"]
-                    for policy in POLICIES
-                }
+            "path_ohlc_minus_olhc_by_profile": {
+                profile: _expectancy_difference(
+                    pairs[(POLICIES[0], profile)], pairs[(POLICIES[1], profile)],
+                )
                 for profile in PROFILES
+            },
+            "raw_reference_minus_adverse_by_path": {
+                policy: _expectancy_difference(
+                    pairs[(policy, PROFILES[0])], pairs[(policy, PROFILES[1])],
+                )
+                for policy in POLICIES
             },
         },
     }
