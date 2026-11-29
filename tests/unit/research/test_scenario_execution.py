@@ -3081,3 +3081,146 @@ def test_sf293_slice3_actual_subprocess_cli_has_no_partial_error_surfaces(tmp_pa
         "status": "RELEASE_BLOCKED", "oos": "SEALED",
     }
     assert {item.name: item.read_bytes() for item in folder.iterdir()} == initial
+
+
+# SF-298 T1 v0.2.2: independently fixed before implementation outcomes.
+def _t1_fixture(case: str) -> RawDiagnosticSource:
+    """Typed 5m strategy signal close=90400, low=89500, trigger=90490.4."""
+    prices = {
+        1250: ("90400", "90410", "89500", "90400"),
+        **{
+            i: ("90400", "90410", "90400", "90400")
+            for i in range(1251, 1255)
+        },
+    }
+    if case == "S01":
+        prices[1255] = ("90000", "91000", "89000", "90200")
+    elif case == "S02":
+        # Establish OPEN with observed gap entry at 90500 and no exit.
+        prices[1255] = ("90500", "90510", "90495", "90500")
+        prices[1256] = ("90000", "92500", "89000", "90500")
+    else:
+        raise ValueError("unknown T1 fixture")
+    return _source(overrides=prices)
+
+
+def _t1_pair(case: str, *, profile=None):
+    from signalforge.research.t1_synthetic_comparison import compare_synthetic_paths
+
+    source = _t1_fixture(case)
+    req = _request(
+        source, profile=profile,
+        fixture_identity="synthetic-t1-v0.2.2-" + case.lower(),
+    )
+    runner = _runner(251)
+    ohlc = runner.run_verified(req)
+    olhc = runner.run_verified(replace(
+        req, assumptions=ScenarioAssumptionSet.btc_olhc_path_v1(),
+    ))
+    return ohlc, olhc, compare_synthetic_paths(ohlc, olhc)
+
+
+def test_t1_s01_approved_exact_trigger_entry_then_stop_vs_preentry_invalidation():
+    # S01 — original owner v0.2.2 arithmetic, not a fabricated _Active.
+    source = _t1_fixture("S01")
+    req = _request(source)
+    ohlc, olhc, comparison = _t1_pair("S01")
+    assert req.profile.profile_id == "REFERENCE_RAW"
+    assert [outcome.state for outcome in ohlc.outcomes] == ["CLOSED"]
+    assert ohlc.outcomes[0].reason == "STOP"
+    assert ohlc.outcomes[0].entry_price == Decimal("90490.4")
+    assert ohlc.outcomes[0].exit_price == Decimal("89500")
+    assert ohlc.outcomes[0].r == Decimal("-1")
+    assert olhc.outcomes[0].state == "EXPIRED"
+    assert olhc.outcomes[0].reason == "PRE_ENTRY_INVALIDATION"
+    assert olhc.outcomes[0].entry_price is None
+    assert olhc.outcomes[0].r is None
+    assert comparison["status"] == "SYNTHETIC_DIAGNOSTIC_COMPLETE"
+    assert comparison["execution_valid"] is False
+    assert "gross_r" not in str(comparison).lower()
+    assert ohlc.manifest.mapping()["mode_and_schema"]["simulator"] == (
+        "btc-ohlc-path-scenario-v1"
+    )
+    assert olhc.manifest.mapping()["mode_and_schema"]["simulator"] == (
+        "btc-olhc-path-scenario-v1"
+    )
+
+
+def test_t1_s02_prior_open_target_first_vs_stop_first():
+    # S02 — real preceding strategy-typed arming and 90500 gap-entry.
+    ohlc, olhc, comparison = _t1_pair("S02")
+    assert ohlc.outcomes[0].entry_bucket == START + timedelta(minutes=1255)
+    assert olhc.outcomes[0].entry_bucket == START + timedelta(minutes=1255)
+    for outcome in (ohlc.outcomes[0], olhc.outcomes[0]):
+        assert outcome.entry_price == Decimal("90500")
+    assert ohlc.outcomes[0].reason == "TARGET"
+    assert ohlc.outcomes[0].exit_price == Decimal("92000")
+    assert ohlc.outcomes[0].r == Decimal("1.5")
+    assert olhc.outcomes[0].reason == "STOP"
+    assert olhc.outcomes[0].exit_price == Decimal("89500")
+    assert olhc.outcomes[0].r == Decimal("-1")
+    assert comparison["ohlc"]["counts"]["CLOSED_TARGET"] == 1
+    assert comparison["olhc"]["counts"]["CLOSED_STOP"] == 1
+    assert comparison["ohlc"]["counts"]["signal_denominator"] == 1
+    assert comparison["olhc"]["counts"]["signal_denominator"] == 1
+
+
+def test_t1_explicit_allowlist_rejects_mixed_and_unknown_olhc_rules():
+    olhc = ScenarioAssumptionSet.btc_olhc_path_v1()
+    assert olhc.calculation_version == "btc-olhc-path-scenario-v1"
+    assert olhc.semantic_hash != ScenarioAssumptionSet.btc_ohlc_path_v1().semantic_hash
+    with pytest.raises(ValueError, match="Unknown or contradictory"):
+        replace(olhc, price_path_rule=VersionedRule(
+            "OPEN_HIGH_LOW_CLOSE", "1.0.0-proposal",
+        ))
+    with pytest.raises(ValueError, match="Unknown or contradictory"):
+        replace(olhc, scenario_version="0.2.0-proposal")
+    with pytest.raises(ValueError, match="Unknown or contradictory"):
+        replace(olhc, event_tie_policy=VersionedRule(
+            "REJECT_SAME_LEVEL_TIE_V1", "0.0.0",
+        ))
+
+
+def test_t1_comparison_fail_closed_and_no_cross_path_ordinal_pairing():
+    from signalforge.research.t1_synthetic_comparison import compare_synthetic_paths
+
+    a, b, good = _t1_pair("S02")
+    assert a.manifest.run_id != b.manifest.run_id
+    assert a.result_id != b.result_id
+    assert good["historical_method_status"] == "SCENARIO_METHOD_INCONCLUSIVE"
+    assert len(good["correspondence"]) == 1
+    assert good["correspondence"][0]["ohlc"] == "CREATED_CLOSED_TARGET"
+    assert good["correspondence"][0]["olhc"] == "CREATED_CLOSED_STOP"
+    with pytest.raises(ValueError, match="WITHHELD"):
+        compare_synthetic_paths(a, a)
+    with pytest.raises(ValueError, match="WITHHELD"):
+        compare_synthetic_paths(replace(a, replay_verified=False), b)
+    with pytest.raises(ValueError, match="WITHHELD"):
+        compare_synthetic_paths(replace(a, unsupported=1), b)
+    with pytest.raises(ValueError, match="WITHHELD"):
+        compare_synthetic_paths(replace(a, is_observed=0), b)
+    with pytest.raises(ValueError, match="WITHHELD"):
+        compare_synthetic_paths(replace(a, outcomes=()), b)
+    with pytest.raises(ValueError, match="WITHHELD"):
+        compare_synthetic_paths(a, _t1_pair("S01")[1])
+    adverse_a, adverse_b, adverse = _t1_pair(
+        "S02", profile=HistoricalExecutionAssumptionProfile.adverse_raw(),
+    )
+    assert adverse_a.manifest.mapping()["fills"] == adverse_b.manifest.mapping()["fills"]
+    assert adverse["execution_valid"] is False
+    with pytest.raises(ValueError, match="WITHHELD"):
+        compare_synthetic_paths(a, adverse_b)
+
+
+def test_t1_existing_ohlc_mapping_and_projection_unchanged():
+    # Explicit legacy semantic mapping stays intact with new OLHC registration.
+    req = _request(_t1_fixture("S01"))
+    result = _runner(251).run_verified(req)
+    manifest = result.manifest.mapping()
+    assert manifest["mode_and_schema"]["simulator"] == "btc-ohlc-path-scenario-v1"
+    assert manifest["implementation"]["scenario_calculation_version"] == (
+        "btc-ohlc-path-scenario-v1"
+    )
+    assert manifest["assumptions"]["scenario_id"] == "BTC_OHLC_PATH_V1"
+    assert result.method_status is ScenarioMethodStatus.INCONCLUSIVE
+    assert result.execution_valid is False
