@@ -141,8 +141,6 @@ def test_sf308_protected_mode_denied_before_loader_or_operator(
     assert not any(root.iterdir())
 
 
-
-
 def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -226,8 +224,6 @@ def test_sf308_operator_public_projection_is_is_only_and_denial_has_no_partial(
     assert "diagnostic_tier" not in denial
 
 
-
-
 def test_sf308_protected_operational_projection_is_fixed_coarse_enum() -> None:
     sensitive = {
         "status": "UNQUALIFIED_HISTORICAL_METADATA",
@@ -246,7 +242,6 @@ def test_sf308_protected_operational_projection_is_fixed_coarse_enum() -> None:
         "oos": "SEALED",
         "economic_release": "WITHHELD",
     }
-
 
 
 def test_sf308_is_cutoff_censors_differing_oos_stop_vs_target() -> None:
