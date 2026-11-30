@@ -149,7 +149,7 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No non-economic alias, self-issued matrix or disabled-pin bypass."""
-    root = tmp_path / "private"
+    root = tmp_path / op.RECOVERY_ATTEMPT_ID
     root.mkdir(mode=0o700)
     # Exercise disabled -> decision-only -> fully pinned authority explicitly.
     # Production computation pins remain owner-authorised and unchanged.
@@ -163,6 +163,7 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
     matrix = op._matrix_sha256()
     record = {
         "schema": "sf308-protected-economic-computation-grant-v1",
+        "attempt_id": op.RECOVERY_ATTEMPT_ID,
         "decision_url": decision,
         "decision": "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT",
         "cpu_seconds": op.SF308_CPU_SECONDS,
@@ -197,6 +198,13 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         op._grant(root, REVISION)
     monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
     op._grant(root, REVISION)  # Contract parsing only; NO source read.
+    original_attempt = root.parent / "sf308-historical-is-gross-r-v1"
+    original_attempt.mkdir(mode=0o700)
+    old_grant = original_attempt / op.AUDIT
+    old_grant.write_text(json.dumps(record))
+    old_grant.chmod(0o600)
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(original_attempt, REVISION)
     # Even an otherwise matching 0600 grant cannot pin stale matrix bytes.
     matrix_file.write_bytes(matrix_file.read_bytes() + b"changed-prereg")
     with pytest.raises(op.AdmissionBlocked):
@@ -210,6 +218,7 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         ("economic_release", "IS_GROSS_R_RELEASED"),
         ("owner_uid", os.getuid() + 1),
         ("revision", "0" * 40),
+        ("attempt_id", "sf308-historical-is-gross-r-v1"),
         ("cpu_seconds", 1200),
         ("wall_seconds", 1200),
         ("memory_bytes", op.guard.MEMORY + 1),
