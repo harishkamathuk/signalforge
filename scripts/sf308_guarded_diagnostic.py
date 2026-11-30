@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import argparse
 import json
-from hashlib import sha256
 import os
 import secrets
 import shutil
 import subprocess
 import sys
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
