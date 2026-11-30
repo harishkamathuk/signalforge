@@ -378,7 +378,19 @@ def _compare(root: Path, kind: str) -> dict[str, object]:
 
 def _status(
     status: str, diagnostics: dict[str, object] | None = None,
+    *, protected: bool = False,
 ) -> dict[str, object]:
+    if protected:
+        # Single-owner Option B operational status: never publish counts,
+        # economic proxies, evidence details or variable error strings.
+        return {
+            "contract": "sf308-protected-owner-operational-status-v1",
+            "status": (
+                "COMPLETE" if status == "NON_ECONOMIC_EVIDENCE_VERIFIED"
+                else "DENIED"
+            ),
+            "oos": "SEALED", "economic_release": "WITHHELD",
+        }
     public: dict[str, object] = {
         "contract": "sf308-guarded-non-economic-v1",
         "status": status, "oos": "SEALED",
@@ -407,8 +419,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", choices=PROFILES)
     parser.add_argument("--kind", choices=(FIXTURE_KIND, SOURCE_KIND))
     diagnostics: dict[str, object] | None = None
+    protected = False
     try:
         args = parser.parse_args(argv)
+        protected = bool(args.run_historical or args.compare_historical)
         require(args.root is not None)
         if args.internal_worker:
             require(args.policy in POLICIES and args.profile in PROFILES
@@ -435,7 +449,8 @@ def main(argv: list[str] | None = None) -> int:
             raise AdmissionBlocked("NO_OPERATION")
     except Exception:
         status = "VALIDATION_BLOCKED"
-    print(json.dumps(_status(status, diagnostics), sort_keys=True, separators=(",", ":")))
+    print(json.dumps(_status(status, diagnostics, protected=protected),
+                     sort_keys=True, separators=(",", ":")))
     return 0 if status == "NON_ECONOMIC_EVIDENCE_VERIFIED" else 1
 
 
