@@ -530,4 +530,3 @@ def test_g5_pair_of_admissible_four_set_saved_runs_oos_independence(
     # The exact authorised ECONOMIC output bytes must not encode admissible
     # OOS changes, original raw hashes, T2 receipts or crossing outcomes.
     assert outputs[0] == outputs[1]
-
