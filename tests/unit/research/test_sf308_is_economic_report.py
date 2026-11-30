@@ -176,7 +176,6 @@ def test_cutoff_same_is_different_oos_and_cross_window() -> None:
     assert "STOP" not in a["modeled_exit_reason_counts"]
 
 
-
 def test_independent_gross_arithmetic_positive_negative_zero_and_undefined() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     def at(minutes: int) -> str:
@@ -292,7 +291,6 @@ def test_denials_no_partial_economics_and_protected_never_enabled(
     assert cli.main(["--synthetic-only", "--root", str(root),
                      "--recipient", "owner"]) == 2
     assert "four_combinations" not in capsys.readouterr().out
-
 
 
 def test_protected_is_release_disabled_even_with_existing_fictional_bytes(
