@@ -26,7 +26,7 @@ def _fictional_operator(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", None)
     monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", None)
     monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
-    monkeypatch.setattr(op.guard, "_limits", lambda: None)
+    monkeypatch.setattr(op, "_effective_limits", lambda: None)
     monkeypatch.setattr(op.guard, "_stop", lambda _scope: True)
     monkeypatch.setattr(op, "_command", lambda *_args: ["fictional-guarded-worker"])
 
@@ -164,7 +164,14 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
     record = {
         "schema": "sf308-protected-economic-computation-grant-v1",
         "decision_url": decision,
-        "decision": "AUTHORISE_PROTECTED_GROSS_R_COMPUTATION",
+        "decision": "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT",
+        "cpu_seconds": op.SF308_CPU_SECONDS,
+        "wall_seconds": op.SF308_WALL_SECONDS,
+        "memory_bytes": op.guard.MEMORY,
+        "swap_bytes": 0,
+        "tasks_max": op.guard.PIDS,
+        "address_bytes": op.guard.ADDRESS,
+        "file_size_bytes": op.guard.FILE_LIMIT,
         "study_matrix_sha256": matrix,
         "source_generation": "generation-0001",
         "original_audit_sha256": op.FROZEN_ORIGINAL_AUDIT_SHA256,
@@ -203,6 +210,9 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         ("economic_release", "IS_GROSS_R_RELEASED"),
         ("owner_uid", os.getuid() + 1),
         ("revision", "0" * 40),
+        ("cpu_seconds", 1200),
+        ("wall_seconds", 1200),
+        ("memory_bytes", op.guard.MEMORY + 1),
     ):
         malformed = {**record, field: value}
         file.write_text(json.dumps(malformed))
@@ -311,3 +321,85 @@ def test_sf308_science_insufficient_must_withhold_all_four(
     monkeypatch.setattr(comparison, "verify_v2_structure", lambda *_a, **_kw: "WITHHELD")
     with pytest.raises(ValueError, match="SF308_WITHHELD"):
         op._compare(root, op.FIXTURE_KIND)
+
+
+def test_sf308_recovery_cpu_wall_contract_scoped_to_sf308(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(op.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    cmd = op._command(
+        tmp_path, POLICIES[0], PROFILES[0], op.FIXTURE_KIND, "fake.scope",
+    )
+    assert op.guard.SECONDS == 1200
+    assert op.SF308_CPU_SECONDS == 3600
+    assert op.SF308_WALL_SECONDS == 5400
+    assert "5400s" in cmd
+    assert "--cpu=3600:3600" in cmd
+    assert f"MemoryMax={op.guard.MEMORY}" in cmd
+    assert "MemorySwapMax=0" in cmd
+    assert f"TasksMax={op.guard.PIDS}" in cmd
+    assert f"--as={op.guard.ADDRESS}:{op.guard.ADDRESS}" in cmd
+    assert f"--fsize={op.guard.FILE_LIMIT}:{op.guard.FILE_LIMIT}" in cmd
+
+
+@pytest.mark.parametrize(
+    ("cpu_soft", "cpu_hard", "accepted"),
+    [(3600, 3600, True), (1200, 1200, True),
+     (3601, 3601, False), (3600, 3601, False),
+     (0, 3600, False)],
+)
+def test_sf308_effective_worker_cpu_limit_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    cpu_soft: int, cpu_hard: int, accepted: bool,
+) -> None:
+    orig_read = Path.read_text
+
+    def read(path: Path, *args: object, **kwargs: object) -> str:
+        p = str(path)
+        if p == "/proc/self/cgroup":
+            return "0::/sf308-test.scope\n"
+        values = {
+            "memory.max": str(op.guard.MEMORY),
+            "memory.swap.max": "0",
+            "pids.max": str(op.guard.PIDS),
+        }
+        if p.startswith("/sys/fs/cgroup/sf308-test.scope/"):
+            return values[Path(p).name]
+        return orig_read(path, *args, **kwargs)
+
+    def limit(kind: int) -> tuple[int, int]:
+        values = {
+            op.resource.RLIMIT_AS: (op.guard.ADDRESS, op.guard.ADDRESS),
+            op.resource.RLIMIT_FSIZE: (op.guard.FILE_LIMIT, op.guard.FILE_LIMIT),
+            op.resource.RLIMIT_CPU: (cpu_soft, cpu_hard),
+        }
+        return values[kind]
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(op.resource, "getrlimit", limit)
+    if accepted:
+        op._effective_limits()
+    else:
+        with pytest.raises(op.AdmissionBlocked):
+            op._effective_limits()
+
+
+def test_sf308_private_phase_telemetry_non_economic(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "phase.jsonl"
+    tracker = op._PhaseTelemetry(path)
+    tracker.update("SCENARIO_REPLAY")
+    tracker.update("STRICT_REFERENCE")
+    tracker.close()
+    assert path.stat().st_mode & 0o777 == 0o600
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row["phase"] for row in records] == [
+        "SCENARIO_REPLAY", "STRICT_REFERENCE",
+    ]
+    assert all(set(row) == {
+        "schema", "phase", "elapsed_seconds", "cpu_seconds",
+        "peak_rss_bytes",
+    } for row in records)
+    with pytest.raises(FileExistsError):
+        op._PhaseTelemetry(path)
