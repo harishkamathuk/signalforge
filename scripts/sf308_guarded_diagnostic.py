@@ -192,6 +192,7 @@ class _PhaseTelemetry:
         self.phase = "INITIALISING"
         self.started = time.monotonic()
         self.failed = False
+        self.lock = threading.Lock()
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._heartbeat, daemon=True)
         self.thread.start()
@@ -209,8 +210,10 @@ class _PhaseTelemetry:
         data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
         # One framed record per write, fail closed on short writes.
         try:
-            if os.write(self.fd, data) != len(data):
-                self.failed = True
+            with self.lock:
+                if os.write(self.fd, data) != len(data):
+                    self.failed = True
+                os.fsync(self.fd)
         except OSError:
             self.failed = True
 
@@ -223,11 +226,11 @@ class _PhaseTelemetry:
         self.phase = phase
         self._sample()
         require(not self.failed)
-        os.fsync(self.fd)
 
     def close(self) -> None:
         self.done.set()
         self.thread.join(timeout=2)
+        require(not self.thread.is_alive())
         try:
             os.fsync(self.fd)
         finally:
@@ -341,7 +344,7 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         }
         guard._json(stage / RECEIPT, receipt)
         guard._sync_dir(stage)
-        tracker.update("WORKER_COMPLETE")
+        tracker.update("WORKER_RECEIPT_STAGED")
     finally:
         tracker.close()
 
