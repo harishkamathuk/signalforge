@@ -47,6 +47,7 @@ PROTECTED_STUDY_MATRIX_SHA256: str | None = (
 )
 SF308_CPU_SECONDS = 3600
 SF308_WALL_SECONDS = 5400
+RECOVERY_ATTEMPT_ID = "sf308-historical-is-gross-r-v2"
 ECONOMIC_STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 STUDY_MATRIX = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
 SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
@@ -95,6 +96,8 @@ def _grant(root: Path, revision: str) -> None:
     )
     # Both the owner decision and the frozen prereg matrix MUST be pinned
     # in reviewed source before a locally writable grant can be considered.
+    # One immutable fresh recovery root; never reuse the failed v1 evidence.
+    require(root.name == RECOVERY_ATTEMPT_ID)
     record = guard._record(root / AUDIT, root=root)
     require(
         record.get("schema") == "sf308-protected-economic-computation-grant-v1"
@@ -102,6 +105,7 @@ def _grant(root: Path, revision: str) -> None:
         and record.get("decision") == (
             "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT"
         )
+        and record.get("attempt_id") == RECOVERY_ATTEMPT_ID
         and record.get("cpu_seconds") == SF308_CPU_SECONDS
         and record.get("wall_seconds") == SF308_WALL_SECONDS
         and record.get("memory_bytes") == guard.MEMORY
