@@ -478,6 +478,7 @@ def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_se
     saved_reader = op._saved_set
     original_reconstruct = cli.reconstruct_four_is_saved
     visited: list[tuple[str, str, str, str]] = []
+
     def fictional_storage_adapter(
         directory: Path, policy: str, profile: str,
         kind: str, revision: str,
