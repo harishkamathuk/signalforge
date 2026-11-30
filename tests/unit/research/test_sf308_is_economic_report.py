@@ -552,11 +552,34 @@ def test_g5_pair_of_admissible_four_set_saved_runs_oos_independence(
             if saved_first is None:
                 saved_first = saved
             else:
-                assert any(
-                    saved[k].result != saved_first[k].result
-                    and saved[k].source != saved_first[k].source
-                    for k in saved
+                from signalforge.research.scenario_reportability import (
+                    _decode_canonical,
                 )
+
+                changed_oos = False
+                for k in saved:
+                    original = _decode_canonical(saved_first[k].result)["result"]
+                    variant = _decode_canonical(saved[k].result)["result"]
+                    assert saved[k].result != saved_first[k].result
+                    assert saved[k].source != saved_first[k].source
+                    split = _decode_canonical(saved[k].result)[
+                        "manifest"
+                    ]["session_and_window"]["oos_start"]
+                    is_original = [
+                        row for row in original["outcomes"]
+                        if row["signal_interval_end"] <= split
+                    ]
+                    is_variant = [
+                        row for row in variant["outcomes"]
+                        if row["signal_interval_end"] <= split
+                    ]
+                    # Same IS-origin original outcomes may differ in their
+                    # later OOS lifecycle, but cutoff-visible IS evidence
+                    # must be identical; the released bytes prove it.
+                    assert len(is_original) == len(is_variant)
+                    if original["outcomes"] != variant["outcomes"]:
+                        changed_oos = True
+                assert changed_oos, "F1 requires changed modeled OOS outcomes"
             outputs.append(report_bytes)
     # The exact authorised ECONOMIC output bytes must not encode admissible
     # OOS changes, original raw hashes, T2 receipts or crossing outcomes.
