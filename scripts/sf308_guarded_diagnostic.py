@@ -99,7 +99,9 @@ def _grant(root: Path, revision: str) -> None:
     require(
         record.get("schema") == "sf308-protected-economic-computation-grant-v1"
         and record.get("decision_url") == PROTECTED_EXECUTION_DECISION
-        and record.get("decision") == "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT"
+        and record.get("decision") == (
+            "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT"
+        )
         and record.get("cpu_seconds") == SF308_CPU_SECONDS
         and record.get("wall_seconds") == SF308_WALL_SECONDS
         and record.get("memory_bytes") == guard.MEMORY
