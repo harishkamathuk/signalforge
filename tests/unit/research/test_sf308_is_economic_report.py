@@ -463,7 +463,7 @@ def test_g4_independent_qualified_100_trade_guarded_saved_oracle(
             assert pair["cutoff_lifecycle"]["right_censored_armed"] == 1
             assert pair["expected_5m_decisions"] == 101
             assert pair["observed_5m_decisions"] == 101
-            assert pair["cutoff_lifecycle"]["CLOSED"] == 180
+            assert pair["cutoff_lifecycle"]["CLOSED"] == 100
             assert pair["holding_duration_1m_buckets"]["minimum_1m_buckets"] == 1
             assert pair["holding_duration_1m_buckets"]["maximum_1m_buckets"] == 1
             assert pair["modeled_exit_reason_counts"] == {
