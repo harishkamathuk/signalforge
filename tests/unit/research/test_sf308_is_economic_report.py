@@ -348,9 +348,15 @@ def _qualified_fiction(
                         Decimal("100.2"), Decimal("99.3"), Decimal("99.9"),
                     )
             elif i >= split_at and oos_variant:
-                # Legally different synthetic OOS source, independent new
-                # full-run v2/source/strict/T2 hashes and no changed IS.
-                high, low = Decimal("100.09"), Decimal("99.91")
+                # Different but still valid OOS-only crossing events and
+                # modeled trade outcomes, not merely a changed source hash.
+                if i % 5 == 0:
+                    open_, high, low, close = (
+                        Decimal("100.15"), Decimal("102"),
+                        Decimal("100.05"), Decimal("100.2"),
+                    )
+                else:
+                    high, low = Decimal("100.09"), Decimal("99.91")
             bars.append(replace(
                 base,
                 interval=CandleInterval(instant, instant + timedelta(minutes=1)),
