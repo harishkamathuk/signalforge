@@ -292,3 +292,242 @@ def test_denials_no_partial_economics_and_protected_never_enabled(
     assert cli.main(["--synthetic-only", "--root", str(root),
                      "--recipient", "owner"]) == 2
     assert "four_combinations" not in capsys.readouterr().out
+
+
+# 04 F1/F2: the REAL fictional parent -> worker -> independently saved
+# source/strict/v2 -> SF-296 T2 receipt/ack -> detached owner CLI path.
+# Only the test's synthetic bars and eligibility decisions are fabricated.
+# Production strategy, source, scenario simulation and reporting are unchanged.
+def _qualified_fiction(
+    monkeypatch: pytest.MonkeyPatch, *, positive: bool, oos_variant: bool,
+) -> None:
+    from dataclasses import replace
+
+    from signalforge.domain.market import CompletedCandle
+    from signalforge.domain.money import Price
+    from signalforge.domain.time import CandleInterval
+    from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+    from signalforge.research.historical_bars import HistoricalBarDataset
+    from signalforge.research.historical_grid import HistoricalBarGrid
+    from signalforge.research.scenario_execution import ScenarioResourcePolicy
+    from signalforge.runtime.btc_momentum_baseline_v0 import (
+        BtcMomentumBaselineDecision,
+        BtcMomentumBaselineV0Strategy,
+    )
+
+    original_request = op._request
+
+    def fictional_request(kind: str, policy: str, profile: str,
+                          revision: str, root: Path) -> object:
+        request = original_request(kind, policy, profile, revision, root)
+        assert kind == op.FIXTURE_KIND
+        source = request.source
+        source_start = source.dataset.bars[0].interval.start
+        base = source.dataset.bars[0]
+        # 250 complete warmup candles precede 180 measured IS candles.
+        # 1,250 warmup + 900 IS + 250 OOS = 2,400 complete one-minute bars.
+        minutes, is_at, split_at = 2400, 1250, 2150
+        bars = []
+        for i in range(minutes):
+            instant = source_start + timedelta(minutes=i)
+            open_, high, low, close = (
+                Decimal("100"), Decimal("100.05"),
+                Decimal("99.95"), Decimal("100"),
+            )
+            if is_at <= i < split_at and i % 5 == 0:
+                # The entry is at the observed OPEN above the frozen 0.1%
+                # trigger. Its assumed path then reaches TARGET or STOP,
+                # in both registered OHLC/OLHC models and both RAW profiles.
+                open_ = Decimal("100.15")
+                if positive:
+                    high, low, close = (
+                        Decimal("102"), Decimal("100.05"), Decimal("100.2"),
+                    )
+                else:
+                    high, low, close = (
+                        Decimal("100.2"), Decimal("99.3"), Decimal("99.9"),
+                    )
+            elif i >= split_at and oos_variant:
+                # Legally different synthetic OOS source, independent new
+                # full-run v2/source/strict/T2 hashes and no changed IS.
+                high, low = Decimal("100.09"), Decimal("99.91")
+            bars.append(replace(
+                base,
+                interval=CandleInterval(instant, instant + timedelta(minutes=1)),
+                open=Price(open_), high=Price(high),
+                low=Price(low), close=Price(close),
+                provider_timestamp_raw=instant.isoformat(),
+                provider_timestamp_interpreted=instant,
+            ))
+        end = source_start + timedelta(minutes=minutes)
+        manifest = replace(
+            source.dataset.manifest,
+            requested_end=end, returned_end=end,
+            raw_row_count=minutes, canonical_row_count=minutes,
+            grid=HistoricalBarGrid(
+                "scenario-synthetic", "1",
+                (CandleInterval(source_start, end),),
+            ),
+        )
+        dataset = HistoricalBarDataset(manifest, tuple(bars))
+        return replace(
+            request,
+            source=RawDiagnosticSource(
+                dataset, source.source_diagnostic_id,
+            ),
+            is_start=source_start + timedelta(minutes=is_at),
+            oos_start=source_start + timedelta(minutes=split_at),
+            measured_end=end,
+            resources=ScenarioResourcePolicy(
+                "FINITE_FAIL_CLOSED", "1.0.0",
+                2500, 3000, 3000, 15000, 1,
+            ),
+            synthetic_fixture_identity="synthetic-sf308-04-oracle-v1",
+        )
+
+    monkeypatch.setattr(op, "_request", fictional_request)
+
+    def fictional_action(
+        self: BtcMomentumBaselineV0Strategy, context: object,
+    ) -> BtcMomentumBaselineDecision:
+        assert hasattr(context, "candle")
+        candle = context.candle
+        assert isinstance(candle, CompletedCandle)
+        return BtcMomentumBaselineDecision(
+            candle.instrument_id, candle.interval,
+            True, True, ("qualified", "actionable"),
+            None,
+        )
+
+    # Mock eligibility ONLY for this fictional research oracle.
+    monkeypatch.setattr(
+        BtcMomentumBaselineV0Strategy,
+        "evaluate_completed_candle", fictional_action,
+    )
+
+
+def _released_bytes(
+    root: Path, capsys: pytest.CaptureFixture[str],
+    *,
+    recipient: str = "owner",
+) -> tuple[int, bytes]:
+    import io
+    from contextlib import redirect_stdout
+
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        code = cli.main([
+            "--synthetic-only", "--root", str(root),
+            "--recipient", recipient,
+        ])
+    # Keep literal output bytes, not a re-serialised report-under-test.
+    assert capsys.readouterr().out == ""
+    return code, buffer.getvalue().encode("utf-8")
+
+
+@pytest.mark.parametrize("positive", [True, False])
+def test_g4_independent_qualified_100_trade_guarded_saved_oracle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], positive: bool,
+) -> None:
+    root = tmp_path / "qualified"
+    _operator(monkeypatch, root)
+    _qualified_fiction(monkeypatch, positive=positive, oos_variant=False)
+    saved = _sets(root)
+    _grant(root, saved)
+    code, data = _released_bytes(root, capsys)
+    assert code == 0
+    result = json.loads(data)
+    assert result["classification"] == (
+        "POSITIVE" if positive else "NEGATIVE"
+    )
+    for profile in PROFILES:
+        for policy in POLICIES:
+            pair = result["four_combinations"][profile][policy]
+            # Independent hand-count: 180 IS signals, all close in the
+            # very next 1m source bar before the split; no censor/blocked.
+            assert pair["created_opportunities_a"] == 180
+            assert pair["blocked_actionable_signals_b"] == 0
+            assert pair["qualified_is_contained_closed_q"] == 180
+            assert pair["excluded_or_censored_x"] == 0
+            assert pair["exclusion_fraction"] == {
+                "status": "DEFINED", "value": "0",
+            }
+            assert pair["expected_5m_decisions"] == 180
+            assert pair["observed_5m_decisions"] == 180
+            assert pair["cutoff_lifecycle"]["CLOSED"] == 180
+            assert pair["holding_duration_1m_buckets"]["minimum_1m_buckets"] == 1
+            assert pair["holding_duration_1m_buckets"]["maximum_1m_buckets"] == 1
+            assert pair["modeled_exit_reason_counts"] == {
+                "TARGET" if positive else "STOP": 180,
+            }
+            expected_frequency = Decimal(1000)
+            assert Decimal(
+                pair["frequency_per_1000_expected_5m_decisions"]["value"]
+            ) == expected_frequency
+            expectation = Decimal(
+                pair["average_r_expectancy"]["value"]
+            )
+            total = Decimal(pair["total_gross_modeled_r"])
+            assert total == expectation * 180
+            assert (expectation > Decimal("0.10")) if positive else (
+                expectation < Decimal("-0.10")
+            )
+            assert Decimal(pair["win_rate"]["value"]) == (
+                Decimal(1) if positive else Decimal(0)
+            )
+            assert pair["profit_factor_r"]["status"] == (
+                "UNDEFINED" if positive else "DEFINED"
+            )
+            assert Decimal(
+                pair["maximum_cumulative_r_drawdown"]["value"]
+            ) == (
+                Decimal(0) if positive else abs(total)
+            )
+
+
+def test_g5_pair_of_admissible_four_set_saved_runs_oos_independence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    outputs: list[bytes] = []
+    saved_first: dict[tuple[str, str], object] | None = None
+    for differing_oos in (False, True):
+        root = tmp_path / ("variant" if differing_oos else "baseline")
+        with monkeypatch.context() as patch:
+            _operator(patch, root)
+            _qualified_fiction(
+                patch, positive=True, oos_variant=differing_oos,
+            )
+            saved = _sets(root)
+            _grant(root, saved)
+            code, report_bytes = _released_bytes(root, capsys)
+            assert code == 0
+            parsed = json.loads(report_bytes)
+            assert parsed["classification"] == "POSITIVE"
+            assert parsed["authenticated_owner_only"] is True
+            assert parsed["oos"] == "SEALED"
+            assert all(key not in report_bytes.decode("utf-8") for key in (
+                "oos_observed", "source_diagnostic_id", "dataset_content_hash",
+                "worker_receipt", "parent_ack", "interval_mask",
+                "entry_price", "exit_price", "signal_interval_start",
+            ))
+            code_denied, denied = _released_bytes(
+                root, capsys, recipient="other-recipient",
+            )
+            assert code_denied == 2
+            assert json.loads(denied)["status"] == "RELEASE_BLOCKED"
+            assert "four_combinations" not in denied.decode("utf-8")
+            if saved_first is None:
+                saved_first = saved
+            else:
+                assert any(
+                    saved[k].result != saved_first[k].result
+                    and saved[k].source != saved_first[k].source
+                    for k in saved
+                )
+            outputs.append(report_bytes)
+    # The exact authorised ECONOMIC output bytes must not encode admissible
+    # OOS changes, original raw hashes, T2 receipts or crossing outcomes.
+    assert outputs[0] == outputs[1]
+
