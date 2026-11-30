@@ -34,6 +34,9 @@ SCRIPT = Path(__file__).resolve()
 # source-controlled authorisation update is necessary even if an operator
 # manufactures a plausible local grant JSON.
 PROTECTED_EXECUTION_DECISION: str | None = None
+# Must be pinned to the reviewed matrix blob digest by a separate 00 Gate D change.
+PROTECTED_STUDY_MATRIX_SHA256: str | None = None
+ECONOMIC_STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
 FIXTURE_KIND = "SYNTHETIC_TEST_ONLY"
 MARKER = ".sf308-active.json"
@@ -67,18 +70,21 @@ def _name(policy: str, profile: str) -> str:
 def _grant(root: Path, revision: str) -> None:
     """No protected source read without a separate pinned 00 decision and OS grant."""
     require(PROTECTED_EXECUTION_DECISION is not None)
-    # A file created by a caller alone cannot override the hard closed gate.
+    require(PROTECTED_STUDY_MATRIX_SHA256 is not None)
+    # Both the owner decision and the frozen prereg matrix MUST be pinned
+    # in reviewed source before a locally writable grant can be considered.
     record = guard._record(root / AUDIT, root=root)
     require(
-        record.get("schema") == "sf308-protected-non-economic-grant-v1"
+        record.get("schema") == "sf308-protected-economic-computation-grant-v1"
         and record.get("decision_url") == PROTECTED_EXECUTION_DECISION
-        and record.get("decision") == "AUTHORISE_PROTECTED_NON_ECONOMIC_EXECUTION"
+        and record.get("decision") == "AUTHORISE_PROTECTED_GROSS_R_COMPUTATION"
+        and record.get("study_matrix_sha256") == PROTECTED_STUDY_MATRIX_SHA256
         and record.get("source_generation") == "generation-0001"
         and record.get("original_audit_sha256") == FROZEN_ORIGINAL_AUDIT_SHA256
         and record.get("dataset_content_hash")
             == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
         and record.get("source_kind") == SOURCE_KIND
-        and record.get("study") == "SF308_NON_ECONOMIC_IS_V1"
+        and record.get("study") == ECONOMIC_STUDY
         and record.get("revision") == revision
         and record.get("owner_uid") == os.getuid()
         and record.get("policies") == list(POLICIES)
