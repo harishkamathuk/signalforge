@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from hashlib import sha256
 import os
 import secrets
 import shutil
@@ -37,6 +38,7 @@ PROTECTED_EXECUTION_DECISION: str | None = None
 # Must be pinned to the reviewed matrix blob digest by a separate 00 Gate D change.
 PROTECTED_STUDY_MATRIX_SHA256: str | None = None
 ECONOMIC_STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
+STUDY_MATRIX = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
 SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
 FIXTURE_KIND = "SYNTHETIC_TEST_ONLY"
 MARKER = ".sf308-active.json"
@@ -67,10 +69,20 @@ def _name(policy: str, profile: str) -> str:
     return ("ohlc" if policy == POLICIES[0] else "olhc") + "-" + profile.lower()
 
 
+def _matrix_sha256() -> str:
+    """Digest the source-controlled study preregistration, not a caller label."""
+    return sha256(STUDY_MATRIX.read_bytes()).hexdigest()
+
+
 def _grant(root: Path, revision: str) -> None:
     """No protected source read without a separate pinned 00 decision and OS grant."""
     require(PROTECTED_EXECUTION_DECISION is not None)
-    require(PROTECTED_STUDY_MATRIX_SHA256 is not None)
+    require(
+        type(PROTECTED_STUDY_MATRIX_SHA256) is str
+        and len(PROTECTED_STUDY_MATRIX_SHA256) == 64
+        and all(ch in "0123456789abcdef" for ch in PROTECTED_STUDY_MATRIX_SHA256)
+        and PROTECTED_STUDY_MATRIX_SHA256 == _matrix_sha256()
+    )
     # Both the owner decision and the frozen prereg matrix MUST be pinned
     # in reviewed source before a locally writable grant can be considered.
     record = guard._record(root / AUDIT, root=root)
