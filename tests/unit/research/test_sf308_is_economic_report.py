@@ -32,7 +32,7 @@ def _operator(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", None)
     monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", None)
     monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
-    monkeypatch.setattr(op.guard, "_limits", lambda: None)
+    monkeypatch.setattr(op, "_effective_limits", lambda: None)
     monkeypatch.setattr(op.guard, "_stop", lambda _scope: True)
     monkeypatch.setattr(op, "_command", lambda *_args: ["fictional-guarded-worker"])
 
