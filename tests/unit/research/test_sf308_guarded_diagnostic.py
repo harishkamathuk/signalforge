@@ -354,7 +354,9 @@ def test_sf308_effective_worker_cpu_limit_fails_closed(
 ) -> None:
     orig_read = Path.read_text
 
-    def read(path: Path, *args: object, **kwargs: object) -> str:
+    def read(
+        path: Path, encoding: str | None = None, errors: str | None = None,
+    ) -> str:
         p = str(path)
         if p == "/proc/self/cgroup":
             return "0::/sf308-test.scope\n"
@@ -365,7 +367,7 @@ def test_sf308_effective_worker_cpu_limit_fails_closed(
         }
         if p.startswith("/sys/fs/cgroup/sf308-test.scope/"):
             return values[Path(p).name]
-        return orig_read(path, *args, **kwargs)
+        return orig_read(path, encoding=encoding, errors=errors)
 
     def limit(kind: int) -> tuple[int, int]:
         values = {
