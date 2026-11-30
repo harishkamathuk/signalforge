@@ -364,6 +364,12 @@ def test_protected_release_grant_rejects_mismatched_authority(
     file.chmod(0o600)
     # Contract validation only on fabricated identities; no historical read.
     cli._protected_release_grant(root, REVISION, "owner", saved)
+    # Distinct later approved reader revision need not rewrite original T2.
+    future_reader = "c" * 40
+    monkeypatch.setattr(op.guard, "_checkout", lambda: future_reader)
+    file.write_text(json.dumps({**grant, "reporter_revision": future_reader}))
+    cli._protected_release_grant(root, REVISION, "owner", saved)
+    monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
     for field, value in (
         ("study_id", "SF308_NON_ECONOMIC_IS_V1"),
         ("study_matrix_sha256", "0" * 64),
