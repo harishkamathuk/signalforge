@@ -21,6 +21,10 @@ REVISION = "b" * 40
 def _fictional_operator(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     root.mkdir(mode=0o700)
     root.chmod(0o700)
+    # Fictional tests must model the PRE-ACTIVATION no-computation authority.
+    # This test-local override never changes the source-pinned owner decision.
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", None)
+    monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", None)
     monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
     monkeypatch.setattr(op.guard, "_limits", lambda: None)
     monkeypatch.setattr(op.guard, "_stop", lambda _scope: True)
@@ -147,6 +151,10 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
     """No non-economic alias, self-issued matrix or disabled-pin bypass."""
     root = tmp_path / "private"
     root.mkdir(mode=0o700)
+    # Exercise disabled -> decision-only -> fully pinned authority explicitly.
+    # Production computation pins remain owner-authorised and unchanged.
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", None)
+    monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", None)
     decision = "https://github.com/example/decision-approved-only-for-test"
     matrix_file = tmp_path / "prereg-copy.md"
     original_matrix_bytes = op.STUDY_MATRIX.read_bytes()

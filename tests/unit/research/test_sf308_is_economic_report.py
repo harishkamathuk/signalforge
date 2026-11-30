@@ -27,6 +27,10 @@ REVISION = "b" * 40
 def _operator(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     root.mkdir(mode=0o700)
     root.chmod(0o700)
+    # Fictional tests must model the PRE-ACTIVATION no-computation authority.
+    # This test-local override never changes the source-pinned owner decision.
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", None)
+    monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", None)
     monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
     monkeypatch.setattr(op.guard, "_limits", lambda: None)
     monkeypatch.setattr(op.guard, "_stop", lambda _scope: True)
