@@ -227,6 +227,28 @@ def test_sf308_operator_public_projection_is_is_only_and_denial_has_no_partial(
 
 
 
+
+def test_sf308_protected_operational_projection_is_fixed_coarse_enum() -> None:
+    sensitive = {
+        "status": "UNQUALIFIED_HISTORICAL_METADATA",
+        "profiles": {"REFERENCE_RAW": {"gross_r": "999", "entry_price": "1"}},
+    }
+    assert op._status("NON_ECONOMIC_EVIDENCE_VERIFIED", sensitive,
+                      protected=True) == {
+        "contract": "sf308-protected-owner-operational-status-v1",
+        "status": "COMPLETE",
+        "oos": "SEALED",
+        "economic_release": "WITHHELD",
+    }
+    assert op._status("WITHHELD", sensitive, protected=True) == {
+        "contract": "sf308-protected-owner-operational-status-v1",
+        "status": "DENIED",
+        "oos": "SEALED",
+        "economic_release": "WITHHELD",
+    }
+
+
+
 def test_sf308_is_cutoff_censors_differing_oos_stop_vs_target() -> None:
     from signalforge.research.sf308_is_comparison import _population
 
