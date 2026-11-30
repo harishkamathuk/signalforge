@@ -85,19 +85,24 @@ def _protected_release_grant(
     op.require(PROTECTED_IS_RELEASE_DECISION is not None)
     op.require(op.PROTECTED_EXECUTION_DECISION is not None)
     op.require(op.PROTECTED_STUDY_MATRIX_SHA256 is not None)
+    # A release reader may be reviewed later than the original frozen worker.
+    # Bind BOTH revisions explicitly; never reinterpret original T2 as new code.
+    reader_revision = op.guard._checkout()
     raw = op.guard._read(root / PROTECTED_RELEASE_GRANT_FILE, root=root)
     grant = json.loads(raw)
     op.require(
         type(grant) is dict
         and set(grant) == {
-            "contract", "study_id", "study_matrix_sha256", "revision",
+            "contract", "study_id", "study_matrix_sha256",
+            "execution_revision", "reporter_revision",
             "decision_url", "decision", "recipient", "owner_uid",
             "source_kind", "scope", "revoked", "saved_sha256",
         }
         and grant["contract"] == "sf308-protected-is-gross-release-v1"
         and grant["study_id"] == op.ECONOMIC_STUDY
         and grant["study_matrix_sha256"] == op.PROTECTED_STUDY_MATRIX_SHA256
-        and grant["revision"] == revision
+        and grant["execution_revision"] == revision
+        and grant["reporter_revision"] == reader_revision
         and grant["decision_url"] == PROTECTED_IS_RELEASE_DECISION
         and grant["decision"] == "AUTHORISE_QUALIFIED_IS_GROSS_R_DISCLOSURE"
         and grant["recipient"] == recipient
@@ -121,10 +126,17 @@ def _protected_release_grant(
 def _run_protected(root: Path, recipient: str) -> dict[str, object]:
     """Future IS-only report. No permission is granted by this code."""
     root = op._root(root)
-    revision = op.guard._checkout()
     op.require(recipient != "" and len(recipient) <= 128)
     op.require(PROTECTED_IS_RELEASE_DECISION is not None)
-    # Computation and release are separate, independently pinned decisions.
+    op.guard._checkout()  # Current release-reader code must be clean.
+    # The execution revision is from the separately approved release grant;
+    # the original computation grant AND worker T2 must independently match.
+    release = op.guard._record(root / PROTECTED_RELEASE_GRANT_FILE, root=root)
+    revision = release.get("execution_revision")
+    op.require(
+        type(revision) is str and len(revision) == 40
+        and all(ch in "0123456789abcdef" for ch in revision)
+    )
     op._grant(root, revision)
     sets = {
         (policy, profile): op._saved_set(
