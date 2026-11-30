@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,6 +141,70 @@ def test_sf308_protected_mode_denied_before_loader_or_operator(
     assert not any(root.iterdir())
 
 
+def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No non-economic alias, self-issued matrix or disabled-pin bypass."""
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    decision = "https://github.com/example/decision-approved-only-for-test"
+    matrix_file = tmp_path / "prereg-copy.md"
+    original_matrix_bytes = op.STUDY_MATRIX.read_bytes()
+    matrix_file.write_bytes(original_matrix_bytes)
+    monkeypatch.setattr(op, "STUDY_MATRIX", matrix_file)
+    matrix = op._matrix_sha256()
+    record = {
+        "schema": "sf308-protected-economic-computation-grant-v1",
+        "decision_url": decision,
+        "decision": "AUTHORISE_PROTECTED_GROSS_R_COMPUTATION",
+        "study_matrix_sha256": matrix,
+        "source_generation": "generation-0001",
+        "original_audit_sha256": op.FROZEN_ORIGINAL_AUDIT_SHA256,
+        "dataset_content_hash": op.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+        "source_kind": op.SOURCE_KIND,
+        "study": op.ECONOMIC_STUDY,
+        "revision": REVISION,
+        "owner_uid": os.getuid(),
+        "policies": list(POLICIES),
+        "profiles": list(PROFILES),
+        "oos": "SEALED",
+        "economic_release": "WITHHELD",
+    }
+    file = root / op.AUDIT
+    file.write_text(json.dumps(record))
+    file.chmod(0o600)
+    assert op.PROTECTED_EXECUTION_DECISION is None
+    assert op.PROTECTED_STUDY_MATRIX_SHA256 is None
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(root, REVISION)
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", decision)
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(root, REVISION)
+    monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
+    op._grant(root, REVISION)  # Contract parsing only; NO source read.
+    # Even an otherwise matching 0600 grant cannot pin stale matrix bytes.
+    matrix_file.write_bytes(matrix_file.read_bytes() + b"changed-prereg")
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(root, REVISION)
+    matrix_file.write_bytes(original_matrix_bytes)
+    op._grant(root, REVISION)
+    for field, value in (
+        ("study", "SF308_NON_ECONOMIC_IS_V1"),
+        ("study_matrix_sha256", "0" * 64),
+        ("decision", "AUTHORISE_PROTECTED_NON_ECONOMIC_EXECUTION"),
+        ("economic_release", "IS_GROSS_R_RELEASED"),
+        ("owner_uid", os.getuid() + 1),
+        ("revision", "0" * 40),
+    ):
+        malformed = {**record, field: value}
+        file.write_text(json.dumps(malformed))
+        with pytest.raises(op.AdmissionBlocked):
+            op._grant(root, REVISION)
+    file.write_text(json.dumps({
+        **record, "schema": "sf308-protected-non-economic-grant-v1",
+    }))
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(root, REVISION)
 
 def test_sf308_operator_public_projection_is_is_only_and_denial_has_no_partial(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -168,6 +233,25 @@ def test_sf308_operator_public_projection_is_is_only_and_denial_has_no_partial(
     assert "is_non_economic_counts" not in denial
     assert "diagnostic_tier" not in denial
 
+
+def test_sf308_protected_operational_projection_is_fixed_coarse_enum() -> None:
+    sensitive = {
+        "status": "UNQUALIFIED_HISTORICAL_METADATA",
+        "profiles": {"REFERENCE_RAW": {"gross_r": "999", "entry_price": "1"}},
+    }
+    assert op._status("NON_ECONOMIC_EVIDENCE_VERIFIED", sensitive,
+                      protected=True) == {
+        "contract": "sf308-protected-owner-operational-status-v1",
+        "status": "COMPLETE",
+        "oos": "SEALED",
+        "economic_release": "WITHHELD",
+    }
+    assert op._status("WITHHELD", sensitive, protected=True) == {
+        "contract": "sf308-protected-owner-operational-status-v1",
+        "status": "DENIED",
+        "oos": "SEALED",
+        "economic_release": "WITHHELD",
+    }
 
 
 def test_sf308_is_cutoff_censors_differing_oos_stop_vs_target() -> None:

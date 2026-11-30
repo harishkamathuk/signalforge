@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,10 @@ SCRIPT = Path(__file__).resolve()
 # source-controlled authorisation update is necessary even if an operator
 # manufactures a plausible local grant JSON.
 PROTECTED_EXECUTION_DECISION: str | None = None
+# Must be pinned to the reviewed matrix blob digest by a separate 00 Gate D change.
+PROTECTED_STUDY_MATRIX_SHA256: str | None = None
+ECONOMIC_STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
+STUDY_MATRIX = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
 SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
 FIXTURE_KIND = "SYNTHETIC_TEST_ONLY"
 MARKER = ".sf308-active.json"
@@ -64,21 +69,34 @@ def _name(policy: str, profile: str) -> str:
     return ("ohlc" if policy == POLICIES[0] else "olhc") + "-" + profile.lower()
 
 
+def _matrix_sha256() -> str:
+    """Digest the source-controlled study preregistration, not a caller label."""
+    return sha256(STUDY_MATRIX.read_bytes()).hexdigest()
+
+
 def _grant(root: Path, revision: str) -> None:
     """No protected source read without a separate pinned 00 decision and OS grant."""
     require(PROTECTED_EXECUTION_DECISION is not None)
-    # A file created by a caller alone cannot override the hard closed gate.
+    require(
+        type(PROTECTED_STUDY_MATRIX_SHA256) is str
+        and len(PROTECTED_STUDY_MATRIX_SHA256) == 64
+        and all(ch in "0123456789abcdef" for ch in PROTECTED_STUDY_MATRIX_SHA256)
+        and PROTECTED_STUDY_MATRIX_SHA256 == _matrix_sha256()
+    )
+    # Both the owner decision and the frozen prereg matrix MUST be pinned
+    # in reviewed source before a locally writable grant can be considered.
     record = guard._record(root / AUDIT, root=root)
     require(
-        record.get("schema") == "sf308-protected-non-economic-grant-v1"
+        record.get("schema") == "sf308-protected-economic-computation-grant-v1"
         and record.get("decision_url") == PROTECTED_EXECUTION_DECISION
-        and record.get("decision") == "AUTHORISE_PROTECTED_NON_ECONOMIC_EXECUTION"
+        and record.get("decision") == "AUTHORISE_PROTECTED_GROSS_R_COMPUTATION"
+        and record.get("study_matrix_sha256") == PROTECTED_STUDY_MATRIX_SHA256
         and record.get("source_generation") == "generation-0001"
         and record.get("original_audit_sha256") == FROZEN_ORIGINAL_AUDIT_SHA256
         and record.get("dataset_content_hash")
             == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
         and record.get("source_kind") == SOURCE_KIND
-        and record.get("study") == "SF308_NON_ECONOMIC_IS_V1"
+        and record.get("study") == ECONOMIC_STUDY
         and record.get("revision") == revision
         and record.get("owner_uid") == os.getuid()
         and record.get("policies") == list(POLICIES)
@@ -372,7 +390,19 @@ def _compare(root: Path, kind: str) -> dict[str, object]:
 
 def _status(
     status: str, diagnostics: dict[str, object] | None = None,
+    *, protected: bool = False,
 ) -> dict[str, object]:
+    if protected:
+        # Single-owner Option B operational status: never publish counts,
+        # economic proxies, evidence details or variable error strings.
+        return {
+            "contract": "sf308-protected-owner-operational-status-v1",
+            "status": (
+                "COMPLETE" if status == "NON_ECONOMIC_EVIDENCE_VERIFIED"
+                else "DENIED"
+            ),
+            "oos": "SEALED", "economic_release": "WITHHELD",
+        }
     public: dict[str, object] = {
         "contract": "sf308-guarded-non-economic-v1",
         "status": status, "oos": "SEALED",
@@ -401,8 +431,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", choices=PROFILES)
     parser.add_argument("--kind", choices=(FIXTURE_KIND, SOURCE_KIND))
     diagnostics: dict[str, object] | None = None
+    protected = False
     try:
         args = parser.parse_args(argv)
+        protected = bool(args.run_historical or args.compare_historical)
         require(args.root is not None)
         if args.internal_worker:
             require(args.policy in POLICIES and args.profile in PROFILES
@@ -429,7 +461,8 @@ def main(argv: list[str] | None = None) -> int:
             raise AdmissionBlocked("NO_OPERATION")
     except Exception:
         status = "VALIDATION_BLOCKED"
-    print(json.dumps(_status(status, diagnostics), sort_keys=True, separators=(",", ":")))
+    print(json.dumps(_status(status, diagnostics, protected=protected),
+                     sort_keys=True, separators=(",", ":")))
     return 0 if status == "NON_ECONOMIC_EVIDENCE_VERIFIED" else 1
 
 

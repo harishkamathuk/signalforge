@@ -176,7 +176,6 @@ def test_cutoff_same_is_different_oos_and_cross_window() -> None:
     assert "STOP" not in a["modeled_exit_reason_counts"]
 
 
-
 def test_independent_gross_arithmetic_positive_negative_zero_and_undefined() -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     def at(minutes: int) -> str:
@@ -292,6 +291,265 @@ def test_denials_no_partial_economics_and_protected_never_enabled(
     assert cli.main(["--synthetic-only", "--root", str(root),
                      "--recipient", "owner"]) == 2
     assert "four_combinations" not in capsys.readouterr().out
+
+
+def test_protected_is_release_disabled_even_with_existing_fictional_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "private"
+    _operator(monkeypatch, root)
+    saved = _sets(root)
+    _grant(root, saved)
+    assert cli.PROTECTED_IS_RELEASE_DECISION is None
+    assert op.PROTECTED_EXECUTION_DECISION is None
+    assert op.PROTECTED_STUDY_MATRIX_SHA256 is None
+    for args in (
+        ["--protected-is", "--root", str(root), "--recipient", "owner"],
+        ["--root", str(root), "--recipient", "owner"],
+    ):
+        assert cli.main(args) == 2
+        assert json.loads(capsys.readouterr().out) == {
+            "contract": cli.PUBLIC_CONTRACT,
+            "status": "RELEASE_BLOCKED",
+            "oos": "SEALED",
+            "economic_release": "WITHHELD",
+        }
+    monkeypatch.setattr(cli, "PROTECTED_IS_RELEASE_DECISION",
+                        "https://example.invalid/forged-owner-decision")
+    assert cli.main(["--protected-is", "--root", str(root),
+                     "--recipient", "owner"]) == 2
+    assert "four_combinations" not in capsys.readouterr().out
+
+
+def test_protected_release_grant_rejects_mismatched_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _operator(monkeypatch, root)
+    saved = _sets(root)
+    decision = "https://example.invalid/owner-release-fixture"
+    matrix = "e" * 64
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION",
+                        "https://example.invalid/computation-fixture")
+    monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
+    monkeypatch.setattr(cli, "PROTECTED_IS_RELEASE_DECISION", decision)
+    hashes = {
+        op._name(policy, profile): {
+            "result": sha256(e.result).hexdigest(),
+            "source": sha256(e.source).hexdigest(),
+            "strict": sha256(e.strict).hexdigest(),
+            "worker": sha256(e.worker_receipt).hexdigest(),
+            "parent": sha256(e.parent_ack).hexdigest(),
+        }
+        for (policy, profile), e in saved.items()
+    }
+    grant = {
+        "contract": "sf308-protected-is-gross-release-v1",
+        "study_id": op.ECONOMIC_STUDY,
+        "study_matrix_sha256": matrix,
+        "execution_revision": REVISION,
+        "reporter_revision": REVISION,
+        "decision_url": decision,
+        "decision": "AUTHORISE_QUALIFIED_IS_GROSS_R_DISCLOSURE",
+        "recipient": "owner",
+        "owner_uid": os.getuid(),
+        "source_kind": op.SOURCE_KIND,
+        "scope": "IS_ONLY_GROSS_MODELED_R",
+        "revoked": False,
+        "saved_sha256": hashes,
+    }
+    file = root / cli.PROTECTED_RELEASE_GRANT_FILE
+    file.write_text(json.dumps(grant))
+    file.chmod(0o600)
+    # Contract validation only on fabricated identities; no historical read.
+    cli._protected_release_grant(root, REVISION, "owner", saved)
+    # Distinct later approved reader revision need not rewrite original T2.
+    future_reader = "c" * 40
+    monkeypatch.setattr(op.guard, "_checkout", lambda: future_reader)
+    file.write_text(json.dumps({**grant, "reporter_revision": future_reader}))
+    cli._protected_release_grant(root, REVISION, "owner", saved)
+    monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
+    for field, value in (
+        ("study_id", "SF308_NON_ECONOMIC_IS_V1"),
+        ("study_matrix_sha256", "0" * 64),
+        ("execution_revision", "0" * 40),
+        ("reporter_revision", "0" * 40),
+        ("recipient", "other"),
+        ("revoked", True),
+        ("source_kind", op.FIXTURE_KIND),
+        ("decision_url", "https://example.invalid/forged"),
+        ("saved_sha256", {}),
+    ):
+        file.write_text(json.dumps({**grant, field: value}))
+        with pytest.raises(op.AdmissionBlocked):
+            cli._protected_release_grant(root, REVISION, "owner", saved)
+
+
+
+def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_sets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """F1: true protected CLI composition with only fictional evidence adapters.
+
+    Production protected SOURCE_KIND, guarded computation/release grant
+    validation, original T2 saved-byte reads, and IS science remain intact.
+    Only the protected-source loader and protected historical-science identity
+    are adapted at test boundaries to existing verified fictional saved sets.
+    """
+    root = tmp_path / "fictional-only"
+    _operator(monkeypatch, root)
+    _qualified_fiction(monkeypatch, positive=True, oos_variant=False)
+    saved = _sets(root)
+    _grant(root, saved)
+    code, fictional_bytes = _released_bytes(root, capsys)
+    assert code == 0
+    fictional = json.loads(fictional_bytes)
+    assert fictional["classification"] == "POSITIVE"
+    assert fictional["oos"] == "SEALED"
+    assert all(
+        fictional["four_combinations"][profile][policy][
+            "qualified_is_contained_closed_q"
+        ] == 100
+        for policy in POLICIES for profile in PROFILES
+    )
+
+    computation = "https://example.invalid/fictional-computation-only"
+    disclosure = "https://example.invalid/fictional-disclosure-only"
+    matrix = op._matrix_sha256()
+    reader_revision = "c" * 40
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", computation)
+    monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
+    monkeypatch.setattr(cli, "PROTECTED_IS_RELEASE_DECISION", disclosure)
+    monkeypatch.setattr(op.guard, "_checkout", lambda: reader_revision)
+
+    # Two distinct 0600 grants: test-local decisions, never production pins.
+    compute_grant = {
+        "schema": "sf308-protected-economic-computation-grant-v1",
+        "decision_url": computation,
+        "decision": "AUTHORISE_PROTECTED_GROSS_R_COMPUTATION",
+        "study_matrix_sha256": matrix,
+        "source_generation": "generation-0001",
+        "original_audit_sha256": op.FROZEN_ORIGINAL_AUDIT_SHA256,
+        "dataset_content_hash": op.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+        "source_kind": op.SOURCE_KIND,
+        "study": op.ECONOMIC_STUDY,
+        "revision": REVISION,
+        "owner_uid": os.getuid(),
+        "policies": list(POLICIES),
+        "profiles": list(PROFILES),
+        "oos": "SEALED",
+        "economic_release": "WITHHELD",
+    }
+    (root / op.AUDIT).write_text(json.dumps(compute_grant))
+    (root / op.AUDIT).chmod(0o600)
+    release_grant = {
+        "contract": "sf308-protected-is-gross-release-v1",
+        "study_id": op.ECONOMIC_STUDY,
+        "study_matrix_sha256": matrix,
+        "execution_revision": REVISION,
+        "reporter_revision": reader_revision,
+        "decision_url": disclosure,
+        "decision": "AUTHORISE_QUALIFIED_IS_GROSS_R_DISCLOSURE",
+        "recipient": "owner",
+        "owner_uid": os.getuid(),
+        "source_kind": op.SOURCE_KIND,
+        "scope": "IS_ONLY_GROSS_MODELED_R",
+        "revoked": False,
+        "saved_sha256": {
+            op._name(policy, profile): {
+                "result": sha256(e.result).hexdigest(),
+                "source": sha256(e.source).hexdigest(),
+                "strict": sha256(e.strict).hexdigest(),
+                "worker": sha256(e.worker_receipt).hexdigest(),
+                "parent": sha256(e.parent_ack).hexdigest(),
+            }
+            for (policy, profile), e in saved.items()
+        },
+    }
+    release_file = root / cli.PROTECTED_RELEASE_GRANT_FILE
+    release_file.write_text(json.dumps(release_grant))
+    release_file.chmod(0o600)
+
+    # SOURCE_KIND remains the production value; only the test fixture's
+    # storage identity is translated. The real _saved_set reads and verifies
+    # all original fictional canonical/T2 bytes; no protected input is opened.
+    saved_reader = op._saved_set
+    original_reconstruct = cli.reconstruct_four_is_saved
+    visited: list[tuple[str, str, str, str]] = []
+
+    def fictional_storage_adapter(
+        directory: Path, policy: str, profile: str,
+        kind: str, revision: str,
+    ) -> object:
+        assert kind == op.SOURCE_KIND
+        assert revision == REVISION
+        visited.append((policy, profile, kind, revision))
+        return saved_reader(directory, policy, profile, op.FIXTURE_KIND, revision)
+
+    def qualified_fictional_science_adapter(
+        evidence: dict[tuple[str, str], object], *,
+        revision: str, synthetic_test_only: bool = False,
+    ) -> dict[str, object]:
+        # The real saved-byte verifier and IS scientific qualification MUST
+        # succeed on the existing independently reviewed fictional evidence.
+        assert synthetic_test_only is False
+        report = original_reconstruct(
+            evidence, revision=revision, synthetic_test_only=True,
+        )
+        assert report["status"] == "SYNTHETIC_TEST_ONLY"
+        return {**report, "status": "UNRELEASED_PROTECTED_RESEARCH"}
+
+    monkeypatch.setattr(op, "_saved_set", fictional_storage_adapter)
+    monkeypatch.setattr(
+        cli, "reconstruct_four_is_saved", qualified_fictional_science_adapter,
+    )
+
+    assert cli.main([
+        "--protected-is", "--root", str(root), "--recipient", "owner",
+    ]) == 0
+    literal = capsys.readouterr().out
+    assert len(visited) == 4
+    assert {(p, f) for p, f, _, _ in visited} == {
+        (p, f) for p in POLICIES for f in PROFILES
+    }
+    expected = {
+        **fictional,
+        "status": "IS_GROSS_MODELED_R_QUALIFIED",
+    }
+    # Exact emitted bytes, not a subset of favorable parsed fields.
+    assert literal == json.dumps(
+        expected, sort_keys=True, separators=(",", ":"),
+    ) + "\n"
+    assert all(forbidden not in literal for forbidden in (
+        "oos_observed", "oos_gross", "oos_source", "source_diagnostic_id",
+        "dataset_content_hash", "worker_receipt", "parent_ack",
+        "entry_price", "exit_price", "signal_interval_start",
+        "entry_bucket", "exit_bucket", "gross_r_sorted",
+    ))
+
+    # Same complete CLI path must refuse cross-revision reclassification.
+    release_file.write_text(json.dumps({
+        **release_grant, "reporter_revision": "d" * 40,
+    }))
+    assert cli.main([
+        "--protected-is", "--root", str(root), "--recipient", "owner",
+    ]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "contract": cli.PUBLIC_CONTRACT, "status": "RELEASE_BLOCKED",
+        "oos": "SEALED", "economic_release": "WITHHELD",
+    }
+    release_file.write_text(json.dumps({
+        **release_grant, "execution_revision": "d" * 40,
+    }))
+    assert cli.main([
+        "--protected-is", "--root", str(root), "--recipient", "owner",
+    ]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "contract": cli.PUBLIC_CONTRACT, "status": "RELEASE_BLOCKED",
+        "oos": "SEALED", "economic_release": "WITHHELD",
+    }
 
 
 # 04 F1/F2: the REAL fictional parent -> worker -> independently saved
