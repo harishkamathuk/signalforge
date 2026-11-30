@@ -148,7 +148,10 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
     root = tmp_path / "private"
     root.mkdir(mode=0o700)
     decision = "https://github.com/example/decision-approved-only-for-test"
-    matrix = "f" * 64
+    matrix_file = tmp_path / "prereg-copy.md"
+    matrix_file.write_bytes(op.STUDY_MATRIX.read_bytes())
+    monkeypatch.setattr(op, "STUDY_MATRIX", matrix_file)
+    matrix = op._matrix_sha256()
     record = {
         "schema": "sf308-protected-economic-computation-grant-v1",
         "decision_url": decision,
@@ -178,6 +181,14 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         op._grant(root, REVISION)
     monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
     op._grant(root, REVISION)  # Contract parsing only; NO source read.
+    # Even an otherwise matching 0600 grant cannot pin stale matrix bytes.
+    matrix_file.write_bytes(matrix_file.read_bytes() + b"changed-prereg")
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(root, REVISION)
+    matrix_file.write_bytes(op.STUDY_MATRIX.read_bytes().removesuffix(
+        b"changed-prereg"
+    ))
+    op._grant(root, REVISION)
     for field, value in (
         ("study", "SF308_NON_ECONOMIC_IS_V1"),
         ("study_matrix_sha256", "0" * 64),
