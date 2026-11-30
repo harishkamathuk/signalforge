@@ -31,6 +31,7 @@ def _fictional_operator(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setattr(op, "_command", lambda *_args: ["fictional-guarded-worker"])
 
     def fake_scope(_cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        assert _kwargs["timeout"] == op.SF308_WALL_SECONDS + 45
         marker = json.loads((root / op.MARKER).read_text())
         op._worker(root, marker["policy"], marker["profile"], marker["kind"])
         return SimpleNamespace(returncode=0)
@@ -414,3 +415,53 @@ def test_sf308_private_phase_telemetry_non_economic(
     } for row in records)
     with pytest.raises(FileExistsError):
         op._PhaseTelemetry(path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("memory.max", op.guard.MEMORY + 1),
+        ("memory.swap.max", 1),
+        ("pids.max", op.guard.PIDS + 1),
+        ("rlimit_as", op.guard.ADDRESS + 1),
+        ("rlimit_fsize", op.guard.FILE_LIMIT + 1),
+    ],
+)
+def test_sf308_non_cpu_effective_limits_denied(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: int,
+) -> None:
+    orig_read = Path.read_text
+    cgroup = {
+        "memory.max": op.guard.MEMORY,
+        "memory.swap.max": 0,
+        "pids.max": op.guard.PIDS,
+    }
+    if field in cgroup:
+        cgroup[field] = value
+    effective = {
+        op.resource.RLIMIT_AS: op.guard.ADDRESS,
+        op.resource.RLIMIT_FSIZE: op.guard.FILE_LIMIT,
+        op.resource.RLIMIT_CPU: op.SF308_CPU_SECONDS,
+    }
+    if field == "rlimit_as":
+        effective[op.resource.RLIMIT_AS] = value
+    elif field == "rlimit_fsize":
+        effective[op.resource.RLIMIT_FSIZE] = value
+
+    def read(
+        path: Path, encoding: str | None = None, errors: str | None = None,
+    ) -> str:
+        p = str(path)
+        if p == "/proc/self/cgroup":
+            return "0::/sf308-negative.scope\n"
+        if p.startswith("/sys/fs/cgroup/sf308-negative.scope/"):
+            return str(cgroup[Path(p).name])
+        return orig_read(path, encoding=encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(
+        op.resource, "getrlimit",
+        lambda kind: (effective[kind], effective[kind]),
+    )
+    with pytest.raises(op.AdmissionBlocked):
+        op._effective_limits()
