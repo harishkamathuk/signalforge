@@ -354,7 +354,8 @@ def test_sf308_recovery_cpu_wall_contract_scoped_to_sf308(
 
 @pytest.mark.parametrize(
     ("cpu_soft", "cpu_hard", "accepted"),
-    [(3600, 3600, True), (1200, 1200, True),
+    [(3600, 3600, True), (1200, 1200, False),
+     (3599, 3599, False), (3600, 3599, False),
      (3601, 3601, False), (3600, 3601, False),
      (0, 3600, False)],
 )
