@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,6 +141,62 @@ def test_sf308_protected_mode_denied_before_loader_or_operator(
     assert not any(root.iterdir())
 
 
+
+
+def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No non-economic alias, self-issued matrix or disabled-pin bypass."""
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    decision = "https://github.com/example/decision-approved-only-for-test"
+    matrix = "f" * 64
+    record = {
+        "schema": "sf308-protected-economic-computation-grant-v1",
+        "decision_url": decision,
+        "decision": "AUTHORISE_PROTECTED_GROSS_R_COMPUTATION",
+        "study_matrix_sha256": matrix,
+        "source_generation": "generation-0001",
+        "original_audit_sha256": op.FROZEN_ORIGINAL_AUDIT_SHA256,
+        "dataset_content_hash": op.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+        "source_kind": op.SOURCE_KIND,
+        "study": op.ECONOMIC_STUDY,
+        "revision": REVISION,
+        "owner_uid": os.getuid(),
+        "policies": list(POLICIES),
+        "profiles": list(PROFILES),
+        "oos": "SEALED",
+        "economic_release": "WITHHELD",
+    }
+    file = root / op.AUDIT
+    file.write_text(json.dumps(record))
+    file.chmod(0o600)
+    assert op.PROTECTED_EXECUTION_DECISION is None
+    assert op.PROTECTED_STUDY_MATRIX_SHA256 is None
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(root, REVISION)
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", decision)
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(root, REVISION)
+    monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
+    op._grant(root, REVISION)  # Contract parsing only; NO source read.
+    for field, value in (
+        ("study", "SF308_NON_ECONOMIC_IS_V1"),
+        ("study_matrix_sha256", "0" * 64),
+        ("decision", "AUTHORISE_PROTECTED_NON_ECONOMIC_EXECUTION"),
+        ("economic_release", "IS_GROSS_R_RELEASED"),
+        ("owner_uid", os.getuid() + 1),
+        ("revision", "0" * 40),
+    ):
+        malformed = {**record, field: value}
+        file.write_text(json.dumps(malformed))
+        with pytest.raises(op.AdmissionBlocked):
+            op._grant(root, REVISION)
+    file.write_text(json.dumps({
+        **record, "schema": "sf308-protected-non-economic-grant-v1",
+    }))
+    with pytest.raises(op.AdmissionBlocked):
+        op._grant(root, REVISION)
 
 def test_sf308_operator_public_projection_is_is_only_and_denial_has_no_partial(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
