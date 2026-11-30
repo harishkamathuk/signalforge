@@ -294,6 +294,91 @@ def test_denials_no_partial_economics_and_protected_never_enabled(
     assert "four_combinations" not in capsys.readouterr().out
 
 
+
+def test_protected_is_release_disabled_even_with_existing_fictional_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "private"
+    _operator(monkeypatch, root)
+    saved = _sets(root)
+    _grant(root, saved)
+    assert cli.PROTECTED_IS_RELEASE_DECISION is None
+    assert op.PROTECTED_EXECUTION_DECISION is None
+    assert op.PROTECTED_STUDY_MATRIX_SHA256 is None
+    for args in (
+        ["--protected-is", "--root", str(root), "--recipient", "owner"],
+        ["--root", str(root), "--recipient", "owner"],
+    ):
+        assert cli.main(args) == 2
+        assert json.loads(capsys.readouterr().out) == {
+            "contract": cli.PUBLIC_CONTRACT,
+            "status": "RELEASE_BLOCKED",
+            "oos": "SEALED",
+            "economic_release": "WITHHELD",
+        }
+    monkeypatch.setattr(cli, "PROTECTED_IS_RELEASE_DECISION",
+                        "https://example.invalid/forged-owner-decision")
+    assert cli.main(["--protected-is", "--root", str(root),
+                     "--recipient", "owner"]) == 2
+    assert "four_combinations" not in capsys.readouterr().out
+
+
+def test_protected_release_grant_rejects_mismatched_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _operator(monkeypatch, root)
+    saved = _sets(root)
+    decision = "https://example.invalid/owner-release-fixture"
+    matrix = "e" * 64
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION",
+                        "https://example.invalid/computation-fixture")
+    monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
+    monkeypatch.setattr(cli, "PROTECTED_IS_RELEASE_DECISION", decision)
+    hashes = {
+        op._name(policy, profile): {
+            "result": sha256(e.result).hexdigest(),
+            "source": sha256(e.source).hexdigest(),
+            "strict": sha256(e.strict).hexdigest(),
+            "worker": sha256(e.worker_receipt).hexdigest(),
+            "parent": sha256(e.parent_ack).hexdigest(),
+        }
+        for (policy, profile), e in saved.items()
+    }
+    grant = {
+        "contract": "sf308-protected-is-gross-release-v1",
+        "study_id": op.ECONOMIC_STUDY,
+        "study_matrix_sha256": matrix,
+        "revision": REVISION,
+        "decision_url": decision,
+        "decision": "AUTHORISE_QUALIFIED_IS_GROSS_R_DISCLOSURE",
+        "recipient": "owner",
+        "owner_uid": os.getuid(),
+        "source_kind": op.SOURCE_KIND,
+        "scope": "IS_ONLY_GROSS_MODELED_R",
+        "revoked": False,
+        "saved_sha256": hashes,
+    }
+    file = root / cli.PROTECTED_RELEASE_GRANT_FILE
+    file.write_text(json.dumps(grant))
+    file.chmod(0o600)
+    # Contract validation only on fabricated identities; no historical read.
+    cli._protected_release_grant(root, REVISION, "owner", saved)
+    for field, value in (
+        ("study_id", "SF308_NON_ECONOMIC_IS_V1"),
+        ("study_matrix_sha256", "0" * 64),
+        ("recipient", "other"),
+        ("revoked", True),
+        ("source_kind", op.FIXTURE_KIND),
+        ("decision_url", "https://example.invalid/forged"),
+        ("saved_sha256", {}),
+    ):
+        file.write_text(json.dumps({**grant, field: value}))
+        with pytest.raises(op.AdmissionBlocked):
+            cli._protected_release_grant(root, REVISION, "owner", saved)
+
+
 # 04 F1/F2: the REAL fictional parent -> worker -> independently saved
 # source/strict/v2 -> SF-296 T2 receipt/ack -> detached owner CLI path.
 # Only the test's synthetic bars and eligibility decisions are fabricated.
