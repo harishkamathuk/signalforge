@@ -10,13 +10,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import resource
 import secrets
 import shutil
-import resource
-import threading
-import time
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -196,11 +196,15 @@ class _PhaseTelemetry:
             "phase": self.phase,
             "elapsed_seconds": round(time.monotonic() - self.started, 3),
             "cpu_seconds": round(time.process_time(), 3),
-            "peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+            "peak_rss_bytes": (
+                resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+            ),
         }
         data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        # One framed record per write, fail closed on short writes.
         try:
-            os.write(self.fd, data)
+            if os.write(self.fd, data) != len(data):
+                self.failed = True
         except OSError:
             self.failed = True
 
@@ -287,7 +291,9 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         os.close(lockfd)
     stage = guard._private(root / (_name(policy, profile) + ".staging"), 0o700,
                            root=root)
-    tracker = _PhaseTelemetry(root / (_name(policy, profile) + "-phase-telemetry.jsonl"))
+    tracker = _PhaseTelemetry(
+        root / (_name(policy, profile) + "-phase-telemetry.jsonl")
+    )
     try:
         tracker.update("SOURCE_LOADING")
         request = _request(kind, policy, profile, revision, root)
