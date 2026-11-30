@@ -100,6 +100,13 @@ def _grant(root: Path, revision: str) -> None:
         record.get("schema") == "sf308-protected-economic-computation-grant-v1"
         and record.get("decision_url") == PROTECTED_EXECUTION_DECISION
         and record.get("decision") == "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT"
+        and record.get("cpu_seconds") == SF308_CPU_SECONDS
+        and record.get("wall_seconds") == SF308_WALL_SECONDS
+        and record.get("memory_bytes") == guard.MEMORY
+        and record.get("swap_bytes") == 0
+        and record.get("tasks_max") == guard.PIDS
+        and record.get("address_bytes") == guard.ADDRESS
+        and record.get("file_size_bytes") == guard.FILE_LIMIT
         and record.get("study_matrix_sha256") == PROTECTED_STUDY_MATRIX_SHA256
         and record.get("source_generation") == "generation-0001"
         and record.get("original_audit_sha256") == FROZEN_ORIGINAL_AUDIT_SHA256
@@ -191,7 +198,7 @@ class _PhaseTelemetry:
             "cpu_seconds": round(time.process_time(), 3),
             "peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
         }
-        data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\\n").encode()
+        data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
         try:
             os.write(self.fd, data)
         except OSError:
