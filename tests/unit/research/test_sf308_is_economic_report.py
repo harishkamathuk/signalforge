@@ -348,7 +348,8 @@ def test_protected_release_grant_rejects_mismatched_authority(
         "contract": "sf308-protected-is-gross-release-v1",
         "study_id": op.ECONOMIC_STUDY,
         "study_matrix_sha256": matrix,
-        "revision": REVISION,
+        "execution_revision": REVISION,
+        "reporter_revision": REVISION,
         "decision_url": decision,
         "decision": "AUTHORISE_QUALIFIED_IS_GROSS_R_DISCLOSURE",
         "recipient": "owner",
@@ -366,6 +367,8 @@ def test_protected_release_grant_rejects_mismatched_authority(
     for field, value in (
         ("study_id", "SF308_NON_ECONOMIC_IS_V1"),
         ("study_matrix_sha256", "0" * 64),
+        ("execution_revision", "0" * 40),
+        ("reporter_revision", "0" * 40),
         ("recipient", "other"),
         ("revoked", True),
         ("source_kind", op.FIXTURE_KIND),
