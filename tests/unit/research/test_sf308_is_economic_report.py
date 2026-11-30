@@ -444,15 +444,17 @@ def test_g4_independent_qualified_100_trade_guarded_saved_oracle(
     for profile in PROFILES:
         for policy in POLICIES:
             pair = result["four_combinations"][profile][policy]
-            # Independent hand-count: 180 IS signals, all close in the
-            # very next 1m source bar before the split; no censor/blocked.
+            # Hand count: 180 IS-created signals; 179 close inside IS.
+            # The last signal finishes exactly at the split, so its next
+            # entry minute belongs to OOS and it is censored at the split.
             assert pair["created_opportunities_a"] == 180
             assert pair["blocked_actionable_signals_b"] == 0
-            assert pair["qualified_is_contained_closed_q"] == 180
-            assert pair["excluded_or_censored_x"] == 0
-            assert pair["exclusion_fraction"] == {
-                "status": "DEFINED", "value": "0",
-            }
+            assert pair["qualified_is_contained_closed_q"] == 179
+            assert pair["excluded_or_censored_x"] == 1
+            assert Decimal(pair["exclusion_fraction"]["value"]) == (
+                Decimal(1) / Decimal(180)
+            )
+            assert pair["cutoff_lifecycle"]["right_censored_armed"] == 1
             assert pair["expected_5m_decisions"] == 180
             assert pair["observed_5m_decisions"] == 180
             assert pair["cutoff_lifecycle"]["CLOSED"] == 180
@@ -461,15 +463,35 @@ def test_g4_independent_qualified_100_trade_guarded_saved_oracle(
             assert pair["modeled_exit_reason_counts"] == {
                 "TARGET" if positive else "STOP": 180,
             }
-            expected_frequency = Decimal(1000)
-            assert Decimal(
+            expected_frequency = Decimal(179000) / Decimal(180)
+            assert abs(Decimal(
                 pair["frequency_per_1000_expected_5m_decisions"]["value"]
-            ) == expected_frequency
-            expectation = Decimal(
-                pair["average_r_expectancy"]["value"]
+            ) - expected_frequency) < Decimal("1e-18")
+            # External oracle from the independently fixed fictional bars
+            # and the approved RAW slippage constants, NOT report fields.
+            entry = Decimal("100.15") * (
+                Decimal("1.001") if profile == "ADVERSE_RAW"
+                else Decimal(1)
             )
+            stop = Decimal("99.95" if positive else "99.3")
+            risk = entry - stop
+            if positive:
+                target = entry + Decimal("1.5") * risk
+                exit_price = target * (
+                    Decimal("0.999") if profile == "ADVERSE_RAW"
+                    else Decimal(1)
+                )
+            else:
+                exit_price = stop * (
+                    Decimal("0.999") if profile == "ADVERSE_RAW"
+                    else Decimal(1)
+                )
+            expected_r = (exit_price - entry) / risk
+            expected_total = expected_r * 179
+            expectation = Decimal(pair["average_r_expectancy"]["value"])
             total = Decimal(pair["total_gross_modeled_r"])
-            assert total == expectation * 180
+            assert abs(expectation - expected_r) < Decimal("1e-18")
+            assert abs(total - expected_total) < Decimal("1e-16")
             assert (expectation > Decimal("0.10")) if positive else (
                 expectation < Decimal("-0.10")
             )
@@ -482,8 +504,11 @@ def test_g4_independent_qualified_100_trade_guarded_saved_oracle(
             assert Decimal(
                 pair["maximum_cumulative_r_drawdown"]["value"]
             ) == (
-                Decimal(0) if positive else abs(total)
-            )
+                Decimal(0) if positive else abs(expected_total)
+            ) if profile == "REFERENCE_RAW" else abs(
+                Decimal(pair["maximum_cumulative_r_drawdown"]["value"])
+                - (Decimal(0) if positive else abs(expected_total))
+            ) < Decimal("1e-16")
 
 
 def test_g5_pair_of_admissible_four_set_saved_runs_oos_independence(
