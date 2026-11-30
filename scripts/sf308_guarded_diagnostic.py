@@ -178,7 +178,10 @@ def _effective_limits() -> None:
         (resource.RLIMIT_CPU, SF308_CPU_SECONDS),
     ):
         soft, hard = resource.getrlimit(limit)
-        require(0 < soft <= maximum and 0 < hard <= maximum and soft <= hard)
+        if limit == resource.RLIMIT_CPU:
+            require(soft == maximum and hard == maximum)
+        else:
+            require(0 < soft <= maximum and 0 < hard <= maximum and soft <= hard)
 
 
 class _PhaseTelemetry:
