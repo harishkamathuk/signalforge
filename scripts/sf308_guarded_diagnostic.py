@@ -1,7 +1,7 @@
 """SF-308 guarded four-set diagnostic engineering path.
 
-Synthetic guarded runs are executable. Protected source reads remain disabled
-until a separate 00 decision is pinned in PROTECTED_EXECUTION_DECISION.
+Protected original-source computation requires the pinned 00 decision,
+exact source-matrix SHA and a separate 0600 revision/UID-bound owner grant.
 Never publish private receipts, raw source, OOS events or modeled economics.
 """
 
@@ -31,12 +31,17 @@ from signalforge.research.sf308_historical_identity import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path(__file__).resolve()
-# NO protected execution approval exists for #308. A separately reviewed
-# source-controlled authorisation update is necessary even if an operator
-# manufactures a plausible local grant JSON.
-PROTECTED_EXECUTION_DECISION: str | None = None
-# Must be pinned to the reviewed matrix blob digest by a separate 00 Gate D change.
-PROTECTED_STUDY_MATRIX_SHA256: str | None = None
+# 00 authorised study-specific protected COMPUTATION only (#308, 30 Nov 2026).
+# A matching 0600 owner grant, reviewed clean execution revision, genuine SF-088
+# source and all original custody/science controls are still independently required.
+# This source pin alone is NOT an executable permit or economic disclosure grant.
+PROTECTED_EXECUTION_DECISION: str | None = (
+    "https://github.com/harishkamathuk/signalforge/issues/308"
+    "#issuecomment-7288151252"
+)
+PROTECTED_STUDY_MATRIX_SHA256: str | None = (
+    "aa19ed17cc76823122eeb099d17360139a22b6b5b12ddd3142910e6ed42bdad8"
+)
 ECONOMIC_STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 STUDY_MATRIX = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
 SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
@@ -121,7 +126,7 @@ def _request(kind: str, policy: str, profile: str, revision: str,
             ),
         )
     require(kind == SOURCE_KIND)
-    _grant(root, revision)  # Hard-disabled until a separate pinned decision.
+    _grant(root, revision)  # Requires separately provisioned private owner grant.
     from scripts.stage6_guarded_launcher import _source_dir
     from signalforge.research.btc_raw_diagnostic_input import (
         load_sf095_raw_diagnostic_source,
