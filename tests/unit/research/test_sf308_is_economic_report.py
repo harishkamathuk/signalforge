@@ -324,9 +324,9 @@ def _qualified_fiction(
         source = request.source
         source_start = source.dataset.bars[0].interval.start
         base = source.dataset.bars[0]
-        # 250 complete warmup candles precede 180 measured IS candles.
-        # 1,250 warmup + 900 IS + 250 OOS = 2,400 complete one-minute bars.
-        minutes, is_at, split_at = 2400, 1250, 2150
+        # 250 warmup candles precede 101 measured IS candles (Q=100).
+        # 1,250 warmup + 505 IS + 25 OOS = 1,780 one-minute bars.
+        minutes, is_at, split_at = 1780, 1250, 1755
         bars = []
         for i in range(minutes):
             instant = source_start + timedelta(minutes=i)
@@ -450,26 +450,26 @@ def test_g4_independent_qualified_100_trade_guarded_saved_oracle(
     for profile in PROFILES:
         for policy in POLICIES:
             pair = result["four_combinations"][profile][policy]
-            # Hand count: 180 IS-created signals; 179 close inside IS.
+            # Hand count: 101 IS-created signals; 100 close inside IS.
             # The last signal finishes exactly at the split, so its next
             # entry minute belongs to OOS and it is censored at the split.
-            assert pair["created_opportunities_a"] == 180
+            assert pair["created_opportunities_a"] == 101
             assert pair["blocked_actionable_signals_b"] == 0
-            assert pair["qualified_is_contained_closed_q"] == 179
+            assert pair["qualified_is_contained_closed_q"] == 100
             assert pair["excluded_or_censored_x"] == 1
             assert Decimal(pair["exclusion_fraction"]["value"]) == (
-                Decimal(1) / Decimal(180)
+                Decimal(1) / Decimal(101)
             )
             assert pair["cutoff_lifecycle"]["right_censored_armed"] == 1
-            assert pair["expected_5m_decisions"] == 180
-            assert pair["observed_5m_decisions"] == 180
+            assert pair["expected_5m_decisions"] == 101
+            assert pair["observed_5m_decisions"] == 101
             assert pair["cutoff_lifecycle"]["CLOSED"] == 180
             assert pair["holding_duration_1m_buckets"]["minimum_1m_buckets"] == 1
             assert pair["holding_duration_1m_buckets"]["maximum_1m_buckets"] == 1
             assert pair["modeled_exit_reason_counts"] == {
-                "TARGET" if positive else "STOP": 180,
+                "TARGET" if positive else "STOP": 100,
             }
-            expected_frequency = Decimal(179000) / Decimal(180)
+            expected_frequency = Decimal(100000) / Decimal(101)
             assert abs(Decimal(
                 pair["frequency_per_1000_expected_5m_decisions"]["value"]
             ) - expected_frequency) < Decimal("1e-18")
@@ -493,7 +493,7 @@ def test_g4_independent_qualified_100_trade_guarded_saved_oracle(
                     else Decimal(1)
                 )
             expected_r = (exit_price - entry) / risk
-            expected_total = expected_r * 179
+            expected_total = expected_r * 100
             expectation = Decimal(pair["average_r_expectancy"]["value"])
             total = Decimal(pair["total_gross_modeled_r"])
             assert abs(expectation - expected_r) < Decimal("1e-18")
