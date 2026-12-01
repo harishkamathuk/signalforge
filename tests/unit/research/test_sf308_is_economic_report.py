@@ -32,7 +32,7 @@ def _operator(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", None)
     monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", None)
     monkeypatch.setattr(op.guard, "_checkout", lambda: REVISION)
-    monkeypatch.setattr(op.guard, "_limits", lambda: None)
+    monkeypatch.setattr(op, "_effective_limits", lambda: None)
     monkeypatch.setattr(op.guard, "_stop", lambda _scope: True)
     monkeypatch.setattr(op, "_command", lambda *_args: ["fictional-guarded-worker"])
 
@@ -402,7 +402,7 @@ def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_se
     Only the protected-source loader and protected historical-science identity
     are adapted at test boundaries to existing verified fictional saved sets.
     """
-    root = tmp_path / "fictional-only"
+    root = tmp_path / op.RECOVERY_ATTEMPT_ID
     _operator(monkeypatch, root)
     _qualified_fiction(monkeypatch, positive=True, oos_variant=False)
     saved = _sets(root)
@@ -432,7 +432,15 @@ def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_se
     compute_grant = {
         "schema": "sf308-protected-economic-computation-grant-v1",
         "decision_url": computation,
-        "decision": "AUTHORISE_PROTECTED_GROSS_R_COMPUTATION",
+        "decision": "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT",
+        "attempt_id": op.RECOVERY_ATTEMPT_ID,
+        "cpu_seconds": op.SF308_CPU_SECONDS,
+        "wall_seconds": op.SF308_WALL_SECONDS,
+        "memory_bytes": op.guard.MEMORY,
+        "swap_bytes": 0,
+        "tasks_max": op.guard.PIDS,
+        "address_bytes": op.guard.ADDRESS,
+        "file_size_bytes": op.guard.FILE_LIMIT,
         "study_matrix_sha256": matrix,
         "source_generation": "generation-0001",
         "original_audit_sha256": op.FROZEN_ORIGINAL_AUDIT_SHA256,

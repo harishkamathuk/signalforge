@@ -10,10 +10,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import resource
 import secrets
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -37,11 +40,14 @@ SCRIPT = Path(__file__).resolve()
 # This source pin alone is NOT an executable permit or economic disclosure grant.
 PROTECTED_EXECUTION_DECISION: str | None = (
     "https://github.com/harishkamathuk/signalforge/issues/308"
-    "#issuecomment-7288151252"
+    "#issuecomment-7292549476"
 )
 PROTECTED_STUDY_MATRIX_SHA256: str | None = (
-    "aa19ed17cc76823122eeb099d17360139a22b6b5b12ddd3142910e6ed42bdad8"
+    "70b11b43421aa7ffceb946f81ec632b5e262e56960fae162f01a0d9a121371fb"
 )
+SF308_CPU_SECONDS = 3600
+SF308_WALL_SECONDS = 5400
+RECOVERY_ATTEMPT_ID = "sf308-historical-is-gross-r-v2"
 ECONOMIC_STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 STUDY_MATRIX = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
 SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
@@ -90,11 +96,23 @@ def _grant(root: Path, revision: str) -> None:
     )
     # Both the owner decision and the frozen prereg matrix MUST be pinned
     # in reviewed source before a locally writable grant can be considered.
+    # One immutable fresh recovery root; never reuse the failed v1 evidence.
+    require(root.name == RECOVERY_ATTEMPT_ID)
     record = guard._record(root / AUDIT, root=root)
     require(
         record.get("schema") == "sf308-protected-economic-computation-grant-v1"
         and record.get("decision_url") == PROTECTED_EXECUTION_DECISION
-        and record.get("decision") == "AUTHORISE_PROTECTED_GROSS_R_COMPUTATION"
+        and record.get("decision") == (
+            "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT"
+        )
+        and record.get("attempt_id") == RECOVERY_ATTEMPT_ID
+        and record.get("cpu_seconds") == SF308_CPU_SECONDS
+        and record.get("wall_seconds") == SF308_WALL_SECONDS
+        and record.get("memory_bytes") == guard.MEMORY
+        and record.get("swap_bytes") == 0
+        and record.get("tasks_max") == guard.PIDS
+        and record.get("address_bytes") == guard.ADDRESS
+        and record.get("file_size_bytes") == guard.FILE_LIMIT
         and record.get("study_matrix_sha256") == PROTECTED_STUDY_MATRIX_SHA256
         and record.get("source_generation") == "generation-0001"
         and record.get("original_audit_sha256") == FROZEN_ORIGINAL_AUDIT_SHA256
@@ -142,6 +160,87 @@ def _request(kind: str, policy: str, profile: str, revision: str,
     )
 
 
+def _effective_limits() -> None:
+    """SF308-scoped actual controls; do not relax SF296's 1200s contract."""
+    cg = next((
+        line.split("::", 1)[1] for line in
+        Path("/proc/self/cgroup").read_text(encoding="ascii").splitlines()
+        if line.startswith("0::")
+    ), None)
+    require(isinstance(cg, str))
+    directory = Path("/sys/fs/cgroup") / cg.lstrip("/")
+    require(0 < int((directory / "memory.max").read_text()) <= guard.MEMORY)
+    require(int((directory / "memory.swap.max").read_text()) == 0)
+    require(0 < int((directory / "pids.max").read_text()) <= guard.PIDS)
+    for limit, maximum in (
+        (resource.RLIMIT_AS, guard.ADDRESS),
+        (resource.RLIMIT_FSIZE, guard.FILE_LIMIT),
+        (resource.RLIMIT_CPU, SF308_CPU_SECONDS),
+    ):
+        soft, hard = resource.getrlimit(limit)
+        if limit == resource.RLIMIT_CPU:
+            require(soft == maximum and hard == maximum)
+        else:
+            require(0 < soft <= maximum and 0 < hard <= maximum and soft <= hard)
+
+
+class _PhaseTelemetry:
+    """Private, bounded operational heartbeat; no market or result fields."""
+
+    def __init__(self, path: Path) -> None:
+        fd = os.open(
+            path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+        )
+        self.fd = fd
+        self.phase = "INITIALISING"
+        self.started = time.monotonic()
+        self.failed = False
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._heartbeat, daemon=True)
+        self.thread.start()
+
+    def _sample(self) -> None:
+        record = {
+            "schema": "sf308-resource-phase-telemetry-v1",
+            "phase": self.phase,
+            "elapsed_seconds": round(time.monotonic() - self.started, 3),
+            "cpu_seconds": round(time.process_time(), 3),
+            "peak_rss_bytes": (
+                resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+            ),
+        }
+        data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        # One framed record per write, fail closed on short writes.
+        try:
+            with self.lock:
+                if os.write(self.fd, data) != len(data):
+                    self.failed = True
+                os.fsync(self.fd)
+        except OSError:
+            self.failed = True
+
+    def _heartbeat(self) -> None:
+        while not self.done.wait(15):
+            self._sample()
+
+    def update(self, phase: str) -> None:
+        require(not self.failed)
+        self.phase = phase
+        self._sample()
+        require(not self.failed)
+
+    def close(self) -> None:
+        self.done.set()
+        self.thread.join(timeout=2)
+        require(not self.thread.is_alive())
+        try:
+            os.fsync(self.fd)
+        finally:
+            os.close(self.fd)
+        require(not self.failed)
+
+
 def _command(root: Path, policy: str, profile: str,
              kind: str, scope: str) -> list[str]:
     tools = [shutil.which(x) for x in ("systemd-run", "timeout", "prlimit")]
@@ -153,10 +252,10 @@ def _command(root: Path, policy: str, profile: str,
         "--slice=sf296.slice", f"--unit={scope}",
         "-p", f"MemoryMax={guard.MEMORY}",
         "-p", "MemorySwapMax=0", "-p", f"TasksMax={guard.PIDS}",
-        timeout, "--signal=TERM", "--kill-after=5s", f"{guard.SECONDS}s",
+        timeout, "--signal=TERM", "--kill-after=5s", f"{SF308_WALL_SECONDS}s",
         prlimit, f"--as={guard.ADDRESS}:{guard.ADDRESS}",
         f"--fsize={guard.FILE_LIMIT}:{guard.FILE_LIMIT}",
-        f"--cpu={guard.SECONDS}:{guard.SECONDS}", "--",
+        f"--cpu={SF308_CPU_SECONDS}:{SF308_CPU_SECONDS}", "--",
         sys.executable, str(SCRIPT), "--internal-worker",
         "--root", str(root), "--policy", policy, "--profile", profile,
         "--kind", kind,
@@ -174,7 +273,7 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         produce_strict_reference_evidence,
     )
 
-    guard._limits()  # Before any source read, including future protected mode.
+    _effective_limits()  # Actual SF308-scoped controls before any source read.
     os.umask(0o077)
     root = _root(root)
     marker = guard._record(root / MARKER, root=root)
@@ -202,42 +301,55 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
             raise AdmissionBlocked("NO_GUARDED_PARENT")
     finally:
         os.close(lockfd)
-    request = _request(kind, policy, profile, revision, root)
     stage = guard._private(root / (_name(policy, profile) + ".staging"), 0o700,
                            root=root)
-    result = ScenarioResearchRunner().run_verified(request)
-    require(not result.execution_valid and result.failure is None)
-    source, strict, saved = (stage / item for item in FILES)
-    write_source_quality_evidence(request, result, source)
-    produce_strict_reference_evidence(request, result, strict)
-    result.write_reportable_new(saved, source_companion=source,
-                                strict_companion=strict)
-    blobs = [guard._read(stage / item, root=root) for item in FILES]
-    disposition = verify_v2_structure(
-        blobs[2], blobs[0], blobs[1], science_scope="IS",
-        historical_audit_sha256=(
-            None if kind == FIXTURE_KIND else FROZEN_ORIGINAL_AUDIT_SHA256
-        ),
+    tracker = _PhaseTelemetry(
+        root / (_name(policy, profile) + "-phase-telemetry.jsonl")
     )
-    # A scientific insufficiency is not a successfully admitted completed set.
-    require(disposition == "COMPLETE")
-    receipt: dict[str, object] = {
-        "schema": "sf296-worker-receipt-v1",
-        "nonce": marker["nonce"], "scope": marker["scope"],
-        "revision": revision, "profile": profile,
-        "attempt": 1 if policy == POLICIES[0] else 2,
-        "source_kind": kind, "disposition": disposition,
-        "source_producer": "canonical-source-grid-classifier-v1",
-        "strict_producer": "adr011-fail-closed-independent-strict-v1",
-        "writer": "scenario-result-v2",
-        "identities": guard._saved_ids(blobs[2]),
-        "files": {
-            item: {"sha256": guard._sha(raw), "bytes": len(raw)}
-            for item, raw in zip(FILES, blobs, strict=True)
-        },
-    }
-    guard._json(stage / RECEIPT, receipt)
-    guard._sync_dir(stage)
+    try:
+        tracker.update("SOURCE_LOADING")
+        request = _request(kind, policy, profile, revision, root)
+        tracker.update("SCENARIO_REPLAY")
+        result = ScenarioResearchRunner().run_verified(request)
+        require(not result.execution_valid and result.failure is None)
+        source, strict, saved = (stage / item for item in FILES)
+        tracker.update("SOURCE_QUALITY")
+        write_source_quality_evidence(request, result, source)
+        tracker.update("STRICT_REFERENCE")
+        produce_strict_reference_evidence(request, result, strict)
+        tracker.update("CANONICAL_SAVED_EVIDENCE")
+        result.write_reportable_new(saved, source_companion=source,
+                                    strict_companion=strict)
+        blobs = [guard._read(stage / item, root=root) for item in FILES]
+        disposition = verify_v2_structure(
+            blobs[2], blobs[0], blobs[1], science_scope="IS",
+            historical_audit_sha256=(
+                None if kind == FIXTURE_KIND else FROZEN_ORIGINAL_AUDIT_SHA256
+            ),
+        )
+        # A scientific insufficiency is not a successfully admitted completed set.
+        require(disposition == "COMPLETE")
+        tracker.update("T2_RECEIPT")
+        receipt: dict[str, object] = {
+            "schema": "sf296-worker-receipt-v1",
+            "nonce": marker["nonce"], "scope": marker["scope"],
+            "revision": revision, "profile": profile,
+            "attempt": 1 if policy == POLICIES[0] else 2,
+            "source_kind": kind, "disposition": disposition,
+            "source_producer": "canonical-source-grid-classifier-v1",
+            "strict_producer": "adr011-fail-closed-independent-strict-v1",
+            "writer": "scenario-result-v2",
+            "identities": guard._saved_ids(blobs[2]),
+            "files": {
+                item: {"sha256": guard._sha(raw), "bytes": len(raw)}
+                for item, raw in zip(FILES, blobs, strict=True)
+            },
+        }
+        guard._json(stage / RECEIPT, receipt)
+        guard._sync_dir(stage)
+        tracker.update("WORKER_RECEIPT_STAGED")
+    finally:
+        tracker.close()
 
 
 def _saved_set(root: Path, policy: str, profile: str, kind: str,
@@ -317,7 +429,7 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> str:
             with open(os.devnull, "wb") as quiet:
                 result = subprocess.run(
                     command, stdout=quiet, stderr=quiet,
-                    timeout=guard.SECONDS + 45, check=False,
+                    timeout=SF308_WALL_SECONDS + 45, check=False,
                 )
             code = result.returncode
         except (OSError, subprocess.TimeoutExpired):
