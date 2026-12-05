@@ -163,10 +163,10 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
     monkeypatch.setattr(op, "STUDY_MATRIX", matrix_file)
     matrix = op._matrix_sha256()
     record = {
-        "schema": "sf308-protected-economic-computation-grant-v1",
+        "schema": "sf308-protected-single-scenario-diagnostic-grant-v1",
         "attempt_id": op.RECOVERY_ATTEMPT_ID,
         "decision_url": decision,
-        "decision": "AUTHORISE_SF308_OPTIMISED_FINAL_FULL_YEAR_HISTORICAL_ATTEMPT",
+        "decision": op.DIAGNOSTIC_DECISION,
         "cpu_seconds": op.SF308_CPU_SECONDS,
         "wall_seconds": op.SF308_WALL_SECONDS,
         "memory_bytes": op.guard.MEMORY,
@@ -182,8 +182,8 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         "study": op.ECONOMIC_STUDY,
         "revision": REVISION,
         "owner_uid": os.getuid(),
-        "policies": list(POLICIES),
-        "profiles": list(PROFILES),
+        "policies": [op.DIAGNOSTIC_POLICY],
+        "profiles": [op.DIAGNOSTIC_PROFILE],
         "oos": "SEALED",
         "economic_release": "WITHHELD",
     }
@@ -199,8 +199,9 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         op._grant(root, REVISION)
     monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
     op._grant(root, REVISION)  # Contract parsing only; NO source read.
-    # Consumed v1/v2 roots cannot be admitted even with otherwise valid v3 data.
-    for old_id in ("sf308-historical-is-gross-r-v1", "sf308-historical-is-gross-r-v2"):
+    # Consumed v1/v2/v3 roots cannot be admitted even with otherwise valid v4 data.
+    for old_id in ("sf308-historical-is-gross-r-v1", "sf308-historical-is-gross-r-v2",
+                   "sf308-historical-is-gross-r-v3"):
         original_attempt = root.parent / old_id
         original_attempt.mkdir(mode=0o700)
         old_grant = original_attempt / op.AUDIT
@@ -223,6 +224,13 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         ("owner_uid", os.getuid() + 1),
         ("revision", "0" * 40),
         ("attempt_id", "sf308-historical-is-gross-r-v1"),
+        ("attempt_id", "sf308-historical-is-gross-r-v3"),
+        ("decision_url", "https://github.com/example/old-decision"),
+        ("decision", "AUTHORISE_SF308_OPTIMISED_FINAL_FULL_YEAR_HISTORICAL_ATTEMPT"),
+        ("policies", list(POLICIES)),
+        ("profiles", list(PROFILES)),
+        ("policies", [POLICIES[1]]),
+        ("profiles", [PROFILES[1]]),
         ("cpu_seconds", 1200),
         ("wall_seconds", 1200),
         ("memory_bytes", op.guard.MEMORY + 1),
@@ -723,3 +731,79 @@ def test_sf322_invalid_evidence_failure_is_classified_and_not_admitted(
     assert not (root / (name + ".staging") / op.RECEIPT).exists()
     assert not (root / name).exists()
     assert not (root / (name + ".complete.json")).exists()
+
+
+@pytest.mark.parametrize(
+    ("policy", "profile"),
+    [
+        (POLICIES[0], PROFILES[1]),
+        (POLICIES[1], PROFILES[0]),
+        (POLICIES[1], PROFILES[1]),
+    ],
+)
+def test_sf308_v4_protected_other_three_scenarios_denied_before_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    policy: str, profile: str,
+) -> None:
+    """Denied scenarios never create staging, a worker, or source access."""
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    monkeypatch.setattr(
+        op, "PROTECTED_EXECUTION_DECISION",
+        "https://github.com/harishkamathuk/signalforge/issues/308"
+        "#issuecomment-7445564289",
+    )
+    with pytest.raises(op.AdmissionBlocked):
+        op._parent(root, policy, profile, op.SOURCE_KIND)
+    with pytest.raises(op.AdmissionBlocked):
+        op._request(op.SOURCE_KIND, policy, profile, REVISION, root)
+    with pytest.raises(op.AdmissionBlocked):
+        op._saved_set(root, policy, profile, op.SOURCE_KIND, REVISION)
+    assert not any(root.iterdir())
+
+
+def test_sf308_v4_single_scenario_gate_and_no_historical_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scenario allowlist is independent of any mutable private grant."""
+    for policy in POLICIES:
+        for profile in PROFILES:
+            if (policy, profile) == (op.DIAGNOSTIC_POLICY, op.DIAGNOSTIC_PROFILE):
+                op._admit_historical_scenario(policy, profile)
+            else:
+                with pytest.raises(op.AdmissionBlocked):
+                    op._admit_historical_scenario(policy, profile)
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", "v4-owner-test")
+    with pytest.raises(op.AdmissionBlocked):
+        op._compare(root, op.SOURCE_KIND)
+
+
+def test_sf308_v4_prereg_digest_is_exact_source_pin() -> None:
+    """Protected admission fails if v4 source-controlled matrix bytes drift."""
+    assert op._matrix_sha256() == op.PROTECTED_STUDY_MATRIX_SHA256
+    assert op.RECOVERY_ATTEMPT_ID == "sf308-single-scenario-diagnostic-v4"
+    assert op.DIAGNOSTIC_DECISION == (
+        "AUTHORISE_SF308_SINGLE_SCENARIO_PROTECTED_DIAGNOSTIC_V4"
+    )
+
+
+@pytest.mark.parametrize(
+    ("policy", "profile"),
+    [
+        (POLICIES[0], PROFILES[1]),
+        (POLICIES[1], PROFILES[0]),
+        (POLICIES[1], PROFILES[1]),
+    ],
+)
+def test_sf308_v4_direct_internal_worker_denies_unapproved_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    policy: str, profile: str,
+) -> None:
+    """A forged internal-worker call cannot bypass the single-pair gate."""
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    with pytest.raises(op.AdmissionBlocked):
+        op._worker(root, policy, profile, op.SOURCE_KIND)
+    assert not any(root.iterdir())

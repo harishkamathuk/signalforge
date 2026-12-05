@@ -40,14 +40,17 @@ SCRIPT = Path(__file__).resolve()
 # This source pin alone is NOT an executable permit or economic disclosure grant.
 PROTECTED_EXECUTION_DECISION: str | None = (
     "https://github.com/harishkamathuk/signalforge/issues/308"
-    "#issuecomment-7439004822"
+    "#issuecomment-7445564289"
 )
 PROTECTED_STUDY_MATRIX_SHA256: str | None = (
-    "e189bcacbfe1c0dd6f817ff943135b1b132362f83cd7b16a1d7196ec2587b2b8"
+    "e9071d96756e2274423550424471b5ac1f6b70d6b83b197ac43675be8515a0a5"
 )
 SF308_CPU_SECONDS = 3600
 SF308_WALL_SECONDS = 5400
-RECOVERY_ATTEMPT_ID = "sf308-historical-is-gross-r-v3"
+RECOVERY_ATTEMPT_ID = "sf308-single-scenario-diagnostic-v4"
+DIAGNOSTIC_POLICY = "BTC_OHLC_PATH_V1"
+DIAGNOSTIC_PROFILE = "REFERENCE_RAW"
+DIAGNOSTIC_DECISION = "AUTHORISE_SF308_SINGLE_SCENARIO_PROTECTED_DIAGNOSTIC_V4"
 ECONOMIC_STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 STUDY_MATRIX = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
 SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
@@ -85,6 +88,11 @@ def _matrix_sha256() -> str:
     return sha256(STUDY_MATRIX.read_bytes()).hexdigest()
 
 
+def _admit_historical_scenario(policy: str, profile: str) -> None:
+    """Deny every protected scenario except the one owner-authorised pair."""
+    require(policy == DIAGNOSTIC_POLICY and profile == DIAGNOSTIC_PROFILE)
+
+
 def _grant(root: Path, revision: str) -> None:
     """No protected source read without a separate pinned 00 decision and OS grant."""
     require(PROTECTED_EXECUTION_DECISION is not None)
@@ -96,14 +104,14 @@ def _grant(root: Path, revision: str) -> None:
     )
     # Both the owner decision and the frozen prereg matrix MUST be pinned
     # in reviewed source before a locally writable grant can be considered.
-    # One immutable fresh v3 root; never reuse failed v1/v2 evidence.
+    # One immutable fresh v4 root; never reuse failed v1/v2/v3 evidence.
     require(root.name == RECOVERY_ATTEMPT_ID)
     record = guard._record(root / AUDIT, root=root)
     require(
-        record.get("schema") == "sf308-protected-economic-computation-grant-v1"
+        record.get("schema") == "sf308-protected-single-scenario-diagnostic-grant-v1"
         and record.get("decision_url") == PROTECTED_EXECUTION_DECISION
         and record.get("decision") == (
-            "AUTHORISE_SF308_OPTIMISED_FINAL_FULL_YEAR_HISTORICAL_ATTEMPT"
+            DIAGNOSTIC_DECISION
         )
         and record.get("attempt_id") == RECOVERY_ATTEMPT_ID
         and record.get("cpu_seconds") == SF308_CPU_SECONDS
@@ -122,8 +130,8 @@ def _grant(root: Path, revision: str) -> None:
         and record.get("study") == ECONOMIC_STUDY
         and record.get("revision") == revision
         and record.get("owner_uid") == os.getuid()
-        and record.get("policies") == list(POLICIES)
-        and record.get("profiles") == list(PROFILES)
+        and record.get("policies") == [DIAGNOSTIC_POLICY]
+        and record.get("profiles") == [DIAGNOSTIC_PROFILE]
         and record.get("oos") == "SEALED"
         and record.get("economic_release") == "WITHHELD"
     )
@@ -144,6 +152,7 @@ def _request(kind: str, policy: str, profile: str, revision: str,
             ),
         )
     require(kind == SOURCE_KIND)
+    _admit_historical_scenario(policy, profile)
     _grant(root, revision)  # Requires separately provisioned private owner grant.
     from scripts.stage6_guarded_launcher import _source_dir
     from signalforge.research.btc_raw_diagnostic_input import (
@@ -400,6 +409,8 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
     _effective_limits()  # Actual SF308-scoped controls before any source read.
     os.umask(0o077)
     root = _root(root)
+    if kind == SOURCE_KIND:
+        _admit_historical_scenario(policy, profile)
     marker = guard._record(root / MARKER, root=root)
     revision = guard._checkout()
     require(
@@ -523,6 +534,8 @@ def _saved_set(root: Path, policy: str, profile: str, kind: str,
     from signalforge.research.prospective_saved_verifier import verify_v2_structure
     from signalforge.research.sf308_is_comparison import SavedSet
 
+    if kind == SOURCE_KIND:
+        _admit_historical_scenario(policy, profile)
     require(not (root / MARKER).exists())
     name = _name(policy, profile)
     complete = guard._private(root / name, 0o700, root=root)
@@ -565,6 +578,7 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> str:
     root = _root(root)
     revision = guard._checkout()
     if kind == SOURCE_KIND:
+        _admit_historical_scenario(policy, profile)
         _grant(root, revision)
     else:
         require(kind == FIXTURE_KIND)
@@ -663,10 +677,8 @@ def _compare(root: Path, kind: str) -> dict[str, object]:
 
     root = _root(root)
     revision = guard._checkout()
-    if kind == SOURCE_KIND:
-        _grant(root, revision)
-    else:
-        require(kind == FIXTURE_KIND)
+    # v4 never grants a four-scenario historical comparison or economics.
+    require(kind == FIXTURE_KIND)
     sets = {
         (policy, profile): _saved_set(root, policy, profile, kind, revision)
         for policy in POLICIES for profile in PROFILES
