@@ -787,3 +787,23 @@ def test_sf308_v4_prereg_digest_is_exact_source_pin() -> None:
     assert op.DIAGNOSTIC_DECISION == (
         "AUTHORISE_SF308_SINGLE_SCENARIO_PROTECTED_DIAGNOSTIC_V4"
     )
+
+
+@pytest.mark.parametrize(
+    ("policy", "profile"),
+    [
+        (POLICIES[0], PROFILES[1]),
+        (POLICIES[1], PROFILES[0]),
+        (POLICIES[1], PROFILES[1]),
+    ],
+)
+def test_sf308_v4_direct_internal_worker_denies_unapproved_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    policy: str, profile: str,
+) -> None:
+    """A forged internal-worker call cannot bypass the single-pair gate."""
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    with pytest.raises(op.AdmissionBlocked):
+        op._worker(root, policy, profile, op.SOURCE_KIND)
+    assert not any(root.iterdir())
