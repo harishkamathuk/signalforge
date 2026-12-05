@@ -621,10 +621,13 @@ class HistoricalBarExecutionRunner:
             or str(dataset.manifest.instrument_id) != "DELTA:BTCUSD"
         ):
             raise ValueError("RAW_DIAGNOSTIC is restricted to approved DELTA:BTCUSD baseline")
+        # Resolve the validated source identity once for this invocation. The
+        # canonical hash is unchanged; never cache across datasets or runs.
+        dataset_id = str(dataset.dataset_id)
         run = RunIdentity(
             run_id=deterministic_id(
                 RunId,
-                str(dataset.dataset_id),
+                dataset_id,
                 strategy.config_identity.config_hash,
                 engine_calculation_version,
                 *(
@@ -669,7 +672,7 @@ class HistoricalBarExecutionRunner:
                         ))
                     outcomes.append(_missing(active, start))
                     return _result(
-                        dataset,
+                        dataset_id,
                         strategy,
                         engine_calculation_version,
                         execution_profile,
@@ -720,7 +723,7 @@ class HistoricalBarExecutionRunner:
                     outcomes.append(terminal)
                     if _requires_run_termination(terminal):
                         return _result(
-                            dataset,
+                            dataset_id,
                             strategy,
                             engine_calculation_version,
                             execution_profile,
@@ -785,7 +788,7 @@ class HistoricalBarExecutionRunner:
                 outcomes.append(_blocked(run, decision))
                 continue
             active = _arm(
-                dataset,
+                dataset_id,
                 strategy,
                 run,
                 completed_candle,
@@ -812,7 +815,7 @@ class HistoricalBarExecutionRunner:
             )
 
         return _result(
-            dataset,
+            dataset_id,
             strategy,
             engine_calculation_version,
             execution_profile,
@@ -828,7 +831,7 @@ class HistoricalBarExecutionRunner:
 
 
 def _arm(
-    dataset: HistoricalBarDataset,
+    dataset_id: str,
     strategy: Strategy,
     run: RunIdentity,
     candle: CompletedCandle,
@@ -867,7 +870,7 @@ def _arm(
     return _Active(
         config_hash(
             {
-                "dataset_id": str(dataset.dataset_id),
+                "dataset_id": dataset_id,
                 "signal_id": str(signal.signal_id),
             }
         ),
@@ -1473,7 +1476,7 @@ def _requires_run_termination(outcome: HistoricalExecutionOutcome) -> bool:
 
 
 def _result(
-    dataset: HistoricalBarDataset,
+    dataset_id: str,
     strategy: Strategy,
     engine_version: str,
     profile: HistoricalExecutionAssumptionProfile,
@@ -1493,7 +1496,7 @@ def _result(
         if raw else outcomes
     )
     return HistoricalExecutionRunResult(
-        dataset_id=str(dataset.dataset_id),
+        dataset_id=dataset_id,
         strategy_id=strategy.identity.strategy_id,
         strategy_version=strategy.identity.strategy_version,
         config_hash=strategy.config_identity.config_hash,

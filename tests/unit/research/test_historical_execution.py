@@ -823,3 +823,102 @@ def test_execution_valid_rejects_non_nse_policy_without_changing_result_hash() -
             execution_profile=HistoricalExecutionAssumptionProfile.zero(),
             market_session_policy=CONTINUOUS_HISTORICAL_SESSION_POLICY,
         )
+
+
+def test_dataset_identity_hash_is_run_local_and_independent_of_arms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One canonical hash per run, regardless of the number of new arms."""
+    import signalforge.research.historical_execution as module
+
+    original_hash = HistoricalBarDataset.content_hash.fget
+    assert original_hash is not None
+    original_arm = module._arm
+    calls = 0
+    arms: list[str] = []
+
+    def counting_hash(dataset: HistoricalBarDataset) -> str:
+        nonlocal calls
+        calls += 1
+        return original_hash(dataset)
+
+    def recording_arm(
+        dataset_id: str,
+        *args: object,
+        **kwargs: object,
+    ):
+        arms.append(dataset_id)
+        return original_arm(dataset_id, *args, **kwargs)
+
+    monkeypatch.setattr(HistoricalBarDataset, "content_hash", property(counting_hash))
+    monkeypatch.setattr(module, "_arm", recording_arm)
+
+    for times in (
+        (time(9, 20),),
+        (time(9, 20), time(9, 30), time(9, 40)),
+    ):
+        calls = 0
+        arms.clear()
+        result = _run(
+            _dataset(),
+            strategy=_DelayedBreakoutStrategy(signal_times=times),
+        )
+        assert calls == 1
+        assert len(arms) == len(times)
+        assert all(dataset_id == result.dataset_id for dataset_id in arms)
+        assert result.terminated_early is False
+
+
+def test_dataset_identity_reuse_covers_early_termination(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fail-closed early result must reuse the original canonical identity."""
+    original_hash = HistoricalBarDataset.content_hash.fget
+    assert original_hash is not None
+    hashes = 0
+
+    def counting_hash(dataset: HistoricalBarDataset) -> str:
+        nonlocal hashes
+        hashes += 1
+        return original_hash(dataset)
+
+    monkeypatch.setattr(HistoricalBarDataset, "content_hash", property(counting_hash))
+    result = _run(_dataset(entry_invalidation_ambiguity=True))
+    assert result.terminated_early is True
+    assert result.dataset_id
+    assert result.result_id
+    assert hashes == 1
+
+
+def test_dataset_identity_is_never_reused_between_runner_invocations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reusing the same runner must not reuse a different source's fingerprint."""
+    original_hash = HistoricalBarDataset.content_hash.fget
+    assert original_hash is not None
+    hashes = 0
+
+    def counting_hash(dataset: HistoricalBarDataset) -> str:
+        nonlocal hashes
+        hashes += 1
+        return original_hash(dataset)
+
+    monkeypatch.setattr(HistoricalBarDataset, "content_hash", property(counting_hash))
+    runner = HistoricalBarExecutionRunner(registry=_registry())
+    args = {
+        "strategy_selection": StrategySelection("test_delayed_breakout", "1.0.0", {}),
+        "engine_calculation_version": "engine-v1",
+        "tick_schedule": _ticks(),
+        "execution_profile": HistoricalExecutionAssumptionProfile.zero(),
+    }
+    first = runner.run(_dataset(), **args)
+    second = runner.run(_dataset(hold_open=True), **args)
+    assert hashes == 2
+    assert first.dataset_id != second.dataset_id
+    assert first.result_id != second.result_id
+
+    # Existing input validation must still reject malformed source content.
+    from dataclasses import replace
+
+    with pytest.raises(ValueError):
+        replace(_dataset(), bars=_dataset().bars[:-1])
