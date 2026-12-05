@@ -499,6 +499,23 @@ def test_sf322_private_diagnostics_are_bounded_and_do_not_include_exception_text
         op._PrivateDiagnostics(file)
 
 
+def test_sf322_private_memory_counters_are_direct_observations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counters = {"oom": 2, "oom_kill": 1, "max": 3}
+    monkeypatch.setattr(op, "_scope_memory_events", lambda: counters)
+    diag = op._PrivateDiagnostics(tmp_path / "events.jsonl")
+    try:
+        diag.record("IS_VERIFICATION", "FAIL", failure="PYTHON_EXCEPTION",
+                    exception="MemoryError", disposition="UNKNOWN")
+    finally:
+        diag.close()
+    row = json.loads((tmp_path / "events.jsonl").read_text())
+    assert row["memory_events"] == counters
+    assert row["exception_type"] == "MemoryError"
+    assert "gross_r" not in str(row)
+
+
 def test_sf322_diagnostic_rejects_unapproved_fields_and_enums(
     tmp_path: Path,
 ) -> None:
