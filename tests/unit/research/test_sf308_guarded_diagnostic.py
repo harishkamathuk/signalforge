@@ -166,7 +166,7 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         "schema": "sf308-protected-economic-computation-grant-v1",
         "attempt_id": op.RECOVERY_ATTEMPT_ID,
         "decision_url": decision,
-        "decision": "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT",
+        "decision": "AUTHORISE_SF308_OPTIMISED_FINAL_FULL_YEAR_HISTORICAL_ATTEMPT",
         "cpu_seconds": op.SF308_CPU_SECONDS,
         "wall_seconds": op.SF308_WALL_SECONDS,
         "memory_bytes": op.guard.MEMORY,
@@ -199,13 +199,15 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
         op._grant(root, REVISION)
     monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
     op._grant(root, REVISION)  # Contract parsing only; NO source read.
-    original_attempt = root.parent / "sf308-historical-is-gross-r-v1"
-    original_attempt.mkdir(mode=0o700)
-    old_grant = original_attempt / op.AUDIT
-    old_grant.write_text(json.dumps(record))
-    old_grant.chmod(0o600)
-    with pytest.raises(op.AdmissionBlocked):
-        op._grant(original_attempt, REVISION)
+    # Consumed v1/v2 roots cannot be admitted even with otherwise valid v3 data.
+    for old_id in ("sf308-historical-is-gross-r-v1", "sf308-historical-is-gross-r-v2"):
+        original_attempt = root.parent / old_id
+        original_attempt.mkdir(mode=0o700)
+        old_grant = original_attempt / op.AUDIT
+        old_grant.write_text(json.dumps(record))
+        old_grant.chmod(0o600)
+        with pytest.raises(op.AdmissionBlocked):
+            op._grant(original_attempt, REVISION)
     # Even an otherwise matching 0600 grant cannot pin stale matrix bytes.
     matrix_file.write_bytes(matrix_file.read_bytes() + b"changed-prereg")
     with pytest.raises(op.AdmissionBlocked):
@@ -215,6 +217,7 @@ def test_sf308_protected_economic_grant_requires_distinct_pinned_matrix(
     for field, value in (
         ("study", "SF308_NON_ECONOMIC_IS_V1"),
         ("study_matrix_sha256", "0" * 64),
+        ("decision", "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT"),
         ("decision", "AUTHORISE_PROTECTED_NON_ECONOMIC_EXECUTION"),
         ("economic_release", "IS_GROSS_R_RELEASED"),
         ("owner_uid", os.getuid() + 1),
