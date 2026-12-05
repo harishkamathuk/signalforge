@@ -469,3 +469,257 @@ def test_sf308_non_cpu_effective_limits_denied(
     )
     with pytest.raises(op.AdmissionBlocked):
         op._effective_limits()
+
+
+# SF-322: fictional-only diagnostics, never protected historical execution.
+def test_sf322_private_diagnostics_are_bounded_and_do_not_include_exception_text(
+    tmp_path: Path,
+) -> None:
+    file = tmp_path / "private-diagnostic.jsonl"
+    diagnostic = op._PrivateDiagnostics(file)
+    try:
+        diagnostic.record("CANONICAL_WRITE", "ENTER")
+        diagnostic.record(
+            "IS_VERIFICATION", "FAIL", failure="INVALID_EVIDENCE",
+            exception="EvidenceBlocked", disposition="INVALID_EVIDENCE",
+        )
+    finally:
+        diagnostic.close()
+    assert file.stat().st_mode & 0o777 == 0o600
+    rows = [json.loads(line) for line in file.read_text().splitlines()]
+    assert [(r["phase"], r["event"]) for r in rows] == [
+        ("CANONICAL_WRITE", "ENTER"), ("IS_VERIFICATION", "FAIL")
+    ]
+    assert all(r["schema"] == "sf308-private-failure-diagnostic-v1" for r in rows)
+    assert all("message" not in r and "traceback" not in r for r in rows)
+    assert op._exception_family(ValueError("PRIVATE_PRICE_999")) == "ValueError"
+    assert op._exception_family(RuntimeError("PRIVATE_PRICE_999")) == "Other"
+    assert "PRIVATE_PRICE_999" not in file.read_text()
+    with pytest.raises((FileExistsError, op.AdmissionBlocked)):
+        op._PrivateDiagnostics(file)
+
+
+def test_sf322_private_memory_counters_are_direct_observations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counters = {"oom": 2, "oom_kill": 1, "max": 3}
+    monkeypatch.setattr(op, "_scope_memory_events", lambda: counters)
+    diag = op._PrivateDiagnostics(tmp_path / "events.jsonl")
+    try:
+        diag.record("IS_VERIFICATION", "FAIL", failure="PYTHON_EXCEPTION",
+                    exception="MemoryError", disposition="UNKNOWN")
+    finally:
+        diag.close()
+    row = json.loads((tmp_path / "events.jsonl").read_text())
+    assert row["memory_events"] == counters
+    assert row["exception_type"] == "MemoryError"
+    assert "gross_r" not in str(row)
+
+
+def test_sf322_diagnostic_rejects_unapproved_fields_and_enums(
+    tmp_path: Path,
+) -> None:
+    diag = op._PrivateDiagnostics(tmp_path / "events.jsonl")
+    try:
+        with pytest.raises(op.AdmissionBlocked):
+            diag.record("PRICE_1234", "FAIL")
+        with pytest.raises(op.AdmissionBlocked):
+            diag.record("IS_VERIFICATION", "FAIL", failure="GROSS_R")
+        with pytest.raises(op.AdmissionBlocked):
+            diag.record("IS_VERIFICATION", "FAIL", exception="PRIVATE_ERROR")
+    finally:
+        diag.close()
+    assert (tmp_path / "events.jsonl").read_bytes() == b""
+
+
+@pytest.mark.parametrize("status", [0, 1, -9, None])
+def test_sf322_launcher_return_is_not_claimed_as_worker_exit(
+    tmp_path: Path, status: int | None,
+) -> None:
+    op._record_parent_exit(tmp_path, "fictional", status)
+    path = tmp_path / "fictional-parent-exit.json"
+    record = json.loads(path.read_text())
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert record["launcher_exit_code"] == status
+    assert record["worker_exit_code"] is None
+    assert record["worker_signal"] is None
+    assert record["failure_class"] == "UNKNOWN"
+    assert record["memory_events"] == {"oom": None, "oom_kill": None, "max": None}
+
+
+def test_sf322_synthetic_end_to_end_checkpoint_and_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    assert op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND) == "COMPLETE"
+    name = op._name(POLICIES[0], PROFILES[0])
+    records = [
+        json.loads(line) for line in
+        (root / (name + "-failure-diagnostic.jsonl")).read_text().splitlines()
+    ]
+    assert ("IS_VERIFICATION", "COMPLETE") in [
+        (r["phase"], r["event"]) for r in records
+    ]
+    assert records[-1]["phase"] == "RECEIPT_WRITE"
+    assert records[-1]["event"] == "COMPLETE"
+    assert records[-1]["verifier_disposition"] == "COMPLETE"
+    assert all(r["phase"] != "WORKER_COMPLETE" for r in records)
+    assert (root / name / op.RECEIPT).is_file()
+    assert (root / (name + ".complete.json")).is_file()
+    assert json.loads((root / (name + "-parent-exit.json")).read_text())[
+        "launcher_exit_code"
+    ] == 0
+
+
+def test_sf322_synthetic_verifier_rejection_cannot_create_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from signalforge.research import prospective_saved_verifier as verifier
+
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    monkeypatch.setattr(verifier, "verify_v2_structure", lambda *_a, **_k: "WITHHELD")
+    with pytest.raises(op.AdmissionBlocked):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    records = [
+        json.loads(line) for line in
+        (root / (name + "-failure-diagnostic.jsonl")).read_text().splitlines()
+    ]
+    assert any(
+        r["failure_class"] == "SCIENTIFIC_WITHHELD"
+        and r["verifier_disposition"] == "WITHHELD" for r in records
+    )
+    assert not (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / (name + ".complete.json")).exists()
+    assert not (root / name).exists()
+
+
+def test_sf322_unknown_memory_counters_when_worker_scope_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_read = Path.read_text
+
+    def no_cgroup(
+        path: Path, encoding: str | None = None, errors: str | None = None,
+    ) -> str:
+        if str(path) == "/proc/self/cgroup":
+            raise FileNotFoundError("fictional missing worker scope")
+        return original_read(path, encoding=encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", no_cgroup)
+    assert op._scope_memory_events() == {
+        "oom": None, "oom_kill": None, "max": None,
+    }
+
+
+def test_sf322_nonzero_launcher_status_preserves_incomplete_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    monkeypatch.setattr(
+        op.subprocess, "run", lambda *_a, **_k: SimpleNamespace(returncode=1),
+    )
+    with pytest.raises(op.AdmissionBlocked, match="WORKER_FAILED"):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    assert (root / (name + ".staging")).is_dir()
+    assert not (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / name).exists()
+    assert not (root / (name + ".complete.json")).exists()
+    assert not (root / op.MARKER).exists()
+    parent = json.loads((root / (name + "-parent-exit.json")).read_text())
+    assert parent["launcher_exit_code"] == 1
+    assert parent["worker_exit_code"] is None
+    assert parent["worker_signal"] is None
+    assert parent["memory_events"] == {"oom": None, "oom_kill": None, "max": None}
+
+
+def test_sf322_receipt_persistence_failure_is_not_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    original_json = op.guard._json
+
+    def fail_receipt(path: Path, record: dict[str, object]) -> None:
+        if path.name == op.RECEIPT:
+            raise OSError("fictional receipt write failed")
+        original_json(path, record)
+
+    monkeypatch.setattr(op.guard, "_json", fail_receipt)
+    with pytest.raises(op.AdmissionBlocked, match="WORKER_FAILED"):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    rows = [
+        json.loads(line) for line in
+        (root / (name + "-failure-diagnostic.jsonl")).read_text().splitlines()
+    ]
+    assert any(
+        r["phase"] == "RECEIPT_WRITE"
+        and r["event"] == "FAIL" and r["exception_type"] == "OSError"
+        for r in rows
+    )
+    assert all(r["phase"] != "WORKER_COMPLETE" for r in rows)
+    assert not (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / (name + ".complete.json")).exists()
+    assert not (root / name).exists()
+
+
+def test_sf322_telemetry_close_failure_cannot_claim_worker_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    original_close = op._PhaseTelemetry.close
+
+    def fail_after_close(tracker: op._PhaseTelemetry) -> None:
+        original_close(tracker)
+        raise OSError("fictional telemetry finalisation failed")
+
+    monkeypatch.setattr(op._PhaseTelemetry, "close", fail_after_close)
+    with pytest.raises(op.AdmissionBlocked, match="WORKER_FAILED"):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    rows = [
+        json.loads(line) for line in
+        (root / (name + "-failure-diagnostic.jsonl")).read_text().splitlines()
+    ]
+    assert all(r["phase"] != "WORKER_COMPLETE" for r in rows)
+    assert (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / (name + ".complete.json")).exists()
+    assert not (root / name).exists()
+
+
+def test_sf322_invalid_evidence_failure_is_classified_and_not_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from signalforge.research import prospective_saved_verifier as verifier
+
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+
+    def invalid(*_args: object, **_kwargs: object) -> str:
+        raise verifier.EvidenceBlocked("fictional invalid canonical content")
+
+    monkeypatch.setattr(verifier, "verify_v2_structure", invalid)
+    with pytest.raises(verifier.EvidenceBlocked):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    rows = [
+        json.loads(line) for line in
+        (root / (name + "-failure-diagnostic.jsonl")).read_text().splitlines()
+    ]
+    assert any(
+        r["phase"] == "IS_VERIFICATION"
+        and r["failure_class"] == "INVALID_EVIDENCE"
+        and r["exception_type"] == "EvidenceBlocked"
+        and r["verifier_disposition"] == "INVALID_EVIDENCE"
+        for r in rows
+    )
+    assert "fictional invalid canonical content" not in str(rows)
+    assert not (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / name).exists()
+    assert not (root / (name + ".complete.json")).exists()
