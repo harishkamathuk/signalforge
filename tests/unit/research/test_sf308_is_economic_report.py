@@ -432,7 +432,7 @@ def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_se
     compute_grant = {
         "schema": "sf308-protected-economic-computation-grant-v1",
         "decision_url": computation,
-        "decision": "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT",
+        "decision": "AUTHORISE_SF308_OPTIMISED_FINAL_FULL_YEAR_HISTORICAL_ATTEMPT",
         "attempt_id": op.RECOVERY_ATTEMPT_ID,
         "cpu_seconds": op.SF308_CPU_SECONDS,
         "wall_seconds": op.SF308_WALL_SECONDS,
