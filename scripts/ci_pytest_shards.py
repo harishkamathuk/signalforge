@@ -6,8 +6,11 @@ import argparse
 import hashlib
 import json
 import os
+import platform
+import re
 import subprocess
 from collections import Counter
+from importlib import metadata
 from pathlib import Path
 
 import coverage
@@ -29,6 +32,27 @@ def partition(nodeid):
     return "A" if path.startswith("tests/integration/") or path == HEAVY else "B"
 
 
+def environment_identity():
+    """Bind interpreter, platform and the canonical installed distribution inventory."""
+    packages = sorted(
+        (re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower(), dist.version)
+        for dist in metadata.distributions()
+    )
+    require(bool(packages), "empty dependency inventory")
+    require(len({name for name, _ in packages}) == len(packages),
+            "ambiguous installed distribution names")
+    require({"pytest", "pytest-cov", "coverage", "signalforge"} <=
+            {name for name, _ in packages}, "required distributions missing")
+    # Use JSON-native lists so the identity survives artifact serialization exactly.
+    return {
+        "python": platform.python_version(),
+        "implementation": platform.python_implementation(),
+        "system": platform.system(),
+        "machine": platform.machine(),
+        "packages": [list(package) for package in packages],
+    }
+
+
 def identity():
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     require(sha == os.environ["GITHUB_SHA"], "checkout SHA mismatch")
@@ -38,6 +62,7 @@ def identity():
         "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
         "coverage_version": coverage.__version__,
         "pytest_version": pytest.__version__,
+        "environment": environment_identity(),
     }
 
 
