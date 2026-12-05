@@ -255,22 +255,18 @@ class _PrivateDiagnostics:
 
 
 def _record_parent_exit(root: Path, name: str, code: int | None) -> None:
-    """Capture observed exit status only; resource cause remains UNKNOWN."""
-    signed = type(code) is int and code < 0
+    """Capture launcher return status only; worker cause remains UNKNOWN."""
     nonzero = type(code) is int and code != 0
     record: dict[str, object] = {
         "schema": "sf308-private-failure-diagnostic-v1",
         "phase": "UNKNOWN",
-        "event": "TERMINATED" if nonzero else "COMPLETE" if code == 0 else "UNKNOWN",
-        "failure_class": (
-            "WORKER_SIGNALLED" if signed else
-            "WORKER_NONZERO_EXIT" if nonzero else
-            "NONE" if code == 0 else "UNKNOWN"
-        ),
+        "event": "TERMINATED" if nonzero else "UNKNOWN",
+        "failure_class": "UNKNOWN",  # systemd-run status is not worker evidence
         "exception_type": "UNKNOWN",
         "verifier_disposition": "UNKNOWN",
-        "worker_exit_code": code if type(code) is int else None,
-        "worker_signal": -code if signed else None,
+        "launcher_exit_code": code if type(code) is int else None,
+        "worker_exit_code": None,
+        "worker_signal": None,
         "memory_events": {"oom": None, "oom_kill": None, "max": None},
     }
     # No inference that a nonzero exit represents an OOM or scientific failure.
@@ -568,8 +564,12 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> str:
             code = result.returncode
         except (OSError, subprocess.TimeoutExpired):
             pass
-        _record_parent_exit(root, name, code)
+        # A diagnostic write must never prevent safe scope termination.
         inactive = guard._stop(scope)
+        try:
+            _record_parent_exit(root, name, code)
+        except (OSError, AdmissionBlocked, guard.OperatorBlocked):
+            pass  # No diagnostic is preferable to weakening fail-closed custody.
         if code != 0 or not inactive:
             if inactive:
                 (root / MARKER).unlink()
