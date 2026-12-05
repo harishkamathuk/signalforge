@@ -561,8 +561,10 @@ def test_sf322_synthetic_end_to_end_checkpoint_and_receipt(
     assert ("IS_VERIFICATION", "COMPLETE") in [
         (r["phase"], r["event"]) for r in records
     ]
-    assert records[-1]["phase"] == "WORKER_COMPLETE"
+    assert records[-1]["phase"] == "RECEIPT_WRITE"
+    assert records[-1]["event"] == "COMPLETE"
     assert records[-1]["verifier_disposition"] == "COMPLETE"
+    assert all(r["phase"] != "WORKER_COMPLETE" for r in records)
     assert (root / name / op.RECEIPT).is_file()
     assert (root / (name + ".complete.json")).is_file()
     assert json.loads((root / (name + "-parent-exit.json")).read_text())[
@@ -592,3 +594,132 @@ def test_sf322_synthetic_verifier_rejection_cannot_create_receipt(
     assert not (root / (name + ".staging") / op.RECEIPT).exists()
     assert not (root / (name + ".complete.json")).exists()
     assert not (root / name).exists()
+
+
+def test_sf322_unknown_memory_counters_when_worker_scope_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_read = Path.read_text
+
+    def no_cgroup(
+        path: Path, encoding: str | None = None, errors: str | None = None,
+    ) -> str:
+        if str(path) == "/proc/self/cgroup":
+            raise FileNotFoundError("fictional missing worker scope")
+        return original_read(path, encoding=encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", no_cgroup)
+    assert op._scope_memory_events() == {
+        "oom": None, "oom_kill": None, "max": None,
+    }
+
+
+def test_sf322_nonzero_launcher_status_preserves_incomplete_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    monkeypatch.setattr(
+        op.subprocess, "run", lambda *_a, **_k: SimpleNamespace(returncode=1),
+    )
+    with pytest.raises(op.AdmissionBlocked, match="WORKER_FAILED"):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    assert (root / (name + ".staging")).is_dir()
+    assert not (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / name).exists()
+    assert not (root / (name + ".complete.json")).exists()
+    assert not (root / op.MARKER).exists()
+    parent = json.loads((root / (name + "-parent-exit.json")).read_text())
+    assert parent["launcher_exit_code"] == 1
+    assert parent["worker_exit_code"] is None
+    assert parent["worker_signal"] is None
+    assert parent["memory_events"] == {"oom": None, "oom_kill": None, "max": None}
+
+
+def test_sf322_receipt_persistence_failure_is_not_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    original_json = op.guard._json
+
+    def fail_receipt(path: Path, record: dict[str, object]) -> None:
+        if path.name == op.RECEIPT:
+            raise OSError("fictional receipt write failed")
+        original_json(path, record)
+
+    monkeypatch.setattr(op.guard, "_json", fail_receipt)
+    with pytest.raises(OSError, match="fictional receipt"):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    rows = [
+        json.loads(line) for line in
+        (root / (name + "-failure-diagnostic.jsonl")).read_text().splitlines()
+    ]
+    assert any(
+        r["phase"] == "RECEIPT_WRITE"
+        and r["event"] == "FAIL" and r["exception_type"] == "OSError"
+        for r in rows
+    )
+    assert all(r["phase"] != "WORKER_COMPLETE" for r in rows)
+    assert not (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / (name + ".complete.json")).exists()
+    assert not (root / name).exists()
+
+
+def test_sf322_telemetry_close_failure_cannot_claim_worker_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+    original_close = op._PhaseTelemetry.close
+
+    def fail_after_close(tracker: op._PhaseTelemetry) -> None:
+        original_close(tracker)
+        raise OSError("fictional telemetry finalisation failed")
+
+    monkeypatch.setattr(op._PhaseTelemetry, "close", fail_after_close)
+    with pytest.raises(OSError, match="fictional telemetry"):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    rows = [
+        json.loads(line) for line in
+        (root / (name + "-failure-diagnostic.jsonl")).read_text().splitlines()
+    ]
+    assert all(r["phase"] != "WORKER_COMPLETE" for r in rows)
+    assert (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / (name + ".complete.json")).exists()
+    assert not (root / name).exists()
+
+
+def test_sf322_invalid_evidence_failure_is_classified_and_not_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from signalforge.research import prospective_saved_verifier as verifier
+
+    root = tmp_path / "private"
+    _fictional_operator(monkeypatch, root)
+
+    def invalid(*_args: object, **_kwargs: object) -> str:
+        raise verifier.EvidenceBlocked("fictional invalid canonical content")
+
+    monkeypatch.setattr(verifier, "verify_v2_structure", invalid)
+    with pytest.raises(verifier.EvidenceBlocked):
+        op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
+    name = op._name(POLICIES[0], PROFILES[0])
+    rows = [
+        json.loads(line) for line in
+        (root / (name + "-failure-diagnostic.jsonl")).read_text().splitlines()
+    ]
+    assert any(
+        r["phase"] == "IS_VERIFICATION"
+        and r["failure_class"] == "INVALID_EVIDENCE"
+        and r["exception_type"] == "EvidenceBlocked"
+        and r["verifier_disposition"] == "INVALID_EVIDENCE"
+        for r in rows
+    )
+    assert "fictional invalid canonical content" not in str(rows)
+    assert not (root / (name + ".staging") / op.RECEIPT).exists()
+    assert not (root / name).exists()
+    assert not (root / (name + ".complete.json")).exists()
