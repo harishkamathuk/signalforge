@@ -184,6 +184,99 @@ def _effective_limits() -> None:
             require(0 < soft <= maximum and 0 < hard <= maximum and soft <= hard)
 
 
+
+# Private operational diagnostics are not scientific evidence, a grant or a receipt.
+# The fixed enum contract prevents exceptions and market-derived data escaping.
+_DIAGNOSTIC_PHASES = frozenset((
+    "INITIALISING", "SOURCE_LOADING", "SCENARIO_REPLAY", "SOURCE_QUALITY",
+    "STRICT_REFERENCE", "CANONICAL_WRITE", "SAVED_READBACK",
+    "IS_VERIFICATION", "RECEIPT_WRITE", "WORKER_COMPLETE", "UNKNOWN",
+))
+_DIAGNOSTIC_EVENTS = frozenset(("ENTER", "COMPLETE", "FAIL", "TERMINATED", "UNKNOWN"))
+_DIAGNOSTIC_FAILURES = frozenset((
+    "NONE", "PYTHON_EXCEPTION", "INVALID_EVIDENCE", "SCIENTIFIC_WITHHELD",
+    "INTEGRITY_FAILURE", "LIMIT_ENFORCEMENT", "WORKER_NONZERO_EXIT",
+    "WORKER_SIGNALLED", "UNKNOWN",
+))
+_DIAGNOSTIC_EXCEPTIONS = frozenset((
+    "ValueError", "TypeError", "OSError", "MemoryError", "AdmissionBlocked",
+    "EvidenceBlocked", "ReportabilityError", "Other", "NONE", "UNKNOWN",
+))
+
+
+def _exception_family(exc: Exception) -> str:
+    # No exception text, traceback or dynamically supplied type name is persisted.
+    name = type(exc).__name__
+    return name if name in _DIAGNOSTIC_EXCEPTIONS else "Other"
+
+
+class _PrivateDiagnostics:
+    """Exclusive 0600, bounded, fsynced operational events; never public output."""
+
+    def __init__(self, path: Path) -> None:
+        self.fd = os.open(
+            path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+        )
+        self.started = time.monotonic()
+        self.events = 0
+
+    def record(
+        self, phase: str, event: str, *, failure: str = "NONE",
+        exception: str = "NONE", disposition: str = "NOT_RUN",
+    ) -> None:
+        require(phase in _DIAGNOSTIC_PHASES and event in _DIAGNOSTIC_EVENTS)
+        require(failure in _DIAGNOSTIC_FAILURES and exception in _DIAGNOSTIC_EXCEPTIONS)
+        require(disposition in (
+            "COMPLETE", "WITHHELD", "INVALID_EVIDENCE", "NOT_RUN", "UNKNOWN",
+        ))
+        require(self.events < 32)
+        value = {
+            "schema": "sf308-private-failure-diagnostic-v1",
+            "phase": phase,
+            "event": event,
+            "failure_class": failure,
+            "exception_type": exception,
+            "verifier_disposition": disposition,
+            "elapsed_ms": max(0, int((time.monotonic() - self.started) * 1000)),
+            "cpu_ms": max(0, int(time.process_time() * 1000)),
+            "peak_rss_bytes": max(
+                0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+            ),
+        }
+        raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        require(len(raw) <= 1024)
+        require(os.write(self.fd, raw) == len(raw))
+        os.fsync(self.fd)
+        self.events += 1
+
+    def close(self) -> None:
+        os.fsync(self.fd)
+        os.close(self.fd)
+
+
+def _record_parent_exit(root: Path, name: str, code: int | None) -> None:
+    """Capture observed exit status only; resource cause remains UNKNOWN."""
+    signed = type(code) is int and code < 0
+    nonzero = type(code) is int and code != 0
+    record: dict[str, object] = {
+        "schema": "sf308-private-failure-diagnostic-v1",
+        "phase": "UNKNOWN",
+        "event": "TERMINATED" if nonzero else "COMPLETE" if code == 0 else "UNKNOWN",
+        "failure_class": (
+            "WORKER_SIGNALLED" if signed else
+            "WORKER_NONZERO_EXIT" if nonzero else
+            "NONE" if code == 0 else "UNKNOWN"
+        ),
+        "exception_type": "UNKNOWN",
+        "verifier_disposition": "UNKNOWN",
+        "worker_exit_code": code if type(code) is int else None,
+        "worker_signal": -code if signed else None,
+        "memory_events": {"oom": None, "oom_kill": None, "max": None},
+    }
+    # No inference that a nonzero exit represents an OOM or scientific failure.
+    guard._json(root / (name + "-parent-exit.json"), record)
+
+
 class _PhaseTelemetry:
     """Private, bounded operational heartbeat; no market or result fields."""
 
@@ -318,36 +411,77 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         tracker.update("STRICT_REFERENCE")
         produce_strict_reference_evidence(request, result, strict)
         tracker.update("CANONICAL_SAVED_EVIDENCE")
-        result.write_reportable_new(saved, source_companion=source,
-                                    strict_companion=strict)
-        blobs = [guard._read(stage / item, root=root) for item in FILES]
-        disposition = verify_v2_structure(
-            blobs[2], blobs[0], blobs[1], science_scope="IS",
-            historical_audit_sha256=(
-                None if kind == FIXTURE_KIND else FROZEN_ORIGINAL_AUDIT_SHA256
-            ),
+        diagnostics = _PrivateDiagnostics(
+            root / (_name(policy, profile) + "-failure-diagnostic.jsonl")
         )
-        # A scientific insufficiency is not a successfully admitted completed set.
-        require(disposition == "COMPLETE")
-        tracker.update("T2_RECEIPT")
-        receipt: dict[str, object] = {
-            "schema": "sf296-worker-receipt-v1",
-            "nonce": marker["nonce"], "scope": marker["scope"],
-            "revision": revision, "profile": profile,
-            "attempt": 1 if policy == POLICIES[0] else 2,
-            "source_kind": kind, "disposition": disposition,
-            "source_producer": "canonical-source-grid-classifier-v1",
-            "strict_producer": "adr011-fail-closed-independent-strict-v1",
-            "writer": "scenario-result-v2",
-            "identities": guard._saved_ids(blobs[2]),
-            "files": {
-                item: {"sha256": guard._sha(raw), "bytes": len(raw)}
-                for item, raw in zip(FILES, blobs, strict=True)
-            },
-        }
-        guard._json(stage / RECEIPT, receipt)
-        guard._sync_dir(stage)
-        tracker.update("WORKER_RECEIPT_STAGED")
+        phase = "CANONICAL_WRITE"
+        try:
+            diagnostics.record(phase, "ENTER")
+            result.write_reportable_new(saved, source_companion=source,
+                                        strict_companion=strict)
+            diagnostics.record(phase, "COMPLETE")
+            phase = "SAVED_READBACK"
+            diagnostics.record(phase, "ENTER")
+            blobs = [guard._read(stage / item, root=root) for item in FILES]
+            diagnostics.record(phase, "COMPLETE")
+            phase = "IS_VERIFICATION"
+            diagnostics.record(phase, "ENTER")
+            disposition = verify_v2_structure(
+                blobs[2], blobs[0], blobs[1], science_scope="IS",
+                historical_audit_sha256=(
+                    None if kind == FIXTURE_KIND else FROZEN_ORIGINAL_AUDIT_SHA256
+                ),
+            )
+            if disposition != "COMPLETE":
+                diagnostics.record(
+                    phase, "FAIL", failure="SCIENTIFIC_WITHHELD",
+                    disposition="WITHHELD",
+                )
+                raise AdmissionBlocked("SF308_WITHHELD")
+            diagnostics.record(phase, "COMPLETE", disposition="COMPLETE")
+            tracker.update("T2_RECEIPT")
+            phase = "RECEIPT_WRITE"
+            diagnostics.record(phase, "ENTER", disposition="COMPLETE")
+            receipt: dict[str, object] = {
+                "schema": "sf296-worker-receipt-v1",
+                "nonce": marker["nonce"], "scope": marker["scope"],
+                "revision": revision, "profile": profile,
+                "attempt": 1 if policy == POLICIES[0] else 2,
+                "source_kind": kind, "disposition": disposition,
+                "source_producer": "canonical-source-grid-classifier-v1",
+                "strict_producer": "adr011-fail-closed-independent-strict-v1",
+                "writer": "scenario-result-v2",
+                "identities": guard._saved_ids(blobs[2]),
+                "files": {
+                    item: {"sha256": guard._sha(raw), "bytes": len(raw)}
+                    for item, raw in zip(FILES, blobs, strict=True)
+                },
+            }
+            guard._json(stage / RECEIPT, receipt)
+            guard._sync_dir(stage)
+            diagnostics.record(phase, "COMPLETE", disposition="COMPLETE")
+            tracker.update("WORKER_RECEIPT_STAGED")
+            diagnostics.record("WORKER_COMPLETE", "COMPLETE", disposition="COMPLETE")
+        except Exception as exc:
+            if not (
+                isinstance(exc, AdmissionBlocked)
+                and phase == "IS_VERIFICATION"
+                and "disposition" in locals()
+                and disposition == "WITHHELD"
+            ):
+                family = _exception_family(exc)
+                failure = (
+                    "INVALID_EVIDENCE" if family in ("EvidenceBlocked", "ReportabilityError")
+                    and phase == "IS_VERIFICATION" else "PYTHON_EXCEPTION"
+                )
+                diagnostics.record(
+                    phase, "FAIL", failure=failure, exception=family,
+                    disposition="INVALID_EVIDENCE" if failure == "INVALID_EVIDENCE"
+                    else "UNKNOWN",
+                )
+            raise
+        finally:
+            diagnostics.close()
     finally:
         tracker.close()
 
@@ -424,7 +558,7 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> str:
             "parent_pid": os.getpid(),
         })
         guard._sync_dir(root)
-        code = 127
+        code: int | None = None
         try:
             with open(os.devnull, "wb") as quiet:
                 result = subprocess.run(
@@ -434,6 +568,7 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> str:
             code = result.returncode
         except (OSError, subprocess.TimeoutExpired):
             pass
+        _record_parent_exit(root, name, code)
         inactive = guard._stop(scope)
         if code != 0 or not inactive:
             if inactive:
