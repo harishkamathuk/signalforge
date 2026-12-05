@@ -210,6 +210,29 @@ def _exception_family(exc: Exception) -> str:
     return name if name in _DIAGNOSTIC_EXCEPTIONS else "Other"
 
 
+def _scope_memory_events() -> dict[str, int | None]:
+    """Best-effort exact current cgroup counters, never inferred from RSS."""
+    unknown: dict[str, int | None] = {
+        "oom": None, "oom_kill": None, "max": None,
+    }
+    try:
+        entries = Path("/proc/self/cgroup").read_text(encoding="ascii").splitlines()
+        name = next(line[3:] for line in entries if line.startswith("0::"))
+        values = (Path("/sys/fs/cgroup") / name.lstrip("/") / "memory.events").read_text(
+            encoding="ascii"
+        )
+        parsed = {}
+        for row in values.splitlines():
+            key, amount = row.split()
+            if key in unknown:
+                value = int(amount)
+                if value >= 0:
+                    parsed[key] = value
+        return {key: parsed.get(key) for key in unknown}
+    except (OSError, ValueError, StopIteration):
+        return unknown
+
+
 class _PrivateDiagnostics:
     """Exclusive 0600, bounded, fsynced operational events; never public output."""
 
@@ -242,6 +265,7 @@ class _PrivateDiagnostics:
             "peak_rss_bytes": max(
                 0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
             ),
+            "memory_events": _scope_memory_events(),
         }
         raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
         require(len(raw) <= 1024)
