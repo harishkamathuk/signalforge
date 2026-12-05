@@ -211,8 +211,10 @@ def _exception_family(exc: Exception) -> str:
 
 
 def _scope_memory_events() -> dict[str, int | None]:
-    """Current worker-cgroup counters only. An abrupt kill may leave no
-    final sample: once its transient scope disappears, the parent cannot
+    """Current worker-cgroup counters only.
+
+    An abrupt kill may leave no final sample: once its transient scope disappears,
+    the parent cannot
     reconstruct the terminal memory.events value from launcher exit status.
     Missing counters remain UNKNOWN; no OOM inference from RSS/exit code.
     """
@@ -284,6 +286,7 @@ class _PrivateDiagnostics:
 
 def _record_parent_exit(root: Path, name: str, code: int | None) -> None:
     """Record launcher status, not presumed worker termination.
+
     The transient worker scope may be gone after systemd-run returns, so this
     deliberately reports unknown worker signal and terminal memory counters.
     Private worker checkpoints are the only available pre-termination samples.
