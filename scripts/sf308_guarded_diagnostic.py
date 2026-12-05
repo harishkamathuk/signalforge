@@ -40,14 +40,14 @@ SCRIPT = Path(__file__).resolve()
 # This source pin alone is NOT an executable permit or economic disclosure grant.
 PROTECTED_EXECUTION_DECISION: str | None = (
     "https://github.com/harishkamathuk/signalforge/issues/308"
-    "#issuecomment-7292549476"
+    "#issuecomment-7439004822"
 )
 PROTECTED_STUDY_MATRIX_SHA256: str | None = (
-    "70b11b43421aa7ffceb946f81ec632b5e262e56960fae162f01a0d9a121371fb"
+    "e189bcacbfe1c0dd6f817ff943135b1b132362f83cd7b16a1d7196ec2587b2b8"
 )
 SF308_CPU_SECONDS = 3600
 SF308_WALL_SECONDS = 5400
-RECOVERY_ATTEMPT_ID = "sf308-historical-is-gross-r-v2"
+RECOVERY_ATTEMPT_ID = "sf308-historical-is-gross-r-v3"
 ECONOMIC_STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 STUDY_MATRIX = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
 SOURCE_KIND = "SF095_ORIGINAL_AUDITED"
@@ -96,14 +96,14 @@ def _grant(root: Path, revision: str) -> None:
     )
     # Both the owner decision and the frozen prereg matrix MUST be pinned
     # in reviewed source before a locally writable grant can be considered.
-    # One immutable fresh recovery root; never reuse the failed v1 evidence.
+    # One immutable fresh v3 root; never reuse failed v1/v2 evidence.
     require(root.name == RECOVERY_ATTEMPT_ID)
     record = guard._record(root / AUDIT, root=root)
     require(
         record.get("schema") == "sf308-protected-economic-computation-grant-v1"
         and record.get("decision_url") == PROTECTED_EXECUTION_DECISION
         and record.get("decision") == (
-            "AUTHORISE_SF308_RESOURCE_AMENDMENT_AND_ONE_FRESH_HISTORICAL_ATTEMPT"
+            "AUTHORISE_SF308_OPTIMISED_FINAL_FULL_YEAR_HISTORICAL_ATTEMPT"
         )
         and record.get("attempt_id") == RECOVERY_ATTEMPT_ID
         and record.get("cpu_seconds") == SF308_CPU_SECONDS
