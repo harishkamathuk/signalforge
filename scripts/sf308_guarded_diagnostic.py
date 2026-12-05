@@ -211,7 +211,11 @@ def _exception_family(exc: Exception) -> str:
 
 
 def _scope_memory_events() -> dict[str, int | None]:
-    """Best-effort exact current cgroup counters, never inferred from RSS."""
+    """Current worker-cgroup counters only. An abrupt kill may leave no
+    final sample: once its transient scope disappears, the parent cannot
+    reconstruct the terminal memory.events value from launcher exit status.
+    Missing counters remain UNKNOWN; no OOM inference from RSS/exit code.
+    """
     unknown: dict[str, int | None] = {
         "oom": None, "oom_kill": None, "max": None,
     }
@@ -279,7 +283,11 @@ class _PrivateDiagnostics:
 
 
 def _record_parent_exit(root: Path, name: str, code: int | None) -> None:
-    """Capture launcher return status only; worker cause remains UNKNOWN."""
+    """Record launcher status, not presumed worker termination.
+    The transient worker scope may be gone after systemd-run returns, so this
+    deliberately reports unknown worker signal and terminal memory counters.
+    Private worker checkpoints are the only available pre-termination samples.
+    """
     nonzero = type(code) is int and code != 0
     record: dict[str, object] = {
         "schema": "sf308-private-failure-diagnostic-v1",
@@ -481,7 +489,8 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
             guard._sync_dir(stage)
             diagnostics.record(phase, "COMPLETE", disposition="COMPLETE")
             tracker.update("WORKER_RECEIPT_STAGED")
-            diagnostics.record("WORKER_COMPLETE", "COMPLETE", disposition="COMPLETE")
+            # Receipt staging is not worker completion. The final telemetry
+            # close, worker exit, and independent parent custody gates follow.
         except Exception as exc:
             if not (
                 isinstance(exc, AdmissionBlocked)
