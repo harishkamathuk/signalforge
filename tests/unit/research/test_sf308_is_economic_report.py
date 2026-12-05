@@ -391,16 +391,16 @@ def test_protected_release_grant_rejects_mismatched_authority(
 
 
 
-def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_sets(
+def test_g5_v4_protected_four_set_is_release_fails_closed_on_fictional_sets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """F1: true protected CLI composition with only fictional evidence adapters.
+    """Fictional full-set calculation works; v4 protected disclosure cannot.
 
-    Production protected SOURCE_KIND, guarded computation/release grant
-    validation, original T2 saved-byte reads, and IS science remain intact.
-    Only the protected-source loader and protected historical-science identity
-    are adapted at test boundaries to existing verified fictional saved sets.
+    A legacy four-set computation grant must fail before saved reads. Even a
+    correctly formed single-scenario v4 grant, alongside a fictional later
+    IS-release grant, cannot admit a second protected scenario. No protected
+    source is read, and no qualified economic result is disclosed.
     """
     root = tmp_path / op.RECOVERY_ATTEMPT_ID
     _operator(monkeypatch, root)
@@ -419,20 +419,19 @@ def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_se
         for policy in POLICIES for profile in PROFILES
     )
 
-    computation = "https://example.invalid/fictional-computation-only"
+    computation = "https://example.invalid/fictional-v4-computation"
     disclosure = "https://example.invalid/fictional-disclosure-only"
     matrix = op._matrix_sha256()
-    reader_revision = "c" * 40
+    reporter_revision = "c" * 40
     monkeypatch.setattr(op, "PROTECTED_EXECUTION_DECISION", computation)
     monkeypatch.setattr(op, "PROTECTED_STUDY_MATRIX_SHA256", matrix)
     monkeypatch.setattr(cli, "PROTECTED_IS_RELEASE_DECISION", disclosure)
-    monkeypatch.setattr(op.guard, "_checkout", lambda: reader_revision)
+    monkeypatch.setattr(op.guard, "_checkout", lambda: reporter_revision)
 
-    # Two distinct 0600 grants: test-local decisions, never production pins.
     compute_grant = {
-        "schema": "sf308-protected-economic-computation-grant-v1",
+        "schema": "sf308-protected-single-scenario-diagnostic-grant-v1",
         "decision_url": computation,
-        "decision": "AUTHORISE_SF308_OPTIMISED_FINAL_FULL_YEAR_HISTORICAL_ATTEMPT",
+        "decision": op.DIAGNOSTIC_DECISION,
         "attempt_id": op.RECOVERY_ATTEMPT_ID,
         "cpu_seconds": op.SF308_CPU_SECONDS,
         "wall_seconds": op.SF308_WALL_SECONDS,
@@ -449,19 +448,21 @@ def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_se
         "study": op.ECONOMIC_STUDY,
         "revision": REVISION,
         "owner_uid": os.getuid(),
-        "policies": list(POLICIES),
-        "profiles": list(PROFILES),
+        "policies": [op.DIAGNOSTIC_POLICY],
+        "profiles": [op.DIAGNOSTIC_PROFILE],
         "oos": "SEALED",
         "economic_release": "WITHHELD",
     }
-    (root / op.AUDIT).write_text(json.dumps(compute_grant))
-    (root / op.AUDIT).chmod(0o600)
+    compute_file = root / op.AUDIT
+    compute_file.write_text(json.dumps(compute_grant))
+    compute_file.chmod(0o600)
+
     release_grant = {
         "contract": "sf308-protected-is-gross-release-v1",
         "study_id": op.ECONOMIC_STUDY,
         "study_matrix_sha256": matrix,
         "execution_revision": REVISION,
-        "reporter_revision": reader_revision,
+        "reporter_revision": reporter_revision,
         "decision_url": disclosure,
         "decision": "AUTHORISE_QUALIFIED_IS_GROSS_R_DISCLOSURE",
         "recipient": "owner",
@@ -484,85 +485,63 @@ def test_g5_protected_is_release_full_cli_success_on_existing_fictional_saved_se
     release_file.write_text(json.dumps(release_grant))
     release_file.chmod(0o600)
 
-    # SOURCE_KIND remains the production value; only the test fixture's
-    # storage identity is translated. The real _saved_set reads and verifies
-    # all original fictional canonical/T2 bytes; no protected input is opened.
     saved_reader = op._saved_set
-    original_reconstruct = cli.reconstruct_four_is_saved
-    visited: list[tuple[str, str, str, str]] = []
-
+    visited: list[tuple[str, str]] = []
     def fictional_storage_adapter(
         directory: Path, policy: str, profile: str,
         kind: str, revision: str,
     ) -> object:
         assert kind == op.SOURCE_KIND
         assert revision == REVISION
-        visited.append((policy, profile, kind, revision))
+        # Test adapter must preserve the real v4 protected-entry guard.
+        op._admit_historical_scenario(policy, profile)
+        visited.append((policy, profile))
         return saved_reader(directory, policy, profile, op.FIXTURE_KIND, revision)
 
-    def qualified_fictional_science_adapter(
-        evidence: dict[tuple[str, str], object], *,
-        revision: str, synthetic_test_only: bool = False,
-    ) -> dict[str, object]:
-        # The real saved-byte verifier and IS scientific qualification MUST
-        # succeed on the existing independently reviewed fictional evidence.
-        assert synthetic_test_only is False
-        report = original_reconstruct(
-            evidence, revision=revision, synthetic_test_only=True,
-        )
-        assert report["status"] == "SYNTHETIC_TEST_ONLY"
-        return {**report, "status": "UNRELEASED_PROTECTED_RESEARCH"}
+    def no_protected_economics(*_args: object, **_kwargs: object) -> object:
+        pytest.fail("v4 must never reconstruct protected four-set economics")
 
     monkeypatch.setattr(op, "_saved_set", fictional_storage_adapter)
-    monkeypatch.setattr(
-        cli, "reconstruct_four_is_saved", qualified_fictional_science_adapter,
-    )
+    monkeypatch.setattr(cli, "reconstruct_four_is_saved", no_protected_economics)
 
+    blocked = {
+        "contract": cli.PUBLIC_CONTRACT,
+        "status": "RELEASE_BLOCKED",
+        "oos": "SEALED",
+        "economic_release": "WITHHELD",
+    }
+    # Old computation schema/decision/arrays are denied before any saved read.
+    compute_file.write_text(json.dumps({
+        **compute_grant,
+        "schema": "sf308-protected-economic-computation-grant-v1",
+        "decision": "AUTHORISE_SF308_OPTIMISED_FINAL_FULL_YEAR_HISTORICAL_ATTEMPT",
+        "policies": list(POLICIES),
+        "profiles": list(PROFILES),
+    }))
     assert cli.main([
         "--protected-is", "--root", str(root), "--recipient", "owner",
-    ]) == 0
-    literal = capsys.readouterr().out
-    assert len(visited) == 4
-    assert {(p, f) for p, f, _, _ in visited} == {
-        (p, f) for p in POLICIES for f in PROFILES
-    }
-    expected = {
-        **fictional,
-        "status": "IS_GROSS_MODELED_R_QUALIFIED",
-    }
-    # Exact emitted bytes, not a subset of favorable parsed fields.
-    assert literal == json.dumps(
-        expected, sort_keys=True, separators=(",", ":"),
-    ) + "\n"
-    assert all(forbidden not in literal for forbidden in (
-        "oos_observed", "oos_gross", "oos_source", "source_diagnostic_id",
-        "dataset_content_hash", "worker_receipt", "parent_ack",
-        "entry_price", "exit_price", "signal_interval_start",
-        "entry_bucket", "exit_bucket", "gross_r_sorted",
-    ))
+    ]) == 2
+    assert json.loads(capsys.readouterr().out) == blocked
+    assert visited == []
 
-    # Same complete CLI path must refuse cross-revision reclassification.
+    # Correct v4 grant may read the one permitted fictional pair, but a second
+    # protected pair must be denied, with no science or economic publication.
+    compute_file.write_text(json.dumps(compute_grant))
+    op._grant(root, REVISION)  # Contract only; no protected data.
+    assert cli.main([
+        "--protected-is", "--root", str(root), "--recipient", "owner",
+    ]) == 2
+    assert json.loads(capsys.readouterr().out) == blocked
+    assert visited == [(op.DIAGNOSTIC_POLICY, op.DIAGNOSTIC_PROFILE)]
+
+    # A later-reader revision mismatch is independently denied.
     release_file.write_text(json.dumps({
         **release_grant, "reporter_revision": "d" * 40,
     }))
     assert cli.main([
         "--protected-is", "--root", str(root), "--recipient", "owner",
     ]) == 2
-    assert json.loads(capsys.readouterr().out) == {
-        "contract": cli.PUBLIC_CONTRACT, "status": "RELEASE_BLOCKED",
-        "oos": "SEALED", "economic_release": "WITHHELD",
-    }
-    release_file.write_text(json.dumps({
-        **release_grant, "execution_revision": "d" * 40,
-    }))
-    assert cli.main([
-        "--protected-is", "--root", str(root), "--recipient", "owner",
-    ]) == 2
-    assert json.loads(capsys.readouterr().out) == {
-        "contract": cli.PUBLIC_CONTRACT, "status": "RELEASE_BLOCKED",
-        "oos": "SEALED", "economic_release": "WITHHELD",
-    }
-
+    assert json.loads(capsys.readouterr().out) == blocked
 
 # 04 F1/F2: the REAL fictional parent -> worker -> independently saved
 # source/strict/v2 -> SF-296 T2 receipt/ack -> detached owner CLI path.
