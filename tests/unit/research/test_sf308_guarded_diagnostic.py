@@ -650,7 +650,7 @@ def test_sf322_receipt_persistence_failure_is_not_completion(
         original_json(path, record)
 
     monkeypatch.setattr(op.guard, "_json", fail_receipt)
-    with pytest.raises(OSError, match="fictional receipt"):
+    with pytest.raises(op.AdmissionBlocked, match="WORKER_FAILED"):
         op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
     name = op._name(POLICIES[0], PROFILES[0])
     rows = [
@@ -680,7 +680,7 @@ def test_sf322_telemetry_close_failure_cannot_claim_worker_completion(
         raise OSError("fictional telemetry finalisation failed")
 
     monkeypatch.setattr(op._PhaseTelemetry, "close", fail_after_close)
-    with pytest.raises(OSError, match="fictional telemetry"):
+    with pytest.raises(op.AdmissionBlocked, match="WORKER_FAILED"):
         op._parent(root, POLICIES[0], PROFILES[0], op.FIXTURE_KIND)
     name = op._name(POLICIES[0], PROFILES[0])
     rows = [
