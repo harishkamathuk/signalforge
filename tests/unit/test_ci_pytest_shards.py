@@ -1,7 +1,10 @@
+import json
 from copy import deepcopy
 
+import coverage
 import pytest
 
+from scripts import ci_pytest_shards as gate
 from scripts.ci_pytest_shards import PHASES, check_pair, partition
 
 IDENTITY = {"sha": "test", "run": "1", "attempt": "1"}
@@ -70,3 +73,65 @@ def test_gate_rejects_invalid_evidence(defect):
         a["finished"] = False
     with pytest.raises(ValueError):
         check_pair(records, IDENTITY)
+
+
+@pytest.fixture
+def artifacts(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(gate, "identity", lambda: IDENTITY)
+    source = tmp_path / "signalforge" / "example.py"
+    source.parent.mkdir()
+    source.write_text("def choose(flag):\n    if flag:\n        return 1\n    return 0\n")
+    root = tmp_path / "inputs"
+    root.mkdir()
+    for shard, arcs in (
+        ("A", [(-1, 1), (1, -1), (-1, 2), (2, 3), (3, -1)]),
+        ("B", [(-1, 2), (2, 4), (4, -1)]),
+    ):
+        folder = root / f"sf315-1-1-{shard}"
+        folder.mkdir()
+        data = coverage.CoverageData(basename=str(folder / "coverage.data"))
+        data.add_arcs({str(source): arcs})
+        data.write()
+        junit = folder / "junit.xml"
+        junit.write_text("<testsuite/>")
+        record = manifest(shard)
+        record["coverage_sha256"] = gate.sha256(folder / "coverage.data")
+        record["junit_sha256"] = gate.sha256(junit)
+        (folder / "manifest.json").write_text(json.dumps(record))
+    return root, tmp_path / "combined", source
+
+
+def test_verify_combines_branch_union(artifacts):
+    root, output, source = artifacts
+    gate.verify(root, output)
+    combined = gate.load_coverage(output / "coverage.data")
+    assert set(combined.arcs(str(source))) == {
+        (-1, 1), (1, -1), (-1, 2), (2, 3), (3, -1), (2, 4), (4, -1),
+    }
+    assert (output / "coverage.json").is_file()
+
+
+@pytest.mark.parametrize("defect", ["missing_file", "corrupt_data", "line_only", "extra_shard"])
+def test_verify_rejects_bad_artifacts(artifacts, defect):
+    root, output, source = artifacts
+    folder = root / "sf315-1-1-A"
+    path = folder / "coverage.data"
+    if defect == "missing_file":
+        (folder / "junit.xml").unlink()
+    elif defect == "corrupt_data":
+        path.write_bytes(b"not coverage")
+    elif defect == "line_only":
+        path.unlink()
+        data = coverage.CoverageData(basename=str(path))
+        data.add_lines({str(source): [1, 2, 3]})
+        data.write()
+        record_path = folder / "manifest.json"
+        record = json.loads(record_path.read_text())
+        record["coverage_sha256"] = gate.sha256(path)
+        record_path.write_text(json.dumps(record))
+    elif defect == "extra_shard":
+        (root / "sf315-1-1-C").mkdir()
+    with pytest.raises(ValueError):
+        gate.verify(root, output)
+    assert not output.exists()
