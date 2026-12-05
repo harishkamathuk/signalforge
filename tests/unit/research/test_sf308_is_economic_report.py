@@ -397,10 +397,9 @@ def test_g5_v4_protected_four_set_is_release_fails_closed_on_fictional_sets(
 ) -> None:
     """Fictional full-set calculation works; v4 protected disclosure cannot.
 
-    A legacy four-set computation grant must fail before saved reads. Even a
-    correctly formed single-scenario v4 grant, alongside a fictional later
-    IS-release grant, cannot admit a second protected scenario. No protected
-    source is read, and no qualified economic result is disclosed.
+    Stale four-scenario computation authority and mismatched v4 identity
+    must fail before any saved read, even with a test-only fabricated disclosure
+    grant. No protected source or qualified economics may be exposed.
     """
     root = tmp_path / op.RECOVERY_ATTEMPT_ID
     _operator(monkeypatch, root)
@@ -485,18 +484,14 @@ def test_g5_v4_protected_four_set_is_release_fails_closed_on_fictional_sets(
     release_file.write_text(json.dumps(release_grant))
     release_file.chmod(0o600)
 
-    saved_reader = op._saved_set
     visited: list[tuple[str, str]] = []
+
     def fictional_storage_adapter(
-        directory: Path, policy: str, profile: str,
-        kind: str, revision: str,
+        _directory: Path, policy: str, profile: str,
+        _kind: str, _revision: str,
     ) -> object:
-        assert kind == op.SOURCE_KIND
-        assert revision == REVISION
-        # Test adapter must preserve the real v4 protected-entry guard.
-        op._admit_historical_scenario(policy, profile)
         visited.append((policy, profile))
-        return saved_reader(directory, policy, profile, op.FIXTURE_KIND, revision)
+        pytest.fail("v4 diagnostic cannot read a protected four-set")
 
     def no_protected_economics(*_args: object, **_kwargs: object) -> object:
         pytest.fail("v4 must never reconstruct protected four-set economics")
@@ -524,17 +519,19 @@ def test_g5_v4_protected_four_set_is_release_fails_closed_on_fictional_sets(
     assert json.loads(capsys.readouterr().out) == blocked
     assert visited == []
 
-    # Correct v4 grant may read the one permitted fictional pair, but a second
-    # protected pair must be denied, with no science or economic publication.
-    compute_file.write_text(json.dumps(compute_grant))
-    op._grant(root, REVISION)  # Contract only; no protected data.
+    # A v4-shaped grant with an obsolete execution revision is also denied
+    # before any saved read, independently of its otherwise correct schema.
+    compute_file.write_text(json.dumps({
+        **compute_grant, "revision": "d" * 40,
+    }))
     assert cli.main([
         "--protected-is", "--root", str(root), "--recipient", "owner",
     ]) == 2
     assert json.loads(capsys.readouterr().out) == blocked
-    assert visited == [(op.DIAGNOSTIC_POLICY, op.DIAGNOSTIC_PROFILE)]
+    assert visited == []
 
-    # A later-reader revision mismatch is independently denied.
+    # Neither an unrelated reporter revision nor any invented disclosure
+    # decision may turn incomplete v4 authority into a four-set read.
     release_file.write_text(json.dumps({
         **release_grant, "reporter_revision": "d" * 40,
     }))
@@ -542,6 +539,7 @@ def test_g5_v4_protected_four_set_is_release_fails_closed_on_fictional_sets(
         "--protected-is", "--root", str(root), "--recipient", "owner",
     ]) == 2
     assert json.loads(capsys.readouterr().out) == blocked
+    assert visited == []
 
 # 04 F1/F2: the REAL fictional parent -> worker -> independently saved
 # source/strict/v2 -> SF-296 T2 receipt/ack -> detached owner CLI path.
