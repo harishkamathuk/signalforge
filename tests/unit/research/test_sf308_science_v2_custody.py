@@ -44,6 +44,7 @@ def test_v2_parent_custody_and_detached_source_readback(
 @pytest.mark.parametrize("tamper", [
     "missing_strict", "changed_oracle", "missing_ack",
     "false_inactive", "mixed_v1_receipt", "changed_nonce",
+    "missing_receipt", "forged_worker_receipt", "changed_strict_status",
 ])
 def test_t2_tamper_and_forged_ack_fail_closed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tamper: str,
@@ -57,6 +58,28 @@ def test_t2_tamper_and_forged_ack_fail_closed(
         (set_dir / "actionable-decisions.json").write_bytes(b"{}\n")
     elif tamper == "missing_ack":
         ack_path.unlink()
+    elif tamper == "missing_receipt":
+        (set_dir / science.RECEIPT).unlink()
+    elif tamper == "forged_worker_receipt":
+        # Self-recomputed worker hash cannot forge the independently written
+        # parent ACK, even if all other file identities still look coherent.
+        path = set_dir / science.RECEIPT
+        receipt = json.loads(path.read_bytes())
+        receipt["disposition"] = "SOURCE_REPLAY_VERIFIED"
+        receipt["forged_worker_only_field"] = "rewritten"
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+    elif tamper == "changed_strict_status":
+        # Strict reference changed with a re-hashed receipt, but the original
+        # parent ACK remains bound to the exact earlier worker receipt.
+        path = set_dir / "strict-reference.json"
+        path.write_bytes(b"forged-strict-status")
+        receipt_path = set_dir / science.RECEIPT
+        receipt = json.loads(receipt_path.read_bytes())
+        receipt["files"]["strict-reference.json"] = {
+            "sha256": guard._sha(path.read_bytes()),
+            "bytes": len(path.read_bytes()),
+        }
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
     elif tamper == "mixed_v1_receipt":
         path = set_dir / science.RECEIPT
         receipt = json.loads(path.read_bytes())
