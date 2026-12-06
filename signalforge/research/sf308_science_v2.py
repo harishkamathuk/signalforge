@@ -230,11 +230,18 @@ def cross_lane_decision_causes(
             assert isinstance(oid, str)
             active = opportunities[oid]
             earlier = _utc(active.get("signal_interval_end"))
+            blocked_start = _utc(blocked.get("interval_start"))
             terminal = _utc(active.get("terminal_event_bucket"))
             entry = active.get("entry_bucket")
             entered = entry is not None and _utc(entry) < instant
             _require(
-                earlier < instant < terminal
+                instant - blocked_start == timedelta(minutes=5)
+                and earlier <= blocked_start
+                and (
+                    instant < terminal
+                    or (instant == terminal
+                        and active.get("reason") != "VALIDITY_WINDOW_END")
+                )
                 and state == ("OPEN" if entered else "ARMED")
                 and active.get("state") in (
                     "CLOSED", "OPEN", "ARMED", "REJECTED", "EXPIRED"
