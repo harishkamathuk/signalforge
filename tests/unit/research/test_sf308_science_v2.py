@@ -21,6 +21,8 @@ from signalforge.research.scenario_report_evidence import (
     write_strict_reference_evidence,
 )
 from signalforge.research.scenario_reportability import _decode_canonical
+from signalforge.research.sf308_is_comparison import _population
+from signalforge.research.sf308_is_economic_report import _is_pair
 from signalforge.research.sf308_science_v2 import (
     ScienceEvidenceBlocked,
     actionable_decision_oracle,
@@ -289,3 +291,35 @@ def test_f2_future_only_bar_perturbation_preserves_completed_signal_prefix() -> 
     ]
     assert len(before["actionable_5m_decision_ends"]) == 1
     assert before["actionable_5m_decision_ends"][0] == baseline.oos_start.isoformat()
+
+
+def test_f3_admissible_alternative_oos_preserves_is_science(tmp_path: Path) -> None:
+    base = _source()
+    changed = _source(overrides={
+        1256: ("100", "104", "99", "103"),
+        1260: ("103", "105", "102", "104"),
+    })
+    projections: list[dict[str, object]] = []
+    for label, src in (("base", base), ("changed", changed)):
+        directory = tmp_path / label
+        directory.mkdir()
+        request, evidence, registry = _fictional_bytes(
+            directory, source_override=src,
+        )
+        verify_fictional_science_sources(
+            request, registry=registry, **evidence,
+        )
+        saved = _decode_canonical(evidence["saved_result"])
+        manifest, result = saved["manifest"], saved["result"]
+        population, signals = _population(
+            result, request.oos_start, request.is_start,
+        )
+        oracle = _decode_canonical(evidence["oracle"])
+        assert signals == set(oracle["actionable_5m_decision_ends"])
+        projections.append({
+            "population": population,
+            "is_science": _is_pair(manifest, result, population),
+        })
+    # These are private IS-only comparison objects. The source and OOS
+    # identities legitimately differ, but the IS science must not.
+    assert projections[0] == projections[1]
