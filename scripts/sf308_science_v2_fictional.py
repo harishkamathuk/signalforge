@@ -295,6 +295,7 @@ def _verify_four(root: Path, revision: str) -> None:
     """Verify four separately attested fictional lanes without disclosing R."""
     from signalforge.research.scenario_reportability import _decode_canonical
     from signalforge.research.sf308_is_comparison import _population
+    from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
     from signalforge.research.sf308_is_economic_report import (
         _is_pair,
         classify_four,
@@ -305,6 +306,8 @@ def _verify_four(root: Path, revision: str) -> None:
     pairs: dict[tuple[str, str], dict[str, object]] = {}
     baseline: dict[str, object] | None = None
     common_decisions: set[str] | None = None
+    saved_lanes: dict[tuple[str, str], dict[str, object]] = {}
+    is_begin = is_split = None
     for policy in POLICIES:
         for profile in PROFILES:
             _verify_set(root, policy, profile, revision)
@@ -346,6 +349,8 @@ def _verify_four(root: Path, revision: str) -> None:
             begin = _utc(manifest["session_and_window"]["is_start"])
             split = _utc(manifest["session_and_window"]["oos_start"])
             population, signals = _population(result, split, begin)
+            saved_lanes[(policy, profile)] = result
+            is_begin, is_split = begin, split
             _require(
                 signals == actions
                 and population["actionable_signals"] == len(actions)
@@ -353,6 +358,10 @@ def _verify_four(root: Path, revision: str) -> None:
                 + population["blocked_actionable_signals"] == len(actions)
             )
             pairs[(policy, profile)] = _is_pair(manifest, result, population)
+    _require(common_decisions is not None and is_begin is not None and is_split is not None)
+    cross_lane_decision_causes(
+        saved_lanes, common_decisions, is_start=is_begin, oos_start=is_split,
+    )
     # The directional result is private, fictional and never emitted through
     # the guarded operator's status-only interface.
     _require(classify_four(pairs) in ("POSITIVE", "NEGATIVE", "INCONCLUSIVE"))
