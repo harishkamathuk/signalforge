@@ -24,9 +24,9 @@ from signalforge.research.scenario_reportability import (
     _decode_canonical,
     _items,
     _map,
-    _utc,
     _source_quality,
     _strict_reference,
+    _utc,
 )
 from signalforge.runtime.indicators import IndicatorContinuity, IndicatorEngine
 from signalforge.runtime.strategy import CompletedCandleStrategyContext
