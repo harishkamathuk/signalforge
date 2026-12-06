@@ -113,7 +113,9 @@ def _verify_receipt(
     root: Path, directory: Path, policy: str, profile: str,
     revision: str, *, nonce: str, scope: str,
 ) -> bytes:
-    receipt_raw = guard._read(directory / RECEIPT, root=root)
+    receipt_path = directory / RECEIPT
+    _require(receipt_path.is_file() and not receipt_path.is_symlink())
+    receipt_raw = guard._read(receipt_path, root=root)
     receipt = json.loads(receipt_raw)
     _require(
         type(receipt) is dict
