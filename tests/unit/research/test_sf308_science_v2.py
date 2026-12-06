@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 from test_scenario_execution import (
-    MINUTES, START, _request, _runner, _sf283_roundtrip, _source, _t1_fixture,
+    MINUTES,
+    START,
+    _request,
+    _runner,
+    _sf283_roundtrip,
+    _source,
+    _t1_fixture,
 )
 
 from signalforge.config.identity import canonical_config_json, config_hash
