@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from decimal import Decimal
 
 import pytest
-from test_scenario_execution import _request, _runner, _source
+from test_scenario_execution import _request, _runner, _source, _t1_fixture
 
 from signalforge.config.identity import canonical_config_json, config_hash
 from signalforge.research.scenario_report_evidence import (
@@ -20,8 +21,8 @@ from signalforge.research.sf308_science_v2 import (
 )
 
 
-def _fictional_bytes(tmp_path: Path) -> tuple[object, dict[str, bytes], object]:
-    source = _source()
+def _fictional_bytes(\n    tmp_path: Path, *, source_override: object | None = None,\n) -> tuple[object, dict[str, bytes], object]:
+    source = _source() if source_override is None else source_override
     request = _request(source)
     runner = _runner(251)
     result = runner.run_verified(request)
@@ -114,3 +115,35 @@ def test_omitted_saved_action_rejected_by_oracle_before_runner_replay(
     oracle = _decode_canonical(evidence["oracle"])
     with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
         verify_actionable_partition(result, oracle, request)
+
+def test_m1_fabricated_stop_crossing_denied_after_rehash(
+    tmp_path: Path,
+) -> None:
+    request, evidence, registry = _fictional_bytes(
+        tmp_path, source_override=_t1_fixture("S02"),
+    )
+    saved = _decode_canonical(evidence["saved_result"])
+    result = saved["result"]
+    assert isinstance(result, dict)
+    assert len(result["outcomes"]) == 1
+    assert result["outcomes"][0]["reason"] == "TARGET"
+    assert any(row["action"] == "TARGET" for row in result["trace"])
+
+    # Forge a different, apparently coherent STOP interpretation. Retain the
+    # authentic completed-candle actionable population and rehash the saved
+    # result, thereby defeating a hash-only saved-byte consistency check.
+    outcome = result["outcomes"][0]
+    outcome["reason"] = "STOP"
+    outcome["exit_price"] = Decimal("89500")
+    outcome["r"] = Decimal("-1")
+    for row in result["trace"]:
+        if row["action"] == "TARGET":
+            row["action"] = "STOP"
+            row["to_level"] = Decimal("89500")
+            row["modeled_base"] = Decimal("89500")
+    saved["scenario_result_id"] = config_hash({
+        "domain": "scenario-result-v2", "result": result,
+    })
+    evidence["saved_result"] = (canonical_config_json(saved) + "\n").encode()
+    with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
+        verify_fictional_science_sources(request, registry=registry, **evidence)
