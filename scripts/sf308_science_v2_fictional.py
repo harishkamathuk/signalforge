@@ -211,7 +211,10 @@ def _verify_set(root: Path, policy: str, profile: str,
     _require(not (root / MARKER).exists())
     name = _name(policy, profile)
     completed = guard._private(root / name, 0o700, root=root)
-    ack = guard._record(root / (name + ".complete.json"), root=root)
+    # Missing ACK is a controlled denial, never an unhandled filesystem error.
+    ack_path = root / (name + ".complete.json")
+    _require(ack_path.is_file() and not ack_path.is_symlink())
+    ack = guard._record(ack_path, root=root)
     _require(
         ack.get("schema") == ACK_SCHEMA
         and ack.get("name") == name
