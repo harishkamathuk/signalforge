@@ -21,7 +21,9 @@ from signalforge.research.sf308_science_v2 import (
 )
 
 
-def _fictional_bytes(\n    tmp_path: Path, *, source_override: object | None = None,\n) -> tuple[object, dict[str, bytes], object]:
+def _fictional_bytes(
+    tmp_path: Path, *, source_override: object | None = None,
+) -> tuple[object, dict[str, bytes], object]:
     source = _source() if source_override is None else source_override
     request = _request(source)
     runner = _runner(251)
