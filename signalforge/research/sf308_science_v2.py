@@ -5,7 +5,7 @@ release grants, execution semantics, or historical access authority.
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 from signalforge.config.identity import canonical_config_json, config_hash
@@ -179,8 +179,8 @@ def cross_lane_decision_causes(
     lanes: dict[tuple[str, str], dict[str, object]],
     oracle: set[str],
     *,
-    is_start: object,
-    oos_start: object,
+    is_start: datetime,
+    oos_start: datetime,
 ) -> dict[str, dict[tuple[str, str], tuple[str, str | None]]]:
     """Independently audit saved created/blocked memberships and active blockers.
 
@@ -189,8 +189,6 @@ def cross_lane_decision_causes(
     with the actual ARMED/OPEN state at that completed-candle boundary.
     Different path/profile lanes may legitimately have different memberships.
     """
-    from datetime import datetime
-
     _require(isinstance(is_start, datetime) and isinstance(oos_start, datetime))
     begin, split = is_start, oos_start
     _require(begin < split)
