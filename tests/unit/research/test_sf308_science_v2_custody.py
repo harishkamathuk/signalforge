@@ -170,3 +170,24 @@ def test_f3_corrupt_oos_source_emits_only_coarse_denial(
     assert not any(key in report for key in (
         "r", "gross_r", "outcomes", "oos", "is", "source", "trace",
     ))
+
+
+def test_f3_valid_fictional_verification_emits_only_coarse_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, _ = _committed(monkeypatch, tmp_path)
+    policy, profile = science.POLICIES[0], science.PROFILES[0]
+    code = science.main([
+        "--verify", "--root", str(root), "--policy", policy,
+        "--profile", profile,
+    ])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert report == {
+        "contract": science.SCIENCE_CONTRACT,
+        "status": "FICTIONAL_T1_T2_VERIFIED",
+        "source_kind": "SYNTHETIC_TEST_ONLY",
+        "economic_release": "WITHHELD",
+        "oos_release": "SEALED",
+        "execution_valid": False,
+    }
