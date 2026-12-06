@@ -207,7 +207,7 @@ def verify_fictional_science_sources(
         blocked: set[str] = set()
         for outcome in independent.outcomes:
             end = outcome.signal_interval_end
-            if request.is_start < end <= request.oos_start:
+            if end is not None and request.is_start < end <= request.oos_start:
                 key = end.isoformat()
                 _require(key not in created)
                 created.add(key)
