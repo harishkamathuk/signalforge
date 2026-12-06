@@ -206,7 +206,7 @@ def test_f1_real_four_lane_created_blocked_causal_reconciliation() -> None:
     # First signal closes in REFERENCE_RAW when the 1m high crosses its
     # lower modeled target. ADVERSE_RAW's wider postfill target remains OPEN,
     # causally blocking the next completed-five-minute actionable signal.
-    overrides = {1255: ("100", "100.4", "100.05", "100.2")}
+    overrides = {1255: ("100.1", "100.4", "100.05", "100.2")}
     overrides.update({
         offset: ("100.2", "100.3", "100.15", "100.2")
         for offset in range(1256, 1266)
