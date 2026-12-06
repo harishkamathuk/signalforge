@@ -1,6 +1,8 @@
 """SF-308 v2 fictional-only source re-execution and decision-oracle regression."""
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -159,7 +161,9 @@ def test_authenticated_strict_early_stop_remains_observational_unknown(
     tmp_path: Path,
 ) -> None:
     source = _source(overrides={1255: ("100", "105", "98", "100")})
-    request = _request(source)
+    baseline = _request(source)
+    # Put the authentic independent early-stop inside IS, not at its end.
+    request = replace(baseline, oos_start=baseline.oos_start + timedelta(minutes=5))
     runner = _runner(251)
     result = runner.run_verified(request)
     quality = tmp_path / "source-quality.json"
