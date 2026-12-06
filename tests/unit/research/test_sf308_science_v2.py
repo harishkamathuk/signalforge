@@ -268,6 +268,23 @@ def test_f1_real_four_lane_created_blocked_causal_reconciliation() -> None:
                 oos_start=request.oos_start,
             )
 
+    # Reassign first and second decision memberships while preserving both
+    # aggregate A/B counts and the complete two-decision identity union.
+    forged = deepcopy(lanes)
+    lane = forged[("BTC_OHLC_PATH_V1", "ADVERSE_RAW")]
+    blocker = lane["blocked_decisions"][0]
+    opportunity = lane["outcomes"][0]
+    old_created_end = opportunity["signal_interval_end"]
+    old_blocked_end = blocker["interval_end"]
+    opportunity["signal_interval_end"] = old_blocked_end
+    blocker["interval_end"] = old_created_end
+    assert old_created_end != old_blocked_end
+    with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
+        cross_lane_decision_causes(
+            forged, decisions, is_start=request.is_start,
+            oos_start=request.oos_start,
+        )
+
 
 def test_f2_future_only_bar_perturbation_preserves_completed_signal_prefix() -> None:
     source = _source()
