@@ -32,7 +32,10 @@ def _fictional_bytes(tmp_path: Path) -> tuple[object, dict[str, bytes], object]:
         result,
         request,
         strict,
-        assessed_intervals=tuple(bar.interval.start for bar in source.dataset.bars),
+        assessed_intervals=tuple(
+            bar.interval.start for bar in source.dataset.bars
+            if request.is_start <= bar.interval.start < request.measured_end
+        ),
         ambiguous_intervals=(),
         producer_id="synthetic-independent-strict-diagnostic-v1",
     )
