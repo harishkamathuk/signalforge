@@ -185,7 +185,9 @@ def _limits() -> None:
     require(0 < resource.getrlimit(resource.RLIMIT_CPU)[0] <= SECONDS)
 
 
-def _command(profile: str, attempt: int, root: Path, scope: str) -> list[str]:
+def _command(
+    profile: str, attempt: int, root: Path, scope: str, case: str = "flat-v1",
+) -> list[str]:
     tools = [shutil.which(x) for x in ("systemd-run", "timeout", "prlimit")]
     require(all(tools))
     systemd, timeout, prlimit = tools
@@ -200,6 +202,7 @@ def _command(profile: str, attempt: int, root: Path, scope: str) -> list[str]:
         f"--cpu={SECONDS}:{SECONDS}", "--",
         sys.executable, str(SCRIPT), "--internal-worker",
         "--root", str(root), "--profile", profile, "--attempt", str(attempt),
+        "--case", case,
     ]
 
 
@@ -322,6 +325,25 @@ def _fixture_and_request(profile: str, revision: str) -> ScenarioResearchRequest
     )
 
 
+def _selected_request(profile: str, revision: str, case: str) -> ScenarioResearchRequest:
+    """Select only versioned fictional cases via the existing internal request."""
+    from signalforge.research._sf305_synthetic_fixtures import CASES, select_case
+
+    require(type(case) is str and case in CASES)
+    return select_case(_fixture_and_request(profile, revision), case)
+
+
+def _source_binding(request: ScenarioResearchRequest) -> dict[str, str]:
+    """Compute source identities rather than trusting caller metadata."""
+    require(request.source.source_diagnostic_id.startswith("synthetic-"))
+    require(request.synthetic_fixture_identity is not None)
+    return {
+        "source_digest": request.source.dataset.content_hash,
+        "source_diagnostic_id": request.source.source_diagnostic_id,
+        "fixture_identity": request.synthetic_fixture_identity,
+    }
+
+
 def _saved_ids(raw: bytes) -> dict[str, object]:
     """Re-derive private content identities from canonical bytes, not memory."""
     from signalforge.research.scenario_reportability import (
@@ -351,17 +373,26 @@ def _saved_ids(raw: bytes) -> dict[str, object]:
         ),
         "scenario_result_v2_id": envelope.get("scenario_result_id"),
         "source_diagnostic_id": source.get("source_diagnostic_id"),
+        "source_digest": source.get("content_hash"),
+        "fixture_identity": _map(manifest.get("strategy"), "strategy").get(
+            "synthetic_fixture_identity",
+        ),
     }
 
 
-def _worker(root: Path, profile: str, attempt: int) -> None:
+def _worker(root: Path, profile: str, attempt: int, case: str = "flat-v1") -> None:
     """Run only when active parent owns live lock under the real cgroup."""
     _limits()
     name = _name(profile, attempt)
     root = _root(root)
     marker = _record(root / MARKER, root=root)
+    from signalforge.research._sf305_synthetic_fixtures import CASE_VERSION, CASES
+
+    require(type(case) is str and case in CASES)
     require(marker.get("profile") == profile and marker.get("attempt") == attempt)
-    require(marker.get("revision") == _checkout())
+    require(marker.get("revision") == _checkout()
+            and marker.get("case_version") == CASE_VERSION
+            and marker.get("case") == case)
     require(type(marker.get("nonce")) is str and len(marker["nonce"]) == 32)
     require(type(marker.get("scope")) is str and marker["scope"].startswith("sf296-"))
     lockfd = os.open(root / LOCK, os.O_RDONLY | os.O_NOFOLLOW)
@@ -381,7 +412,9 @@ def _worker(root: Path, profile: str, attempt: int) -> None:
     from signalforge.research.scenario_report_evidence import write_source_quality_evidence
     from signalforge.research.strict_reference_producer import produce_strict_reference_evidence
 
-    request = _fixture_and_request(profile, marker["revision"])
+    request = _selected_request(profile, marker["revision"], case)
+    binding = _source_binding(request)
+    require(marker.get("source_binding") == binding)
     result = ScenarioResearchRunner().run_verified(request)
     require(not result.execution_valid)
     source = stage / FILES[0]
@@ -406,6 +439,8 @@ def _worker(root: Path, profile: str, attempt: int) -> None:
         "nonce": marker["nonce"], "scope": marker["scope"],
         "revision": marker["revision"], "profile": profile,
         "attempt": attempt, "source_kind": "SYNTHETIC_TEST_ONLY",
+        "case_version": CASE_VERSION, "case": case,
+        "source_binding": binding,
         "source_producer": "canonical-source-grid-classifier-v1",
         "strict_producer": "adr011-fail-closed-independent-strict-v1",
         "writer": "scenario-result-v2",
@@ -432,6 +467,17 @@ def _verify_set(root: Path, name: str) -> str:
     receipt_raw = _read(completed / WORKER_RECEIPT, root=root)
     receipt = json.loads(receipt_raw)
     require(type(receipt) is dict)
+    from signalforge.research._sf305_synthetic_fixtures import (
+        CASE_VERSION,
+        CASES,
+        IDENTITIES,
+    )
+
+    require(type(receipt.get("case")) is str and receipt["case"] in CASES)
+    require(receipt.get("case_version") == CASE_VERSION
+            and receipt.get("case_version") == ack.get("case_version")
+            and receipt.get("case") == ack.get("case")
+            and receipt.get("source_binding") == ack.get("source_binding"))
     require(receipt.get("schema") == "sf296-worker-receipt-v1"
             and ack.get("schema") == COMMIT_SCHEMA
             and ack.get("receipt_sha256") == _sha(receipt_raw)
@@ -455,14 +501,28 @@ def _verify_set(root: Path, name: str) -> str:
         require(records[filename] == {"sha256": _sha(raw), "bytes": len(raw)})
         blobs.append(raw)
     actual = verify_v2_structure(blobs[2], blobs[0], blobs[1])
-    require(receipt.get("identities") == _saved_ids(blobs[2]))
+    identities = _saved_ids(blobs[2])
+    require(receipt.get("identities") == identities)
+    binding = receipt.get("source_binding")
+    require(type(binding) is dict and set(binding) == {
+        "source_digest", "source_diagnostic_id", "fixture_identity",
+    })
+    require(binding["source_digest"] == identities["source_digest"]
+            and binding["source_diagnostic_id"] == identities["source_diagnostic_id"]
+            and binding["fixture_identity"] == identities["fixture_identity"]
+            and (binding["source_diagnostic_id"], binding["fixture_identity"])
+                == IDENTITIES[receipt["case"]])
     require(actual == receipt["disposition"])
     return actual
 
 
-def _parent(root: Path, profile: str, attempt: int) -> str:
+def _parent(root: Path, profile: str, attempt: int, case: str = "flat-v1") -> str:
     root = _root(root)
     revision = _checkout()
+    from signalforge.research._sf305_synthetic_fixtures import CASE_VERSION
+
+    request = _selected_request(profile, revision, case)
+    binding = _source_binding(request)
     name = _name(profile, attempt)
     lockfd = os.open(root / LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
@@ -473,7 +533,7 @@ def _parent(root: Path, profile: str, attempt: int) -> str:
             name, name + ".staging", name + ".complete.json",
         )))
         scope = f"sf296-{profile.lower()}-a{attempt}-{os.getpid()}.scope"
-        command = _command(profile, attempt, root, scope)
+        command = _command(profile, attempt, root, scope, case)
         nonce = secrets.token_hex(16)
         stage = root / (name + ".staging")
         stage.mkdir(mode=0o700)
@@ -481,6 +541,8 @@ def _parent(root: Path, profile: str, attempt: int) -> str:
             "schema": "sf296-active-parent-v1", "nonce": nonce,
             "scope": scope, "profile": profile, "attempt": attempt,
             "revision": revision, "parent_pid": os.getpid(),
+            "case_version": CASE_VERSION, "case": case,
+            "source_binding": binding,
         })
         _sync_dir(root)
         exit_code = 127
@@ -506,7 +568,10 @@ def _parent(root: Path, profile: str, attempt: int) -> str:
                 and receipt.get("scope") == scope
                 and receipt.get("revision") == revision
                 and receipt.get("profile") == profile
-                and receipt.get("attempt") == attempt)
+                and receipt.get("attempt") == attempt
+                and receipt.get("case_version") == CASE_VERSION
+                and receipt.get("case") == case
+                and receipt.get("source_binding") == binding)
         blobs = [_read(stage / x, root=root) for x in FILES]
         require(receipt["files"] == {
             item: {"sha256": _sha(raw), "bytes": len(raw)}
@@ -515,7 +580,11 @@ def _parent(root: Path, profile: str, attempt: int) -> str:
         from signalforge.research.prospective_saved_verifier import verify_v2_structure
         disposition = verify_v2_structure(blobs[2], blobs[0], blobs[1])
         require(disposition == receipt["disposition"])
-        require(receipt.get("identities") == _saved_ids(blobs[2]))
+        identities = _saved_ids(blobs[2])
+        require(receipt.get("identities") == identities
+                and identities["source_digest"] == binding["source_digest"]
+                and identities["source_diagnostic_id"] == binding["source_diagnostic_id"]
+                and identities["fixture_identity"] == binding["fixture_identity"])
         _sync_dir(stage)
         _no_replace_directory(stage, root / name)
         _sync_dir(root)
@@ -526,6 +595,8 @@ def _parent(root: Path, profile: str, attempt: int) -> str:
             "nonce": nonce, "scope": scope, "revision": revision,
             "scope_confirmed_inactive": True,
             "receipt_sha256": _sha(worker_raw),
+            "case_version": CASE_VERSION, "case": case,
+            "source_binding": binding,
         })
         _sync_dir(root)
         # The no-replace set and completion acknowledgement are now durable.
@@ -567,17 +638,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path)
     parser.add_argument("--profile", choices=PROFILES)
     parser.add_argument("--attempt", type=int, choices=(1, 2))
+    parser.add_argument("--case", choices=("flat-v1", "gain-v1", "loss-v1"))
     try:
         args = parser.parse_args(argv)
         if args.run_synthetic or args.verify or args.internal_worker:
             require(args.root is not None and args.profile is not None
                     and args.attempt is not None)
             if args.internal_worker:
-                _worker(args.root, args.profile, args.attempt)
+                _worker(args.root, args.profile, args.attempt, args.case or "flat-v1")
                 return 0  # Child stdout is swallowed by guarded parent.
             if args.run_synthetic:
-                result = _parent(args.root, args.profile, args.attempt)
+                result = _parent(args.root, args.profile, args.attempt, args.case or "flat-v1")
             else:
+                require(args.case is None)
                 result = _verify_set(
                     args.root, _name(args.profile, args.attempt),
                 )
@@ -587,7 +660,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             require(not any((
                 args.root is not None, args.profile is not None,
-                args.attempt is not None,
+                args.attempt is not None, args.case is not None,
             )))
             _checkout()
             # A probe never loads bars or accesses any protected root.
