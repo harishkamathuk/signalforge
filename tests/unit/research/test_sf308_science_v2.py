@@ -1,6 +1,7 @@
 """SF-308 v2 fictional-only source re-execution and decision-oracle regression."""
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -10,7 +11,11 @@ import pytest
 from test_scenario_execution import _request, _runner, _source, _t1_fixture
 
 from signalforge.config.identity import canonical_config_json, config_hash
-from signalforge.research.historical_execution import HistoricalBarExecutionRunner
+from signalforge.research.historical_execution import (
+    HistoricalBarExecutionRunner,
+    HistoricalExecutionAssumptionProfile,
+)
+from signalforge.research.scenario_execution import ScenarioAssumptionSet
 from signalforge.research.scenario_report_evidence import (
     write_source_quality_evidence,
     write_strict_reference_evidence,
@@ -19,6 +24,7 @@ from signalforge.research.scenario_reportability import _decode_canonical
 from signalforge.research.sf308_science_v2 import (
     ScienceEvidenceBlocked,
     actionable_decision_oracle,
+    cross_lane_decision_causes,
     verify_actionable_partition,
     verify_fictional_science_sources,
 )
@@ -192,3 +198,94 @@ def test_authenticated_strict_early_stop_remains_observational_unknown(
         oracle=actionable_decision_oracle(request, registry=runner._registry),
         registry=runner._registry,
     )
+
+
+def test_f1_real_four_lane_created_blocked_causal_reconciliation() -> None:
+    # First signal closes in REFERENCE_RAW when the 1m high crosses its
+    # lower modeled target. ADVERSE_RAW's wider postfill target remains OPEN,
+    # causally blocking the next completed-five-minute actionable signal.
+    overrides = {1255: ("100", "100.4", "100.05", "100.2")}
+    overrides.update({
+        offset: ("100.2", "100.3", "100.15", "100.2")
+        for offset in range(1256, 1266)
+    })
+    request = replace(
+        _request(_source(overrides=overrides)),
+        oos_start=_request(_source()).oos_start + timedelta(minutes=10),
+    )
+    runner = _runner(251, 252)
+    from signalforge.research.sf308_science_v2 import (
+        actionable_decision_oracle as oracle_bytes,
+    )
+    oracle = _decode_canonical(oracle_bytes(request, registry=runner._registry))
+    decisions = set(oracle["actionable_5m_decision_ends"])
+    assert len(decisions) == 2
+
+    lanes: dict[tuple[str, str], dict[str, object]] = {}
+    for path in ("BTC_OHLC_PATH_V1", "BTC_OLHC_PATH_V1"):
+        for profile in ("REFERENCE_RAW", "ADVERSE_RAW"):
+            variation = replace(
+                request,
+                assumptions=(
+                    ScenarioAssumptionSet.btc_ohlc_path_v1()
+                    if path == "BTC_OHLC_PATH_V1"
+                    else ScenarioAssumptionSet.btc_olhc_path_v1()
+                ),
+                profile=(
+                    HistoricalExecutionAssumptionProfile.reference_raw()
+                    if profile == "REFERENCE_RAW"
+                    else HistoricalExecutionAssumptionProfile.adverse_raw()
+                ),
+            )
+            result = runner.run_verified(variation)
+            assert result.failure is None
+            lanes[(path, profile)] = result.reportable_mapping()
+    ledger = cross_lane_decision_causes(
+        lanes, decisions, is_start=request.is_start, oos_start=request.oos_start,
+    )
+    later = sorted(decisions)[-1]
+    assert all(
+        ledger[later][(path, "REFERENCE_RAW")][0] == "CREATED"
+        and ledger[later][(path, "ADVERSE_RAW")][0] == "BLOCKED"
+        for path in ("BTC_OHLC_PATH_V1", "BTC_OLHC_PATH_V1")
+    )
+
+    # Rehashed ordinary aggregate counts could still balance; require the
+    # *specific* saved blocker ID and the lifecycle at the decision boundary.
+    for field in ("blocking_opportunity_id", "blocking_state"):
+        forged = deepcopy(lanes)
+        for path in ("BTC_OHLC_PATH_V1",):
+            item = forged[(path, "ADVERSE_RAW")]["blocked_decisions"][0]
+            item[field] = (
+                "forged-opportunity-id"
+                if field == "blocking_opportunity_id" else "ARMED"
+            )
+        with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
+            cross_lane_decision_causes(
+                forged, decisions, is_start=request.is_start,
+                oos_start=request.oos_start,
+            )
+
+
+def test_f2_future_only_bar_perturbation_preserves_completed_signal_prefix() -> None:
+    source = _source()
+    changed = _source(overrides={
+        1256: ("100", "101", "99", "100.5"),
+        1260: ("100.5", "101.5", "99.5", "101"),
+    })
+    baseline = _request(source)
+    altered = _request(changed)
+    registry = _runner(251, 252)._registry
+    before = _decode_canonical(actionable_decision_oracle(
+        baseline, registry=registry,
+    ))
+    after = _decode_canonical(actionable_decision_oracle(
+        altered, registry=registry,
+    ))
+    assert before["source_content_hash"] != after["source_content_hash"]
+    assert before["visited_5m_decision_ends"] == after["visited_5m_decision_ends"]
+    assert before["actionable_5m_decision_ends"] == after[
+        "actionable_5m_decision_ends"
+    ]
+    assert len(before["actionable_5m_decision_ends"]) == 1
+    assert before["actionable_5m_decision_ends"][0] == baseline.oos_start.isoformat()
