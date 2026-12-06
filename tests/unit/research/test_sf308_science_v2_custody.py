@@ -71,3 +71,33 @@ def test_t2_tamper_and_forged_ack_fail_closed(
         ack_path.write_text(json.dumps(ack), encoding="utf-8")
     with pytest.raises((guard.OperatorBlocked, ValueError)):
         science._verify_set(root, science.POLICIES[0], science.PROFILES[0], REVISION)
+
+
+def test_four_independent_fictional_lanes_require_complete_custody(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(guard, "_checkout", lambda: REVISION)
+    monkeypatch.setattr(guard, "_limits", lambda: None)
+    monkeypatch.setattr(guard, "_stop", lambda _scope: True)
+    monkeypatch.setattr(
+        science, "_command",
+        lambda _root, policy, profile, _scope: [policy, profile],
+    )
+
+    def synthetic_worker(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        science._worker(tmp_path, cmd[0], cmd[1])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(science.subprocess, "run", synthetic_worker)
+    for policy in science.POLICIES:
+        for profile in science.PROFILES:
+            science._parent(tmp_path, policy, profile)
+    science._verify_four(tmp_path, REVISION)
+    missing = tmp_path / (
+        science._name(science.POLICIES[1], science.PROFILES[1])
+        + ".complete.json"
+    )
+    missing.unlink()
+    with pytest.raises((guard.OperatorBlocked, ValueError)):
+        science._verify_four(tmp_path, REVISION)
