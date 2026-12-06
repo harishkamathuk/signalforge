@@ -16,6 +16,10 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from scripts import sf296_guarded_v2 as guard
 from signalforge.research.scenario_execution import (
     ScenarioAssumptionSet,
@@ -27,7 +31,6 @@ from signalforge.research.sf308_science_v2 import (
     verify_fictional_science_sources,
 )
 
-ROOT = guard.ROOT
 SCRIPT = Path(__file__).resolve()
 POLICIES = ("BTC_OHLC_PATH_V1", "BTC_OLHC_PATH_V1")
 PROFILES = guard.PROFILES
