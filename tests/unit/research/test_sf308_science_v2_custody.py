@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -124,3 +125,48 @@ def test_four_independent_fictional_lanes_require_complete_custody(
     missing.unlink()
     with pytest.raises((guard.OperatorBlocked, ValueError)):
         science._verify_four(tmp_path, REVISION)
+
+
+def test_f3_corrupt_oos_source_emits_only_coarse_denial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, _ = _committed(monkeypatch, tmp_path)
+    policy, profile = science.POLICIES[0], science.PROFILES[0]
+    # Build a genuinely source-incomplete fictional OOS dataset: delete the
+    # last OOS bucket while retaining an exact internally consistent missing
+    # source manifest. No protected/historical input is involved.
+    request = science._request(policy, profile, REVISION)
+    original = request.source.dataset
+    missing_manifest = replace(
+        original.manifest,
+        canonical_row_count=original.manifest.canonical_row_count - 1,
+        raw_row_count=original.manifest.raw_row_count - 1,
+        missing_interval_count=original.manifest.missing_interval_count + 1,
+        returned_end=original.bars[-2].interval.end,
+    )
+    altered = replace(
+        request, source=replace(
+            request.source,
+            dataset=replace(
+                original, manifest=missing_manifest, bars=original.bars[:-1],
+            ),
+        ),
+    )
+    monkeypatch.setattr(science, "_request", lambda *_args: altered)
+    status = science.main([
+        "--verify", "--root", str(root), "--policy", policy,
+        "--profile", profile,
+    ])
+    report = json.loads(capsys.readouterr().out)
+    assert status == 1
+    assert report == {
+        "contract": science.SCIENCE_CONTRACT,
+        "status": "VALIDATION_BLOCKED",
+        "source_kind": "SYNTHETIC_TEST_ONLY",
+        "economic_release": "WITHHELD",
+        "oos_release": "SEALED",
+        "execution_valid": False,
+    }
+    assert not any(key in report for key in (
+        "r", "gross_r", "outcomes", "oos", "is", "source", "trace",
+    ))
