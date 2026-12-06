@@ -1,13 +1,11 @@
 """SF-308 v2 fictional-only source re-execution and decision-oracle regression."""
 from __future__ import annotations
 
-from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from signalforge.config.identity import canonical_config_json, config_hash
-from signalforge.research.scenario_execution import ScenarioResearchRunner
 from signalforge.research.scenario_report_evidence import (
     write_source_quality_evidence,
     write_strict_reference_evidence,
