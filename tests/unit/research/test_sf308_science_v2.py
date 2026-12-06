@@ -8,19 +8,19 @@ import pytest
 from test_scenario_execution import _request, _runner, _source, _t1_fixture
 
 from signalforge.config.identity import canonical_config_json, config_hash
+from signalforge.research.historical_execution import HistoricalBarExecutionRunner
 from signalforge.research.scenario_report_evidence import (
     write_source_quality_evidence,
     write_strict_reference_evidence,
 )
 from signalforge.research.scenario_reportability import _decode_canonical
-from signalforge.research.historical_execution import HistoricalBarExecutionRunner
-from signalforge.research.strict_reference_producer import produce_strict_reference_evidence
 from signalforge.research.sf308_science_v2 import (
     ScienceEvidenceBlocked,
     actionable_decision_oracle,
     verify_actionable_partition,
     verify_fictional_science_sources,
 )
+from signalforge.research.strict_reference_producer import produce_strict_reference_evidence
 
 
 def _fictional_bytes(
@@ -153,6 +153,7 @@ def test_m1_fabricated_stop_crossing_denied_after_rehash(
     evidence["saved_result"] = (canonical_config_json(saved) + "\n").encode()
     with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
         verify_fictional_science_sources(request, registry=registry, **evidence)
+
 
 def test_authenticated_strict_early_stop_remains_observational_unknown(
     tmp_path: Path,
