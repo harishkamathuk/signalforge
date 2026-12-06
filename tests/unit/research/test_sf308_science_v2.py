@@ -15,6 +15,7 @@ from signalforge.research.scenario_reportability import _decode_canonical
 from signalforge.research.sf308_science_v2 import (
     ScienceEvidenceBlocked,
     actionable_decision_oracle,
+    verify_actionable_partition,
     verify_fictional_science_sources,
 )
 
@@ -94,3 +95,22 @@ def test_absent_strict_companion_and_oracle_are_denied(tmp_path: Path) -> None:
         modified[field] = b""
         with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
             verify_fictional_science_sources(request, registry=registry, **modified)
+
+def test_omitted_saved_action_rejected_by_oracle_before_runner_replay(
+    tmp_path: Path,
+) -> None:
+    request, evidence, _registry = _fictional_bytes(tmp_path)
+    saved = _decode_canonical(evidence["saved_result"])
+    result = saved["result"]
+    assert isinstance(result, dict)
+    assert len(result["outcomes"]) == 1
+    # Delete the genuine saved decision and re-derive internally consistent
+    # aggregate bookkeeping and the canonical scenario-result-v2 identity.
+    result["outcomes"] = []
+    result["event_count"] = 0
+    saved["scenario_result_id"] = config_hash({
+        "domain": "scenario-result-v2", "result": result,
+    })
+    oracle = _decode_canonical(evidence["oracle"])
+    with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
+        verify_actionable_partition(result, oracle, request)
