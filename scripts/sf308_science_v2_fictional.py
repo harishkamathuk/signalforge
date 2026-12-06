@@ -285,23 +285,100 @@ def _parent(root: Path, policy: str, profile: str) -> None:
         os.close(lock)
 
 
+
+def _verify_four(root: Path, revision: str) -> None:
+    """Verify four separately attested fictional lanes without disclosing R."""
+    from signalforge.research.scenario_reportability import _decode_canonical
+    from signalforge.research.sf308_is_comparison import _population
+    from signalforge.research.sf308_is_economic_report import (
+        _is_pair,
+        classify_four,
+    )
+
+    root = guard._root(root)
+    _require(not (root / MARKER).exists())
+    pairs: dict[tuple[str, str], dict[str, object]] = {}
+    baseline: dict[str, object] | None = None
+    common_decisions: set[str] | None = None
+    for policy in POLICIES:
+        for profile in PROFILES:
+            _verify_set(root, policy, profile, revision)
+            name = _name(policy, profile)
+            raw = _saved(root, root / name)
+            envelope = _decode_canonical(raw["scenario-result.json"])
+            manifest = envelope["manifest"]
+            result = envelope["result"]
+            oracle = _decode_canonical(raw["actionable-decisions.json"])
+            _require(
+                type(manifest) is dict and type(result) is dict
+                and type(oracle) is dict
+                and type(oracle.get("actionable_5m_decision_ends")) is list
+            )
+            assert isinstance(manifest, dict)
+            assert isinstance(result, dict)
+            assert isinstance(oracle, dict)
+            expected = _request(policy, profile, revision)
+            expected_source = expected.source.dataset
+            _require(
+                manifest["source"]["dataset_id"] == str(expected_source.dataset_id)
+                and manifest["source"]["content_hash"] == expected_source.content_hash
+            )
+            if baseline is None:
+                baseline = {
+                    key: manifest[key]
+                    for key in ("source", "strategy", "session_and_window",
+                                "resource_policy", "resource_policy_semantic_hash")
+                }
+            else:
+                _require(all(manifest[key] == value for key, value in baseline.items()))
+            actions = set(oracle["actionable_5m_decision_ends"])
+            _require(len(actions) == len(oracle["actionable_5m_decision_ends"]))
+            if common_decisions is None:
+                common_decisions = actions
+            else:
+                _require(common_decisions == actions)
+            from signalforge.research.scenario_reportability import _utc
+            begin = _utc(manifest["session_and_window"]["is_start"])
+            split = _utc(manifest["session_and_window"]["oos_start"])
+            population, signals = _population(result, split, begin)
+            _require(
+                signals == actions
+                and population["actionable_signals"] == len(actions)
+                and population["created_opportunities"]
+                + population["blocked_actionable_signals"] == len(actions)
+            )
+            pairs[(policy, profile)] = _is_pair(manifest, result, population)
+    # The directional result is private, fictional and never emitted through
+    # the guarded operator's status-only interface.
+    _require(classify_four(pairs) in ("POSITIVE", "NEGATIVE", "INCONCLUSIVE"))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = guard.SafeArgumentParser(add_help=False)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--run-synthetic", action="store_true")
     group.add_argument("--verify", action="store_true")
+    group.add_argument("--verify-four", action="store_true")
     group.add_argument("--internal-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--root", type=Path)
     parser.add_argument("--policy", choices=POLICIES)
     parser.add_argument("--profile", choices=PROFILES)
     try:
         args = parser.parse_args(argv)
-        _require(args.root is not None and args.policy is not None and
-                 args.profile is not None)
+        if args.verify_four:
+            _require(args.root is not None and args.policy is None and
+                     args.profile is None)
+            _verify_four(args.root, guard._checkout())
+            state = "FICTIONAL_T1_T2_VERIFIED"
+        else:
+            _require(args.root is not None and args.policy is not None and
+                     args.profile is not None)
         if args.internal_worker:
             _worker(args.root, args.policy, args.profile)
             return 0
-        if args.run_synthetic:
+        if args.verify_four:
+            pass
+        elif args.run_synthetic:
             _parent(args.root, args.policy, args.profile)
         elif args.verify:
             _verify_set(args.root, args.policy, args.profile, guard._checkout())
