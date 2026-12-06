@@ -1,0 +1,95 @@
+"""SF-308 v2 fictional-only source re-execution and decision-oracle regression."""
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from signalforge.config.identity import canonical_config_json, config_hash
+from signalforge.research.scenario_execution import ScenarioResearchRunner
+from signalforge.research.scenario_report_evidence import (
+    write_source_quality_evidence,
+    write_strict_reference_evidence,
+)
+from signalforge.research.scenario_reportability import _decode_canonical
+from signalforge.research.sf308_science_v2 import (
+    ScienceEvidenceBlocked,
+    actionable_decision_oracle,
+    verify_fictional_science_sources,
+)
+from test_scenario_execution import _request, _runner, _source
+
+
+def _fictional_bytes(tmp_path: Path) -> tuple[object, dict[str, bytes], object]:
+    source = _source()
+    request = _request(source)
+    runner = _runner(251)
+    result = runner.run_verified(request)
+    quality = tmp_path / "source-quality.json"
+    strict = tmp_path / "strict-reference.json"
+    saved = tmp_path / "scenario-result.json"
+    write_source_quality_evidence(request, result, quality)
+    write_strict_reference_evidence(
+        result,
+        request,
+        strict,
+        assessed_intervals=tuple(bar.interval.start for bar in source.dataset.bars),
+        ambiguous_intervals=(),
+        producer_id="synthetic-independent-strict-diagnostic-v1",
+    )
+    result.write_reportable_new(
+        saved, source_companion=quality, strict_companion=strict,
+    )
+    return request, {
+        "saved_result": saved.read_bytes(),
+        "source_quality": quality.read_bytes(),
+        "strict_reference": strict.read_bytes(),
+        "oracle": actionable_decision_oracle(request, registry=runner._registry),
+    }, runner._registry
+
+
+def test_independently_reconstructed_actionable_decisions_and_modeled_events(
+    tmp_path: Path,
+) -> None:
+    request, evidence, registry = _fictional_bytes(tmp_path)
+    record = _decode_canonical(evidence["oracle"])
+    assert len(record["actionable_5m_decision_ends"]) == 1
+    assert len(record["visited_5m_decision_ends"]) == 1
+    verify_fictional_science_sources(request, registry=registry, **evidence)
+
+
+def test_altered_actionable_oracle_fails_closed(tmp_path: Path) -> None:
+    request, evidence, registry = _fictional_bytes(tmp_path)
+    record = _decode_canonical(evidence["oracle"])
+    record["actionable_5m_decision_ends"] = []
+    evidence["oracle"] = (canonical_config_json(record) + "\n").encode()
+    with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
+        verify_fictional_science_sources(request, registry=registry, **evidence)
+
+
+def test_model_crossing_inconsistent_with_source_is_rejected(
+    tmp_path: Path,
+) -> None:
+    request, evidence, registry = _fictional_bytes(tmp_path)
+    saved = _decode_canonical(evidence["saved_result"])
+    result = saved["result"]
+    assert isinstance(result, dict)
+    # Forge a self-consistent new canonical v2 saved result identity, but a
+    # trace which cannot be reproduced from the authenticated source bars.
+    result["event_count"] += 1
+    saved["scenario_result_id"] = config_hash({
+        "domain": "scenario-result-v2", "result": result,
+    })
+    evidence["saved_result"] = (canonical_config_json(saved) + "\n").encode()
+    with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
+        verify_fictional_science_sources(request, registry=registry, **evidence)
+
+
+def test_absent_strict_companion_and_oracle_are_denied(tmp_path: Path) -> None:
+    request, evidence, registry = _fictional_bytes(tmp_path)
+    for field in ("strict_reference", "oracle"):
+        modified = dict(evidence)
+        modified[field] = b""
+        with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
+            verify_fictional_science_sources(request, registry=registry, **modified)
