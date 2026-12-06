@@ -1,8 +1,8 @@
 """SF-308 v2 fictional-only source re-execution and decision-oracle regression."""
 from __future__ import annotations
 
-from pathlib import Path
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from test_scenario_execution import _request, _runner, _source, _t1_fixture
@@ -97,6 +97,7 @@ def test_absent_strict_companion_and_oracle_are_denied(tmp_path: Path) -> None:
         with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
             verify_fictional_science_sources(request, registry=registry, **modified)
 
+
 def test_omitted_saved_action_rejected_by_oracle_before_runner_replay(
     tmp_path: Path,
 ) -> None:
@@ -115,6 +116,7 @@ def test_omitted_saved_action_rejected_by_oracle_before_runner_replay(
     oracle = _decode_canonical(evidence["oracle"])
     with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
         verify_actionable_partition(result, oracle, request)
+
 
 def test_m1_fabricated_stop_crossing_denied_after_rehash(
     tmp_path: Path,
