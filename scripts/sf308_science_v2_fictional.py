@@ -20,12 +20,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import sf296_guarded_v2 as guard
-from signalforge.research.scenario_execution import (
+from scripts import sf296_guarded_v2 as guard  # noqa: E402
+from signalforge.research.scenario_execution import (  # noqa: E402
     ScenarioAssumptionSet,
     ScenarioResearchRunner,
 )
-from signalforge.research.sf308_science_v2 import (
+from signalforge.research.sf308_science_v2 import (  # noqa: E402
     SCIENCE_CONTRACT,
     actionable_decision_oracle,
     verify_fictional_science_sources,
