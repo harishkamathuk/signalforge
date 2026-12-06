@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
 from scripts import sf296_guarded_v2 as guard
 from scripts import sf308_science_v2_fictional as science
 
