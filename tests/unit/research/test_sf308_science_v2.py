@@ -13,6 +13,8 @@ from signalforge.research.scenario_report_evidence import (
     write_strict_reference_evidence,
 )
 from signalforge.research.scenario_reportability import _decode_canonical
+from signalforge.research.historical_execution import HistoricalBarExecutionRunner
+from signalforge.research.strict_reference_producer import produce_strict_reference_evidence
 from signalforge.research.sf308_science_v2 import (
     ScienceEvidenceBlocked,
     actionable_decision_oracle,
@@ -151,3 +153,37 @@ def test_m1_fabricated_stop_crossing_denied_after_rehash(
     evidence["saved_result"] = (canonical_config_json(saved) + "\n").encode()
     with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
         verify_fictional_science_sources(request, registry=registry, **evidence)
+
+def test_authenticated_strict_early_stop_remains_observational_unknown(
+    tmp_path: Path,
+) -> None:
+    source = _source(overrides={1255: ("100", "105", "98", "100")})
+    request = _request(source)
+    runner = _runner(251)
+    result = runner.run_verified(request)
+    quality = tmp_path / "source-quality.json"
+    strict = tmp_path / "strict-reference.json"
+    saved = tmp_path / "scenario-result.json"
+    write_source_quality_evidence(request, result, quality)
+    produce_strict_reference_evidence(
+        request, result, strict,
+        runner=HistoricalBarExecutionRunner(registry=runner._registry),
+    )
+    strict_doc = _decode_canonical(strict.read_bytes())
+    proof = strict_doc["strict_coverage_proof"]
+    assert proof["strict_terminated_early"] is True
+    assert proof["windows"]["IS"]["eligibility_indeterminate"] > 0
+    assert proof["windows"]["IS"]["status"] == "ELIGIBILITY_INDETERMINATE"
+    result.write_reportable_new(
+        saved, source_companion=quality, strict_companion=strict,
+    )
+    # A present, independently authenticated strict UNKNOWN is not a PASS;
+    # but it is not itself a veto of fully verified hypothetical model science.
+    verify_fictional_science_sources(
+        request,
+        saved_result=saved.read_bytes(),
+        source_quality=quality.read_bytes(),
+        strict_reference=strict.read_bytes(),
+        oracle=actionable_decision_oracle(request, registry=runner._registry),
+        registry=runner._registry,
+    )
