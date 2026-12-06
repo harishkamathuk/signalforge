@@ -8,7 +8,9 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from test_scenario_execution import _request, _runner, _source, _t1_fixture
+from test_scenario_execution import (
+    MINUTES, START, _request, _runner, _sf283_roundtrip, _source, _t1_fixture,
+)
 
 from signalforge.config.identity import canonical_config_json, config_hash
 from signalforge.research.historical_execution import (
@@ -340,3 +342,78 @@ def test_f3_admissible_alternative_oos_preserves_is_science(tmp_path: Path) -> N
     # These are private IS-only comparison objects. The source and OOS
     # identities legitimately differ, but the IS science must not.
     assert projections[0] == projections[1]
+
+
+def _f1_r1_same_minute_legacy_source(
+    tmp_path: Path,
+) -> tuple[dict[tuple[str, str], dict[str, object]], set[str], str]:
+    """Original registered engine and existing detached saved report at t."""
+    prices = {
+        i: ("100.2", "100.21", "100.1", "100.2")
+        for i in range(1255, MINUTES)
+    }
+    prices[1260] = ("100.2", "105", "100.1", "100.2")
+    result, report, *_ = _sf283_roundtrip(
+        tmp_path, signals=(251, 252), prices=prices,
+    )
+    blocked = result.blocked_decisions[0]
+    closed = result.outcomes[0]
+    assert closed.reason == "TARGET"
+    assert closed.state == "CLOSED"
+    assert blocked.blocking_opportunity_id == closed.opportunity_id
+    assert blocked.interval_end == closed.terminal_event_bucket
+    assert blocked.interval_end == START + timedelta(minutes=1260)
+    # Legacy saved-only report independently recognises same-minute block.
+    assert report["windows"]["IS"]["actionable_blocked_signals"] == 1
+    assert report["closed_cohort_reconciliation"]["total_closed"] == 1
+    saved = result.reportable_mapping()
+    identity = blocked.interval_end.isoformat()
+    signals = {
+        closed.signal_interval_end.isoformat(),
+        identity,
+    }
+    lanes = {
+        (path, profile): deepcopy(saved)
+        for path in ("BTC_OHLC_PATH_V1", "BTC_OLHC_PATH_V1")
+        for profile in ("REFERENCE_RAW", "ADVERSE_RAW")
+    }
+    return lanes, signals, identity
+
+
+def test_f1_r1_close_at_next_bucket_start_still_blocks(
+    tmp_path: Path,
+) -> None:
+    lanes, decisions, instant = _f1_r1_same_minute_legacy_source(tmp_path)
+    ledger = cross_lane_decision_causes(
+        lanes, decisions,
+        is_start=START + timedelta(minutes=1250),
+        oos_start=START + timedelta(minutes=1260),
+    )
+    assert all(
+        membership[0] == "BLOCKED" for membership in ledger[instant].values()
+    )
+    assert all(
+        membership[1] == lanes[lane]["outcomes"][0]["opportunity_id"]
+        for lane, membership in ledger[instant].items()
+    )
+
+
+def test_f1_r1_validity_window_end_at_same_boundary_never_blocks(
+    tmp_path: Path,
+) -> None:
+    lanes, decisions, instant = _f1_r1_same_minute_legacy_source(tmp_path)
+    # At the same t the registered engine expires an ARMED opportunity
+    # before evaluating the new completed candle, never after it. Altering
+    # the saved cause cannot turn that pre-decision expiry into a blocker.
+    forged = deepcopy(lanes)
+    prior = forged[("BTC_OHLC_PATH_V1", "REFERENCE_RAW")]["outcomes"][0]
+    blocked = forged[("BTC_OHLC_PATH_V1", "REFERENCE_RAW")]["blocked_decisions"][0]
+    assert prior["terminal_event_bucket"] == instant
+    assert blocked["interval_end"] == instant
+    prior["reason"] = "VALIDITY_WINDOW_END"
+    with pytest.raises(ScienceEvidenceBlocked, match="SF308_SCIENCE_WITHHELD"):
+        cross_lane_decision_causes(
+            forged, decisions,
+            is_start=START + timedelta(minutes=1250),
+            oos_start=START + timedelta(minutes=1260),
+        )
