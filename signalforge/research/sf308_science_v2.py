@@ -22,8 +22,8 @@ from signalforge.research.scenario_execution import (
 from signalforge.research.scenario_reportability import (
     _companion,
     _decode_canonical,
-    _map,
     _items,
+    _map,
     _utc,
     _source_quality,
     _strict_reference,
