@@ -174,6 +174,84 @@ def verify_actionable_partition(
     _require(not (created & blocked) and (created | blocked) == expected)
 
 
+
+def cross_lane_decision_causes(
+    lanes: dict[tuple[str, str], dict[str, object]],
+    oracle: set[str],
+    *,
+    is_start: object,
+    oos_start: object,
+) -> dict[str, dict[tuple[str, str], tuple[str, str | None]]]:
+    """Independently audit saved created/blocked memberships and active blockers.
+
+    This private decision-level ledger is not released by the operator. Every
+    blocked decision must refer to an earlier saved, still-active opportunity
+    with the actual ARMED/OPEN state at that completed-candle boundary.
+    Different path/profile lanes may legitimately have different memberships.
+    """
+    from datetime import datetime
+
+    _require(isinstance(is_start, datetime) and isinstance(oos_start, datetime))
+    begin, split = is_start, oos_start
+    _require(begin < split)
+    _require(set(lanes) == {
+        (path, profile)
+        for path in ("BTC_OHLC_PATH_V1", "BTC_OLHC_PATH_V1")
+        for profile in ("REFERENCE_RAW", "ADVERSE_RAW")
+    })
+    ledger: dict[str, dict[tuple[str, str], tuple[str, str | None]]] = {
+        key: {} for key in oracle
+    }
+    for lane, saved in lanes.items():
+        outcome_rows = _items(saved.get("outcomes"), "outcomes")
+        blocked_rows = _items(saved.get("blocked_decisions"), "blocked_decisions")
+        opportunities: dict[str, dict[str, object]] = {}
+        member: dict[str, tuple[str, str | None]] = {}
+        for outcome in outcome_rows:
+            oid = outcome.get("opportunity_id")
+            _require(type(oid) is str and bool(oid) and oid not in opportunities)
+            assert isinstance(oid, str)
+            opportunities[oid] = outcome
+            signal = _utc(outcome.get("signal_interval_end"))
+            if begin < signal <= split:
+                key = signal.isoformat()
+                _require(key in oracle and key not in member)
+                member[key] = ("CREATED", oid)
+        for blocked in blocked_rows:
+            instant = _utc(blocked.get("interval_end"))
+            if not begin < instant <= split:
+                continue
+            key = instant.isoformat()
+            oid = blocked.get("blocking_opportunity_id")
+            state = blocked.get("blocking_state")
+            _require(
+                key in oracle and key not in member
+                and type(oid) is str and oid in opportunities
+                and state in ("OPEN", "ARMED")
+            )
+            assert isinstance(oid, str)
+            active = opportunities[oid]
+            earlier = _utc(active.get("signal_interval_end"))
+            terminal = _utc(active.get("terminal_event_bucket"))
+            entry = active.get("entry_bucket")
+            entered = entry is not None and _utc(entry) < instant
+            _require(
+                earlier < instant < terminal
+                and state == ("OPEN" if entered else "ARMED")
+                and active.get("state") in (
+                    "CLOSED", "OPEN", "ARMED", "REJECTED", "EXPIRED"
+                )
+            )
+            member[key] = ("BLOCKED", oid)
+        _require(set(member) == oracle)
+        for key in oracle:
+            ledger[key][lane] = member[key]
+    # At every changed membership, the causal BLOCKED side was individually
+    # audited above against saved source-bound opportunity lifecycle.
+    _require(all(len(lanes_at_signal) == 4 for lanes_at_signal in ledger.values()))
+    return ledger
+
+
 def verify_fictional_science_sources(
     request: ScenarioResearchRequest,
     *,
