@@ -23,6 +23,8 @@ from signalforge.research.scenario_reportability import (
     _companion,
     _decode_canonical,
     _map,
+    _items,
+    _utc,
     _source_quality,
     _strict_reference,
 )
@@ -134,6 +136,44 @@ def actionable_decision_oracle(
     return (canonical_config_json(result) + "\n").encode("utf-8")
 
 
+
+def verify_actionable_partition(
+    result: dict[str, object],
+    oracle: dict[str, object],
+    request: ScenarioResearchRequest,
+) -> None:
+    """Reject missing/duplicate actionable identities from *saved* evidence.
+
+    This independent decision-oracle check must not use a regenerated runner
+    outcome to build the partition: an omitted saved decision could otherwise
+    pass an inadvertently self-consistent evidence ledger.
+    """
+    required = oracle.get("actionable_5m_decision_ends")
+    _require(type(required) is list and all(type(k) is str for k in required))
+    assert isinstance(required, list)
+    expected = set(required)
+    _require(len(expected) == len(required))
+    created: set[str] = set()
+    blocked: set[str] = set()
+    for item in _items(result.get("outcomes"), "outcomes"):
+        when = item.get("signal_interval_end")
+        if when is None:
+            continue
+        end = _utc(when)
+        if request.is_start < end <= request.oos_start:
+            key = end.isoformat()
+            _require(key not in created)
+            created.add(key)
+    for item in _items(result.get("blocked_decisions"), "blocked_decisions"):
+        when = item.get("interval_end")
+        end = _utc(when)
+        if request.is_start < end <= request.oos_start:
+            key = end.isoformat()
+            _require(key not in blocked)
+            blocked.add(key)
+    _require(not (created & blocked) and (created | blocked) == expected)
+
+
 def verify_fictional_science_sources(
     request: ScenarioResearchRequest,
     *,
@@ -174,6 +214,7 @@ def verify_fictional_science_sources(
                 "domain": "scenario-result-v2", "result": row,
             })
         )
+        verify_actionable_partition(row, actual_oracle, request)
         expected = independent.reportable_mapping()
         without_companions = dict(row)
         without_companions.pop("companion_sha256")
@@ -203,22 +244,6 @@ def verify_fictional_science_sources(
         # strict eligible-minute completeness for the hypothetical estimand.
         _strict_reference(strict, bounds, independent.manifest.mapping(),
                           qualified_windows=frozenset())
-        created: set[str] = set()
-        blocked: set[str] = set()
-        for outcome in independent.outcomes:
-            end = outcome.signal_interval_end
-            if end is not None and request.is_start < end <= request.oos_start:
-                key = end.isoformat()
-                _require(key not in created)
-                created.add(key)
-        for decision in independent.blocked_decisions:
-            end = decision.interval_end
-            if request.is_start < end <= request.oos_start:
-                key = end.isoformat()
-                _require(key not in blocked)
-                blocked.add(key)
-        decision_ids = set(actual_oracle["actionable_5m_decision_ends"])
-        _require(not (created & blocked) and created | blocked == decision_ids)
     except ScienceEvidenceBlocked:
         raise
     except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
