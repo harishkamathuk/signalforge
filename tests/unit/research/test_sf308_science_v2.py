@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from test_scenario_execution import _request, _runner, _source
 
 from signalforge.config.identity import canonical_config_json, config_hash
 from signalforge.research.scenario_report_evidence import (
@@ -16,7 +17,6 @@ from signalforge.research.sf308_science_v2 import (
     actionable_decision_oracle,
     verify_fictional_science_sources,
 )
-from test_scenario_execution import _request, _runner, _source
 
 
 def _fictional_bytes(tmp_path: Path) -> tuple[object, dict[str, bytes], object]:
