@@ -295,11 +295,11 @@ def _verify_four(root: Path, revision: str) -> None:
     """Verify four separately attested fictional lanes without disclosing R."""
     from signalforge.research.scenario_reportability import _decode_canonical
     from signalforge.research.sf308_is_comparison import _population
-    from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
     from signalforge.research.sf308_is_economic_report import (
         _is_pair,
         classify_four,
     )
+    from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
 
     root = guard._root(root)
     _require(not (root / MARKER).exists())
