@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from datetime import timedelta
 from hashlib import sha256
-from typing import Any
 
 from signalforge.config.identity import canonical_config_json, config_hash
 from signalforge.config.strategy_registry import (
@@ -222,5 +221,5 @@ def verify_fictional_science_sources(
         _require(not (created & blocked) and created | blocked == decision_ids)
     except ScienceEvidenceBlocked:
         raise
-    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
         raise ScienceEvidenceBlocked("SF308_SCIENCE_WITHHELD") from None
