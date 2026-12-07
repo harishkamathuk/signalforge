@@ -222,6 +222,44 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
         }
         assert row["coverage_q_over_a"]["status"] == "UNDEFINED"
         assert row["predeclared_screens"]["q_at_least_100"] is False
+    assert set(report["assumption_sensitivity"]) == {
+        "basis", "path_ohlc_minus_olhc_by_profile",
+        "raw_reference_minus_adverse_by_path",
+    }
+    assert set(report["assumption_sensitivity"][
+        "path_ohlc_minus_olhc_by_profile"
+    ]) == set(PROFILES)
+    assert set(report["assumption_sensitivity"][
+        "raw_reference_minus_adverse_by_path"
+    ]) == set(POLICIES)
+    assert set(report["provenance"]) == {
+        "strategy", "instrument", "source_provider",
+        "source_generation", "source_dataset_sha256", "source_audit_sha256",
+        "source_report_sha256", "source_five_minute_sha256",
+        "matrix_sha256", "execution_revision", "verifier_revision",
+        "disclosure_revision", "owner_decision", "metrics_decision",
+        "review_accept_url", "review_evidence_sha256",
+    }
+    for row in report["scenario_sets"].values():
+        assert set(row["predeclared_screens"]) == {
+            "a_positive", "q_at_least_100", "four_x_at_most_a",
+            "signed_positive_0_10_per_q", "signed_negative_0_10_per_q",
+        }
+        assert set(row["coverage_q_over_a"]) == {
+            "status", "numerator", "denominator", "value", "reason",
+        }
+        assert set(row["cutoff_lifecycle"]) == {
+            "CLOSED", "EXPIRED", "REJECTED",
+            "right_censored_open", "right_censored_armed",
+        }
+        assert set(row["modeled_exit_reason_counts"]) <= {"STOP", "TARGET"}
+        for metric in ("win_rate", "profit_factor_r", "gross_modeled_r_mean_per_q"):
+            assert set(row[metric]) in ({"status", "value"}, {"status", "reason"})
+        assert set(row["holding_duration_1m_buckets"]) in (
+            {"status", "reason"},
+            {"status", "minimum_1m_buckets", "maximum_1m_buckets",
+             "average_1m_buckets"},
+        )
     assert report["classification"] == "INCONCLUSIVE"
     assert report["oos"] == "SEALED"
     assert report["execution_valid"] is False
