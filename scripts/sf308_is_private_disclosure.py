@@ -247,9 +247,28 @@ def _read_four(
                 and parent.get("verifier_revision") == APPROVED_HISTORICAL_REVISION
                 and parent.get("attestation_sha256") == hashlib.sha256(att).hexdigest()
             )
+            # Fictional-only Stage 6 producer has no historical grant.
+            # Its unique receipt hash binds a synthetic consumed marker,
+            # while authentic original evidence MUST supply real execution grant.
+            execution_permit = (
+                hashlib.sha256(worker).hexdigest()
+                if SAVED_SOURCE_KIND == custody.FICTIONAL_KIND
+                else producer.get("execution_grant_sha256")
+            )
+            if SAVED_SOURCE_KIND == custody.FICTIONAL_KIND:
+                execution_consumed = guard._record(
+                    root / ("execution-consumed-" + execution_permit + ".json"),
+                    root=root,
+                )
+                _deny(
+                    execution_consumed.get("kind") == "execution"
+                    and execution_consumed.get("permit_sha256") == execution_permit
+                    and execution_consumed.get("verifier_nonce") == "scenario-" + name
+                    and execution_consumed.get("schema")
+                        == "sf308-protected-permit-consumption-v1"
+                )
             identities = (
-                (producer.get("scope"), producer.get("nonce"),
-                 producer.get("execution_grant_sha256")),
+                (producer.get("scope"), producer.get("nonce"), execution_permit),
                 (parent.get("scope"), parent.get("nonce"),
                  parent.get("permit_sha256")),
             )
