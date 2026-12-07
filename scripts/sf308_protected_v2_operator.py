@@ -222,57 +222,73 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
     stage = guard._private(
         root / (_name(policy, profile) + ".staging"), 0o700, root=root,
     )
-    request = _request(kind, policy, profile, revision, root)
-    from signalforge.research.scenario_report_evidence import (
-        write_source_quality_evidence,
-    )
-    from signalforge.research.strict_reference_producer import (
-        produce_strict_reference_evidence,
-    )
+    from scripts.sf308_protected_v2_telemetry import ResourceJournal
 
-    result = ScenarioResearchRunner().run_verified(request)
-    _require(result.failure is None and not result.execution_valid)
-    source, strict, saved, oracle = (
-        stage / filename for filename in custody.FILES
+    journal = ResourceJournal(
+        root / (_name(policy, profile) + "-resource.jsonl"),
+        require_scope=(kind == SCIENCE_KIND),
     )
-    write_source_quality_evidence(request, result, source)
-    produce_strict_reference_evidence(request, result, strict)
-    result.write_reportable_new(
-        saved, source_companion=source, strict_companion=strict,
-    )
-    generated_oracle = (
-        actionable_decision_oracle(request)
-        if kind == FIXTURE_KIND
-        else protected_actionable_decision_oracle(request)
-    )
-    guard._write(oracle, generated_oracle)
-    blobs = {key: guard._read(stage / key, root=root) for key in custody.FILES}
-    # Worker-side verification does NOT stand in for subsequent independently
-    # permissioned source-bound replay, which alone can attest science.
-    identity = request.source.dataset.content_hash
-    matrix_id = "0" * 64 if kind == FIXTURE_KIND else PROTECTED_MATRIX_SHA256
-    _require(type(matrix_id) is str)
-    original_lineage = None
-    if kind == SCIENCE_KIND:
-        lineage = request.source.historical_lineage
-        _require(lineage is not None)
-        assert lineage is not None
-        from signalforge.research.btc_raw_diagnostic_input import (
-            FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+    try:
+        journal.update("SOURCE_ADMISSION")
+        request = _request(kind, policy, profile, revision, root)
+        from signalforge.research.scenario_report_evidence import (
+            write_source_quality_evidence,
+        )
+        from signalforge.research.strict_reference_producer import (
+            produce_strict_reference_evidence,
         )
 
-        original_lineage = dict(lineage)
-        original_lineage["five_minute_close_sha256"] = (
-            FROZEN_FIVE_MINUTE_CLOSE_SHA256
+        journal.update("SCENARIO_REPLAY")
+        result = ScenarioResearchRunner().run_verified(request)
+        _require(result.failure is None and not result.execution_valid)
+        source, strict, saved, oracle = (
+            stage / filename for filename in custody.FILES
         )
-    guard._json(stage / custody.RECEIPT, custody.worker_receipt(
-        revision=revision, policy=policy, profile=profile,
-        source_kind=kind, nonce=marker["nonce"], scope=marker["scope"],
-        source_identity=identity, matrix_sha256=matrix_id, blobs=blobs,
-        source_lineage=original_lineage,
-        execution_grant_sha256=marker["execution_grant_sha256"],
-    ))
-    guard._sync_dir(stage)
+        journal.update("SOURCE_QUALITY")
+        write_source_quality_evidence(request, result, source)
+        journal.update("STRICT_REFERENCE")
+        produce_strict_reference_evidence(request, result, strict)
+        result.write_reportable_new(
+            saved, source_companion=source, strict_companion=strict,
+        )
+        journal.update("ORACLE")
+        generated_oracle = (
+            actionable_decision_oracle(request)
+            if kind == FIXTURE_KIND
+            else protected_actionable_decision_oracle(request)
+        )
+        guard._write(oracle, generated_oracle)
+        blobs = {key: guard._read(stage / key, root=root) for key in custody.FILES}
+        # Worker-side verification does NOT stand in for subsequent independently
+        # permissioned source-bound replay, which alone can attest science.
+        identity = request.source.dataset.content_hash
+        matrix_id = "0" * 64 if kind == FIXTURE_KIND else PROTECTED_MATRIX_SHA256
+        _require(type(matrix_id) is str)
+        original_lineage = None
+        if kind == SCIENCE_KIND:
+            lineage = request.source.historical_lineage
+            _require(lineage is not None)
+            assert lineage is not None
+            from signalforge.research.btc_raw_diagnostic_input import (
+                FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+            )
+
+            original_lineage = dict(lineage)
+            original_lineage["five_minute_close_sha256"] = (
+                FROZEN_FIVE_MINUTE_CLOSE_SHA256
+            )
+        journal.update("T2_RECEIPT")
+        guard._json(stage / custody.RECEIPT, custody.worker_receipt(
+            revision=revision, policy=policy, profile=profile,
+            source_kind=kind, nonce=marker["nonce"], scope=marker["scope"],
+            source_identity=identity, matrix_sha256=matrix_id, blobs=blobs,
+            source_lineage=original_lineage,
+            execution_grant_sha256=marker["execution_grant_sha256"],
+        ))
+        guard._sync_dir(stage)
+        journal.update("DONE")
+    finally:
+        journal.close()
 
 
 def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
