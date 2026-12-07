@@ -19,13 +19,13 @@ from test_scenario_execution import (
 )
 
 from signalforge.config.identity import canonical_config_json, config_hash
-from signalforge.research.prospective_saved_verifier import (
-    verify_scenario_v2_saved_structure,
-    verify_v2_structure,
-)
 from signalforge.research.historical_execution import (
     HistoricalBarExecutionRunner,
     HistoricalExecutionAssumptionProfile,
+)
+from signalforge.research.prospective_saved_verifier import (
+    verify_scenario_v2_saved_structure,
+    verify_v2_structure,
 )
 from signalforge.research.scenario_execution import ScenarioAssumptionSet
 from signalforge.research.scenario_report_evidence import (
