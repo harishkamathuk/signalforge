@@ -10,9 +10,10 @@ import hashlib
 import json
 import os
 import stat
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 PERMIT_SCHEMA = "sf308-protected-detached-verification-permit-v1"
 ATTESTATION_SCHEMA = "sf308-protected-source-replay-attestation-v1"
