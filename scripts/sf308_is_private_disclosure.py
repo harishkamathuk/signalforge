@@ -363,8 +363,10 @@ def _project(
                 "qualified_is_closed_q": q,
                 "excluded_unresolved_x": x,
                 "coverage_q_over_a": {
+                    "status": "DEFINED" if a else "UNDEFINED",
                     "numerator": q, "denominator": a,
                     "value": str(Decimal(q) / Decimal(a)) if a else None,
+                    "reason": None if a else "NO_CREATED_OPPORTUNITIES",
                 },
                 "gross_modeled_r_total": row["total_gross_modeled_r"],
                 "gross_modeled_r_mean_per_q": row["average_r_expectancy"],
@@ -381,8 +383,14 @@ def _project(
                     "a_positive": a > 0,
                     "q_at_least_100": q >= 100,
                     "four_x_at_most_a": 4 * x <= a,
-                    "signed_positive_0_10_per_q": total >= Decimal("0.10") * q,
-                    "signed_negative_0_10_per_q": total <= -Decimal("0.10") * q,
+                    "signed_positive_0_10_per_q": (
+                        total >= Decimal("0.10") * q
+                        if a > 0 and q >= 100 and 4 * x <= a else None
+                    ),
+                    "signed_negative_0_10_per_q": (
+                        total <= -Decimal("0.10") * q
+                        if a > 0 and q >= 100 and 4 * x <= a else None
+                    ),
                 },
             }
     _deny(common is not None)
