@@ -86,6 +86,57 @@ def parent_ack(
     }
 
 
+def check_staged_worker(
+    root: Path, name: str, *, revision: str, policy: str, profile: str,
+    source_kind: str, source_identity: str, matrix_sha256: str,
+    nonce: str, scope: str,
+) -> bytes:
+    """Parent independently checks worker staging before no-replace commit/ACK."""
+    try:
+        root = guard._root(root)
+        _require(type(name) is str and name.startswith("science-"))
+        _require("/" not in name and "\\" not in name)
+        stage = guard._private(root / (name + ".staging"), 0o700, root=root)
+        _require({x.name for x in stage.iterdir()} == set(FILES) | {RECEIPT})
+        blobs = {key: guard._read(stage / key, root=root) for key in FILES}
+        receipt_raw = guard._read(stage / RECEIPT, root=root)
+        receipt = _record(root, stage / RECEIPT)
+        _require(
+            receipt.get("schema") == RECEIPT_SCHEMA
+            and receipt.get("science_contract") == SCIENCE_CONTRACT
+            and receipt.get("source_kind") == source_kind
+            and receipt.get("source_identity") == source_identity
+            and receipt.get("matrix_sha256") == matrix_sha256
+            and receipt.get("revision") == revision
+            and receipt.get("policy") == policy
+            and receipt.get("profile") == profile
+            and receipt.get("nonce") == nonce
+            and receipt.get("scope") == scope
+            and receipt.get("files") == evidence_file_ids(blobs)
+        )
+        if source_kind == SOURCE_KIND:
+            from signalforge.research.btc_raw_diagnostic_input import (
+                FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                FROZEN_ORIGINAL_AUDIT_SHA256,
+                FROZEN_PROVISIONAL_REPORT_SHA256,
+                FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+            )
+            _require(source_identity == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH)
+            _require(receipt.get("source_lineage") == {
+                "source_generation": "generation-0001",
+                "independent_audit_sha256": FROZEN_ORIGINAL_AUDIT_SHA256,
+                "source_diagnostic_id": FROZEN_PROVISIONAL_REPORT_SHA256,
+                "dataset_content_hash": FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                "five_minute_close_sha256": FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+            })
+        else:
+            _require(source_kind == FICTIONAL_KIND)
+            _require(receipt.get("source_lineage") is None)
+        return receipt_raw
+    except (ValueError, OSError, TypeError, KeyError, guard.OperatorBlocked):
+        raise VerificationDenied("SF308_VERIFICATION_DENIED") from None
+
+
 def read_committed_set(
     root: Path, name: str, *, revision: str, policy: str, profile: str,
     source_identity: str, matrix_sha256: str,
