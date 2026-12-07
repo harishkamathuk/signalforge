@@ -195,3 +195,60 @@ def test_s6_m1_four_set_source_free_missing_attestation_denied(
     )
     with pytest.raises(VerificationDenied):
         verifier._verify_four(tmp_path)
+
+
+def test_s6_four_new_fictional_worker_sets_source_free_combination(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """AC07/N09: changed source-free aggregator reconciles four saved lanes."""
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(guard, "_checkout", lambda: REVISION)
+    monkeypatch.setattr(guard, "_limits", lambda: None)
+    monkeypatch.setattr(guard, "_stop", lambda _scope: True)
+    monkeypatch.setattr(
+        operator, "_command", lambda _root, policy, profile, _kind, _scope:
+        [policy, profile],
+    )
+
+    def worker(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        operator._worker(
+            tmp_path, cmd[0], cmd[1], operator.FIXTURE_KIND,
+        )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(operator.subprocess, "run", worker)
+    for policy in operator.POLICIES:
+        for profile in operator.PROFILES:
+            operator._parent(tmp_path, policy, profile, operator.FIXTURE_KIND)
+            operator._verify_fictional(tmp_path, policy, profile)
+
+    # Each lane's authenticated replay/ACK was already proved above on
+    # fictional source. Supply only their independently saved canonical bytes
+    # to the combined checker: no source read or runner may be called.
+    def saved_only(
+        root: Path, policy: str, profile: str,
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        name = operator._name(policy, profile)
+        saved = root / name
+        return (
+            json.loads((saved / "scenario-result.json").read_bytes()),
+            json.loads((saved / "actionable-decisions.json").read_bytes()),
+        )
+
+    monkeypatch.setattr(verifier, "_read_attested", saved_only)
+    monkeypatch.setattr(
+        verifier, "_protected_source",
+        lambda *_args: pytest.fail("Combined verifier must not read source"),
+    )
+    verifier._verify_four(tmp_path)
+    # A missing independent lane is never silently treated as a valid cohort.
+    def missing(
+        root: Path, policy: str, profile: str,
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        if policy == operator.POLICIES[1] and profile == operator.PROFILES[1]:
+            raise VerificationDenied("MISSING_LANE_ATTESTATION")
+        return saved_only(root, policy, profile)
+
+    monkeypatch.setattr(verifier, "_read_attested", missing)
+    with pytest.raises(VerificationDenied):
+        verifier._verify_four(tmp_path)
