@@ -92,6 +92,18 @@ def test_s6_guarded_fictional_parent_worker_custody(
         matrix_sha256="0" * 64, allow_fictional=True,
     )
     assert len(blobs) == 4 and worker and ack
+    # Fictional stand-in exercises the shared protected replay/ledger core.
+    # The authentic source admission gate itself is tested separately and
+    # remains mandatory in production; this patch never reaches a loader.
+    from signalforge.research import sf308_science_v2
+
+    monkeypatch.setattr(sfv2 := sf308_science_v2, "_protected_source", lambda _r: None)
+    sfv2.verify_protected_science_sources(
+        request, saved_result=blobs["scenario-result.json"],
+        source_quality=blobs["source-quality.json"],
+        strict_reference=blobs["strict-reference.json"],
+        oracle=blobs["actionable-decisions.json"],
+    )
     with pytest.raises(VerificationDenied):
         operator._parent(tmp_path, policy, profile, operator.FIXTURE_KIND)
     assert (tmp_path / operator._name(policy, profile)).is_dir()
