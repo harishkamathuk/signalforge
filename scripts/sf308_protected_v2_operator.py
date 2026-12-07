@@ -31,7 +31,7 @@ from signalforge.research.sf308_protected_v2_authority import (  # noqa: E402
 )
 from signalforge.research.sf308_science_v2 import (  # noqa: E402
     actionable_decision_oracle, protected_actionable_decision_oracle,
-    verify_fictional_science_sources, verify_protected_science_sources,
+    verify_fictional_science_sources,
 )
 
 SCRIPT = Path(__file__).resolve()
