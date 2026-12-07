@@ -1,0 +1,428 @@
+"""Owner-only SF-308 IS disclosure from authenticated, preserved protected-v2 bytes.
+
+This command NEVER loads original market data, launches workers, invokes the
+protected verifier, opens OOS metrics, or prints economics. T2 assumes a
+trusted owner UID, not adversarial owner-host attestation.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pwd
+import stat
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from scripts import sf296_guarded_v2 as guard
+from scripts import sf308_protected_v2_custody as custody
+from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+    FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+    FROZEN_ORIGINAL_AUDIT_SHA256,
+    FROZEN_PROVISIONAL_REPORT_SHA256,
+)
+from signalforge.research.scenario_reportability import (
+    _decode_canonical,
+    _map,
+    _number,
+    _source_quality,
+    _strict_reference,
+    _utc,
+)
+from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
+from signalforge.research.sf308_is_comparison import _population
+from signalforge.research.sf308_is_economic_report import _is_pair, classify_four
+from signalforge.research.sf308_protected_v2_authority import (
+    VerificationDenied,
+    _hex,
+    _time,
+    canonical_bytes,
+)
+from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
+
+APPROVED_HISTORICAL_REVISION = "2f21d2d7995bf901ef184fa23f9be142f245ab5c"
+OWNER_DECISION = (
+    "https://github.com/harishkamathuk/signalforge/issues/308"
+    "#issuecomment-7497074896"
+)
+STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
+ATTEMPT = "sf308-protected-v2-365d-20261207-a1"
+SCHEMA = "sf308-is-owner-disclosure-authority-v1"
+REPORT_SCHEMA = "sf308-private-owner-is-gross-r-v1"
+SCOPE = "RELEASE_FOUR_SCENARIO_IS_GROSS_ONLY"
+IS_START = datetime(2025, 10, 31, tzinfo=UTC)
+IS_END = datetime(2026, 7, 1, tzinfo=UTC)
+OOS_END = datetime(2026, 10, 30, tzinfo=UTC)
+NAMES = tuple(
+    f"science-{policy.lower()}-{profile.lower()}"
+    for policy in POLICIES for profile in PROFILES
+)
+IDENTITY_FIELDS = frozenset((
+    "worker_receipt_sha256", "parent_ack_sha256",
+    "source_replay_attestation_sha256", "verifier_parent_ack_sha256",
+))
+AUTH_FIELDS = frozenset((
+    "schema", "owner_decision", "review_accept_url", "review_evidence_sha256",
+    "owner_uid", "recipient", "study_id", "attempt_id", "source_generation",
+    "source_audit_sha256", "source_report_sha256", "source_dataset_sha256",
+    "source_five_minute_sha256", "matrix_sha256", "execution_revision",
+    "verifier_revision", "disclosure_revision", "scope", "set_identities",
+    "not_before", "expires_at", "revoked",
+))
+
+
+def _deny(condition: bool) -> None:
+    if not condition:
+        raise VerificationDenied("SF308_IS_DISCLOSURE_DENIED")
+
+
+def _home() -> Path:
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def authority_path() -> Path:
+    """Fixed independent T2 owner trust anchor, no caller-supplied location."""
+    return _home() / ".config" / "signalforge" / "sf308-is-disclosure-authority.json"
+
+
+def evidence_path() -> Path:
+    """Fixed original immutable study attempt, not a CLI-selected source."""
+    return _home() / "signalforge-private" / ATTEMPT
+
+
+def report_path() -> Path:
+    """A separate owner-private destination, never beneath historic custody."""
+    return _home() / ".local" / "share" / "signalforge" / "sf308-is-disclosure"
+
+
+def _private_owner_dir(path: Path) -> None:
+    _deny(not path.is_symlink())
+    item = path.lstat()
+    _deny(
+        stat.S_ISDIR(item.st_mode)
+        and stat.S_IMODE(item.st_mode) == 0o700
+        and item.st_uid == os.getuid()
+    )
+
+
+def _authority(revision: str) -> dict[str, Any]:
+    """Read a canonical independent owner record; no authority auto-creation."""
+    path = authority_path()
+    home = _home()
+    _deny(not home.is_symlink() and home.lstat().st_uid == os.getuid())
+    config = home / ".config"
+    _deny(not config.is_symlink())
+    config_stat = config.lstat()
+    _deny(
+        stat.S_ISDIR(config_stat.st_mode)
+        and config_stat.st_uid == os.getuid()
+        and not (stat.S_IMODE(config_stat.st_mode) & 0o022)
+    )
+    _private_owner_dir(path.parent)
+    _deny(not path.is_symlink())
+    mode = path.lstat()
+    _deny(
+        stat.S_ISREG(mode.st_mode)
+        and stat.S_IMODE(mode.st_mode) == 0o600
+        and mode.st_uid == os.getuid()
+        and mode.st_nlink == 1
+        and 0 < mode.st_size <= 16384
+    )
+    raw = guard._read(path, root=path.parent)
+    _deny(len(raw) <= 16384)
+    value = json.loads(raw)
+    _deny(type(value) is dict and set(value) == AUTH_FIELDS)
+    _deny(raw == canonical_bytes(value))
+    _deny(value["schema"] == SCHEMA and value["owner_decision"] == OWNER_DECISION)
+    _deny(
+        type(value["review_accept_url"]) is str
+        and value["review_accept_url"].startswith(
+            "https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-"
+        )
+        and value["review_accept_url"].split("#issuecomment-")[-1].isdigit()
+        and _hex(value["review_evidence_sha256"], 64)
+    )
+    # The trusted owner must separately read back that actual 04 ACCEPT in
+    # GitHub before creating this record. A URL string is not GitHub proof.
+    _deny(
+        type(value["owner_uid"]) is int and value["owner_uid"] == os.getuid()
+        and value["recipient"] == "owner-uid-" + str(os.getuid())
+        and value["study_id"] == STUDY
+        and value["attempt_id"] == ATTEMPT
+        and value["source_generation"] == "generation-0001"
+        and value["source_audit_sha256"] == FROZEN_ORIGINAL_AUDIT_SHA256
+        and value["source_report_sha256"] == FROZEN_PROVISIONAL_REPORT_SHA256
+        and value["source_dataset_sha256"] == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
+        and value["source_five_minute_sha256"] == FROZEN_FIVE_MINUTE_CLOSE_SHA256
+        and _hex(value["matrix_sha256"], 64)
+        and value["execution_revision"] == APPROVED_HISTORICAL_REVISION
+        and value["verifier_revision"] == APPROVED_HISTORICAL_REVISION
+        and value["disclosure_revision"] == revision
+        and revision != APPROVED_HISTORICAL_REVISION
+        and value["scope"] == SCOPE
+        and value["revoked"] is False
+    )
+    ids = value["set_identities"]
+    _deny(type(ids) is dict and set(ids) == set(NAMES))
+    for name in NAMES:
+        row = ids[name]
+        _deny(type(row) is dict and set(row) == IDENTITY_FIELDS)
+        _deny(all(_hex(row[key], 64) for key in IDENTITY_FIELDS))
+    begin, end, now = _time(value["not_before"]), _time(value["expires_at"]), datetime.now(UTC)
+    _deny(begin <= now < end and begin < end and (end - begin).total_seconds() <= 86400)
+    _deny(not (path.parent / "sf308-is-disclosure-authority.revoked").exists())
+    from signalforge.research.sf308_external_revision_authority import (
+        MATRIX_REL,
+        REPO_ROOT,
+    )
+    digest = hashlib.sha256((REPO_ROOT / MATRIX_REL).read_bytes()).hexdigest()
+    _deny(digest == value["matrix_sha256"])
+    return value
+
+
+def _read_four(
+    root: Path, approval: dict[str, Any],
+) -> tuple[
+    dict[tuple[str, str], dict[str, Any]],
+    dict[tuple[str, str], dict[str, Any]],
+    dict[tuple[str, str], dict[str, Any]],
+]:
+    """Authenticate original files, both parent ACKs and verifier attestations."""
+    _private_owner_dir(root)
+    _deny(not (root / ".sf308-protected-active.json").exists())
+    _deny(not (root / ".sf308-verifier-active.json").exists())
+    manifests: dict[tuple[str, str], dict[str, Any]] = {}
+    results: dict[tuple[str, str], dict[str, Any]] = {}
+    oracles: dict[tuple[str, str], dict[str, Any]] = {}
+    for policy in POLICIES:
+        for profile in PROFILES:
+            name = f"science-{policy.lower()}-{profile.lower()}"
+            blobs, worker, ack = custody.read_committed_set(
+                root, name, revision=APPROVED_HISTORICAL_REVISION,
+                policy=policy, profile=profile,
+                source_identity=FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                matrix_sha256=approval["matrix_sha256"],
+            )
+            verified = guard._private(root / (name + ".verified"), 0o700, root=root)
+            _deny({p.name for p in verified.iterdir()} == {custody.ATTESTATION})
+            att = guard._read(verified / custody.ATTESTATION, root=root)
+            verification_ack = guard._read(root / (name + ".verify-complete.json"), root=root)
+            parent = json.loads(verification_ack)
+            _deny(
+                type(parent) is dict
+                and parent.get("schema") == "sf308-verifier-parent-ack-v1"
+                and parent.get("name") == name
+                and parent.get("scope_confirmed_inactive") is True
+                and parent.get("verifier_revision") == APPROVED_HISTORICAL_REVISION
+                and parent.get("attestation_sha256") == hashlib.sha256(att).hexdigest()
+            )
+            consumed = guard._record(
+                root / ("verify-consumed-" + parent["permit_sha256"] + ".json"),
+                root=root,
+            )
+            _deny(
+                consumed.get("schema") == "sf308-protected-permit-consumption-v1"
+                and consumed.get("kind") == "verify"
+                and consumed.get("permit_sha256") == parent["permit_sha256"]
+                and consumed.get("verifier_nonce") == parent.get("nonce")
+            )
+            expected = custody.verifier_attestation(
+                permit_sha256=parent["permit_sha256"],
+                revision=APPROVED_HISTORICAL_REVISION,
+                source_identity=FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                matrix_sha256=approval["matrix_sha256"],
+                policy=policy, profile=profile, worker_bytes=worker,
+                ack_bytes=ack, blobs=blobs,
+            )
+            custody.require_attestation(att, expected=expected)
+            identities = {
+                "worker_receipt_sha256": hashlib.sha256(worker).hexdigest(),
+                "parent_ack_sha256": hashlib.sha256(ack).hexdigest(),
+                "source_replay_attestation_sha256": hashlib.sha256(att).hexdigest(),
+                "verifier_parent_ack_sha256": hashlib.sha256(verification_ack).hexdigest(),
+            }
+            _deny(identities == approval["set_identities"][name])
+            saved = _decode_canonical(blobs["scenario-result.json"])
+            manifests[(policy, profile)] = _map(saved["manifest"], "manifest")
+            results[(policy, profile)] = _map(saved["result"], "result")
+            oracles[(policy, profile)] = _decode_canonical(
+                blobs["actionable-decisions.json"]
+            )
+            from signalforge.research.scenario_reportability import (
+                _source_quality,
+                _strict_reference,
+            )
+            window = _map(manifests[(policy, profile)]["session_and_window"], "window")
+            begin, split, end = (_utc(window[key])
+                                 for key in ("is_start", "oos_start", "measured_end"))
+            _deny((begin, split, end) == (IS_START, IS_END, OOS_END))
+            bounds = {"IS": (begin, split), "OOS": (split, end)}
+            _source_quality(
+                _decode_canonical(blobs["source-quality.json"]), bounds,
+                qualified_windows=frozenset({"IS"}),
+            )
+            _strict_reference(
+                _decode_canonical(blobs["strict-reference.json"]), bounds,
+                manifests[(policy, profile)],
+                qualified_windows=frozenset({"IS"}),
+            )
+    return manifests, results, oracles
+
+
+def _project(
+    manifests: dict[tuple[str, str], dict[str, Any]],
+    results: dict[tuple[str, str], dict[str, Any]],
+    oracles: dict[tuple[str, str], dict[str, Any]],
+    approval: dict[str, Any],
+) -> dict[str, object]:
+    """Reuse frozen cohort/math/classification with only an IS allowlist."""
+    base: dict[str, Any] | None = None
+    common: set[str] | None = None
+    lanes: dict[tuple[str, str], dict[str, Any]] = {}
+    pairs: dict[tuple[str, str], dict[str, object]] = {}
+    rows: dict[str, dict[str, object]] = {}
+    for policy in POLICIES:
+        for profile in PROFILES:
+            key = (policy, profile)
+            manifest, result, oracle = manifests[key], results[key], oracles[key]
+            invariant = {k: manifest[k] for k in (
+                "source", "strategy", "session_and_window", "resource_policy",
+                "resource_policy_semantic_hash",
+            )}
+            _deny(base is None or invariant == base)
+            base = invariant
+            strategy = _map(manifest["strategy"], "strategy")
+            _deny(
+                strategy.get("strategy_id") == "btc_momentum_baseline_v0"
+                or strategy.get("strategy_name") == "btc_momentum_baseline_v0"
+            )
+            independent = oracle.get("actionable_5m_decision_ends")
+            _deny(type(independent) is list and all(type(x) is str for x in independent))
+            actions = set(independent)
+            _deny(len(actions) == len(independent))
+            _deny(common is None or actions == common)
+            common = actions
+            population, signals = _population(result, IS_END, IS_START)
+            _deny(signals == actions)
+            _deny(
+                population["created_opportunities"]
+                + population["blocked_actionable_signals"] == len(actions)
+            )
+            row = _is_pair(manifest, result, population)
+            a = row["created_opportunities_a"]
+            q = row["qualified_is_contained_closed_q"]
+            x = row["excluded_or_censored_x"]
+            b = row["blocked_actionable_signals_b"]
+            _deny(all(type(k) is int for k in (a, b, q, x)))
+            _deny(a + b == len(actions) and a == q + x)
+            total = _number(row["total_gross_modeled_r"])
+            pairs[key] = row
+            lanes[key] = result
+            rows[f"science-{policy.lower()}-{profile.lower()}"] = {
+                "policy": policy,
+                "profile": profile,
+                "actionable_d": len(actions),
+                "created_a": a,
+                "blocked_b": b,
+                "qualified_is_closed_q": q,
+                "excluded_unresolved_x": x,
+                "coverage_q_over_a": {
+                    "numerator": q, "denominator": a,
+                    "value": str(Decimal(q) / Decimal(a)) if a else None,
+                },
+                "gross_modeled_r_total": row["total_gross_modeled_r"],
+                "gross_modeled_r_mean_per_q": row["average_r_expectancy"],
+                "predeclared_screens": {
+                    "a_positive": a > 0,
+                    "q_at_least_100": q >= 100,
+                    "four_x_at_most_a": 4 * x <= a,
+                    "signed_positive_0_10_per_q": total >= Decimal("0.10") * q,
+                    "signed_negative_0_10_per_q": total <= -Decimal("0.10") * q,
+                },
+            }
+    _deny(common is not None)
+    cross_lane_decision_causes(lanes, common, is_start=IS_START, oos_start=IS_END)
+    _deny(base is not None)
+    return {
+        "schema": REPORT_SCHEMA,
+        "study_id": STUDY,
+        "attempt_id": ATTEMPT,
+        "is_start_inclusive": "2025-10-31T00:00:00Z",
+        "is_end_exclusive": "2026-07-01T00:00:00Z",
+        "oos": "SEALED",
+        "execution_valid": False,
+        "t09b": "UNPROVEN_NOT_PASS",
+        "certainty": "SCENARIO_CONDITIONED",
+        "economic_basis": "GROSS_MODELED_PRICE_DISTANCE_R_NOT_NET_OR_EXECUTABLE",
+        "classification": classify_four(pairs),
+        "scenario_sets": rows,
+        "provenance": {
+            "source_generation": "generation-0001",
+            "source_dataset_sha256": FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+            "source_audit_sha256": FROZEN_ORIGINAL_AUDIT_SHA256,
+            "matrix_sha256": approval["matrix_sha256"],
+            "execution_revision": APPROVED_HISTORICAL_REVISION,
+            "verifier_revision": APPROVED_HISTORICAL_REVISION,
+            "disclosure_revision": approval["disclosure_revision"],
+            "owner_decision": OWNER_DECISION,
+            "review_accept_url": approval["review_accept_url"],
+            "review_evidence_sha256": approval["review_evidence_sha256"],
+        },
+        "limitations": [
+            "MODEL_CONDITIONED_HYPOTHETICAL_PATHS_NOT_OBSERVED_FILLS",
+            "NO_FEES_FUNDING_OR_NET_PROFITABILITY",
+            "NOT_EXECUTION_VALID_NOT_PAPER_OR_LIVE",
+            "TRUSTED_OWNER_UID_T2_NOT_THIRD_PARTY_HOST_ATTESTATION",
+        ],
+    }
+
+
+def _private_release() -> None:
+    revision = guard._checkout()
+    approval = _authority(revision)
+    root = evidence_path()
+    private = report_path()
+    _private_owner_dir(private)
+    _deny(not (private / "report.json").exists()
+          and not (private / "receipt.json").exists())
+    manifests, results, oracles = _read_four(root, approval)
+    report = _project(manifests, results, oracles, approval)
+    _deny(_authority(guard._checkout()) == approval)
+    raw = canonical_bytes(report)
+    digest = hashlib.sha256(raw).hexdigest()
+    receipt: dict[str, Any] = {
+        "schema": "sf308-private-is-release-receipt-v1",
+        "report_sha256": digest,
+        "report_bytes": len(raw),
+        "study_id": STUDY,
+        "attempt_id": ATTEMPT,
+        "disclosure_revision": revision,
+        "owner_uid": os.getuid(),
+        "authority_sha256": hashlib.sha256(
+            guard._read(authority_path(), root=authority_path().parent)
+        ).hexdigest(),
+    }
+    # Exclusive 0600 files outside the immutable historical attempt.
+    guard._write(private / "report.json", raw)
+    guard._sync_dir(private)
+    _deny(_authority(guard._checkout()) == approval)
+    guard._write(private / "receipt.json", canonical_bytes(receipt))
+    guard._sync_dir(private)
+
+
+def main() -> int:
+    """No options and no economic output on stdout or error paths."""
+    try:
+        _private_release()
+    except Exception:
+        print('{"status":"RELEASE_BLOCKED","oos":"SEALED","execution_valid":false}')
+        return 2
+    print('{"status":"PRIVATE_IS_RELEASE_RECORDED","oos":"SEALED","execution_valid":false}')
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
