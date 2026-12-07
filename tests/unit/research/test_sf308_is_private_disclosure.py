@@ -31,8 +31,6 @@ def fictional_owner(
     monkeypatch.setattr(
         disclosure.pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_dir=str(home)),
     )
-    from signalforge.research.sf308_external_revision_authority import MATRIX_REL, REPO_ROOT
-    matrix = REPO_ROOT / MATRIX_REL
     now = datetime.now(UTC)
     auth: dict[str, object] = {
         "schema": disclosure.SCHEMA,
