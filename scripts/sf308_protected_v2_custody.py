@@ -52,15 +52,21 @@ def worker_receipt(
     nonce: str, scope: str, source_identity: str, matrix_sha256: str,
     blobs: dict[str, bytes],
     source_lineage: dict[str, str] | None = None,
+    execution_grant_sha256: str | None = None,
 ) -> dict[str, object]:
     _require(source_kind in (SOURCE_KIND, FICTIONAL_KIND))
     _require(source_lineage is not None if source_kind == SOURCE_KIND else source_lineage is None)
+    _require(
+        type(execution_grant_sha256) is str and len(execution_grant_sha256) == 64
+        if source_kind == SOURCE_KIND else execution_grant_sha256 is None
+    )
     _require(all(len(value) == 64 for value in (source_identity, matrix_sha256)))
     return {
         "schema": RECEIPT_SCHEMA,
         "science_contract": SCIENCE_CONTRACT,
         "source_kind": source_kind,
         "source_lineage": source_lineage,
+        "execution_grant_sha256": execution_grant_sha256,
         "source_identity": source_identity,
         "matrix_sha256": matrix_sha256,
         "revision": revision,
@@ -115,6 +121,17 @@ def check_staged_worker(
             and receipt.get("files") == evidence_file_ids(blobs)
         )
         if source_kind == SOURCE_KIND:
+            execution = receipt.get("execution_grant_sha256")
+            _require(type(execution) is str and len(execution) == 64)
+            consumption = _record(
+                root, root / ("execution-consumed-" + execution + ".json"),
+            )
+            _require(
+                consumption.get("schema") == "sf308-protected-permit-consumption-v1"
+                and consumption.get("kind") == "execution"
+                and consumption.get("permit_sha256") == execution
+                and consumption.get("verifier_nonce") == "scenario-" + name
+            )
             from signalforge.research.btc_raw_diagnostic_input import (
                 FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
                 FROZEN_ORIGINAL_AUDIT_SHA256,
@@ -132,6 +149,7 @@ def check_staged_worker(
         else:
             _require(source_kind == FICTIONAL_KIND)
             _require(receipt.get("source_lineage") is None)
+            _require(receipt.get("execution_grant_sha256") is None)
         return receipt_raw
     except (ValueError, OSError, TypeError, KeyError, guard.OperatorBlocked):
         raise VerificationDenied("SF308_VERIFICATION_DENIED") from None
@@ -174,6 +192,17 @@ def read_committed_set(
             and worker.get("files") == evidence_file_ids(blobs)
         )
         if not allow_fictional:
+            execution = worker.get("execution_grant_sha256")
+            _require(type(execution) is str and len(execution) == 64)
+            consumed = _record(
+                root, root / ("execution-consumed-" + execution + ".json"),
+            )
+            _require(
+                consumed.get("schema") == "sf308-protected-permit-consumption-v1"
+                and consumed.get("kind") == "execution"
+                and consumed.get("permit_sha256") == execution
+                and consumed.get("verifier_nonce") == "scenario-" + name
+            )
             from signalforge.research.btc_raw_diagnostic_input import (
                 FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
                 FROZEN_ORIGINAL_AUDIT_SHA256,
@@ -190,6 +219,7 @@ def read_committed_set(
             })
         else:
             _require(worker.get("source_lineage") is None)
+            _require(worker.get("execution_grant_sha256") is None)
         _require(
             ack.get("schema") == ACK_SCHEMA
             and ack.get("name") == name
