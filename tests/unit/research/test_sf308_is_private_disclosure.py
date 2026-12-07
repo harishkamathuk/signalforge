@@ -231,7 +231,7 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
     fictional_owner: tuple[Path, dict[str, object]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Local fictional bytes exercise the new four-chain readback boundary."""
+    """Fictional local bytes exercise eight distinct saved custody chains."""
     from scripts import sf308_protected_v2_custody as custody
 
     _path, authority = fictional_owner
@@ -244,52 +244,65 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
         "strict-reference.json": b"strict",
         "actionable-decisions.json": b"oracle",
     }
-    worker = b"worker"
-    parent_ack = b"parent"
     att = canonical_bytes({"disposition": "SOURCE_REPLAY_VERIFIED"})
-    consumed_id = "d" * 64
-    verifier_ack = canonical_bytes({
-        "schema": "sf308-verifier-parent-ack-v1",
-        "name": "TEMP",
-        "scope_confirmed_inactive": True,
-        "verifier_revision": disclosure.APPROVED_HISTORICAL_REVISION,
-        "attestation_sha256": hashlib.sha256(att).hexdigest(),
-        "permit_sha256": consumed_id,
-        "nonce": "fictional-one-use-nonce",
-    })
-    consumed = {
-        "schema": "sf308-protected-permit-consumption-v1",
-        "kind": "verify",
-        "permit_sha256": consumed_id,
-        "verifier_nonce": "fictional-one-use-nonce",
-    }
+    workers: dict[str, bytes] = {}
+    parents: dict[str, bytes] = {}
+    consumptions: dict[str, Path] = {}
     for name in disclosure.NAMES:
+        execution_id = hashlib.sha256(("execution-" + name).encode()).hexdigest()
+        verification_id = hashlib.sha256(("verification-" + name).encode()).hexdigest()
+        workers[name] = canonical_bytes({
+            "scope": "execution-scope-" + name,
+            "nonce": "execution-nonce-" + name,
+            "execution_grant_sha256": execution_id,
+        })
+        parents[name] = canonical_bytes({"fictional_parent": name})
         verified = root / (name + ".verified")
         verified.mkdir(mode=0o700)
         (verified / custody.ATTESTATION).write_bytes(att)
         (verified / custody.ATTESTATION).chmod(0o600)
-        actual_parent = {**json.loads(verifier_ack), "name": name}
+        verifier_ack = {
+            "schema": "sf308-verifier-parent-ack-v1",
+            "name": name,
+            "scope_confirmed_inactive": True,
+            "verifier_revision": disclosure.APPROVED_HISTORICAL_REVISION,
+            "attestation_sha256": hashlib.sha256(att).hexdigest(),
+            "permit_sha256": verification_id,
+            "scope": "verification-scope-" + name,
+            "nonce": "verification-nonce-" + name,
+        }
         ackfile = root / (name + ".verify-complete.json")
-        ackfile.write_bytes(canonical_bytes(actual_parent))
+        ackfile.write_bytes(canonical_bytes(verifier_ack))
         ackfile.chmod(0o600)
-        consumption = root / ("verify-consumed-" + consumed_id + ".json")
+        consumed = {
+            "schema": "sf308-protected-permit-consumption-v1",
+            "kind": "verify",
+            "permit_sha256": verification_id,
+            "verifier_nonce": verifier_ack["nonce"],
+        }
+        consumption = root / ("verify-consumed-" + verification_id + ".json")
         consumption.write_bytes(canonical_bytes(consumed))
         consumption.chmod(0o600)
+        consumptions[name] = consumption
         authority["set_identities"][name] = {
-            "worker_receipt_sha256": hashlib.sha256(worker).hexdigest(),
-            "parent_ack_sha256": hashlib.sha256(parent_ack).hexdigest(),
+            "worker_receipt_sha256": hashlib.sha256(workers[name]).hexdigest(),
+            "parent_ack_sha256": hashlib.sha256(parents[name]).hexdigest(),
             "source_replay_attestation_sha256": hashlib.sha256(att).hexdigest(),
             "verifier_parent_ack_sha256": hashlib.sha256(
                 ackfile.read_bytes()
             ).hexdigest(),
         }
 
-    def saved(*_a: object, **_kw: object) -> tuple[dict[str, bytes], bytes, bytes]:
-        return blobs, worker, parent_ack
+    def saved(
+        _root: Path, name: str, **_kw: object,
+    ) -> tuple[dict[str, bytes], bytes, bytes]:
+        return blobs, workers[name], parents[name]
 
     def decoded(raw: bytes) -> dict[str, object]:
         if raw == b"oracle":
             return {"actionable_5m_decision_ends": ["fictional"]}
+        if raw in (b"source", b"strict"):
+            return {}
         assert raw == b"scenario"
         return {
             "manifest": {
@@ -309,27 +322,23 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
     monkeypatch.setattr(disclosure, "_decode_canonical", decoded)
     monkeypatch.setattr(disclosure, "_source_quality", lambda *_a, **_kw: None)
     monkeypatch.setattr(disclosure, "_strict_reference", lambda *_a, **_kw: None)
-    # The source/strict helpers need decoded mapping but do not inspect these
-    # fictional bytes; the test does NOT weaken real production checks.
-    monkeypatch.setattr(disclosure, "_decode_canonical", lambda raw: decoded(raw)
-                        if raw in (b"scenario", b"oracle") else {})
 
     manifests, results, oracles = disclosure._read_four(root, authority)
     assert len(manifests) == len(results) == len(oracles) == 4
 
-    # Wrong owner-approved attestation digest cannot be replaced by an
-    # operator-supplied path, summary or newly created file.
+    # A forged original approved digest blocks even if the file still exists.
     authority["set_identities"][disclosure.NAMES[0]][
         "source_replay_attestation_sha256"
     ] = "f" * 64
     with pytest.raises(VerificationDenied):
         disclosure._read_four(root, authority)
-
-    # Even with hashes restored, a false consumed-permit kind is denied.
     authority["set_identities"][disclosure.NAMES[0]][
         "source_replay_attestation_sha256"
     ] = hashlib.sha256(att).hexdigest()
-    consumption = root / ("verify-consumed-" + consumed_id + ".json")
+
+    # A false consumed-verification kind blocks a supposedly verified set.
+    consumption = consumptions[disclosure.NAMES[0]]
+    consumed = json.loads(consumption.read_bytes())
     consumption.write_bytes(canonical_bytes({**consumed, "kind": "execution"}))
     with pytest.raises(VerificationDenied):
         disclosure._read_four(root, authority)
