@@ -249,6 +249,8 @@ def test_projection_allowlist_and_existing_classification(
     actionable = sorted(f"fictional-{n}" for n in range(124))
     oracles = {key: {"actionable_5m_decision_ends": actionable} for key in manifests}
     approval = {"matrix_sha256": "c" * 64, "disclosure_revision": "b" * 40,
+                "fresh_release_decision": ("https://github.com/harishkamathuk/"
+                                           "signalforge/issues/308#issuecomment-9999999999"),
                 "review_accept_url": disclosure.REVIEW_ACCEPT,
                 "review_evidence_sha256": "d" * 64}
     report = disclosure._project(manifests, results, oracles, approval)
@@ -452,6 +454,8 @@ def test_undefined_existing_is_metrics_are_not_fabricated(
             "disclosure_revision": "b" * 40,
             "review_accept_url": disclosure.REVIEW_ACCEPT,
             "review_evidence_sha256": "c" * 64,
+            "fresh_release_decision": ("https://github.com/harishkamathuk/"
+                                       "signalforge/issues/308#issuecomment-9999999999"),
         },
     )
     assert result["classification"] == "INCONCLUSIVE"
