@@ -88,6 +88,36 @@ IDENTITY_FIELDS = frozenset((
     "worker_receipt_sha256", "parent_ack_sha256",
     "source_replay_attestation_sha256", "verifier_parent_ack_sha256",
 ))
+# Original immutable original-evidence identities independently accepted in
+# 04.06 A05/A07 and preserved in 04's Google Drive handoff. These are
+# non-economic SHA-256 receipt/ACK/attestation digests, NOT current-root claims.
+ACCEPTED_ORIGINAL_SET_IDENTITIES: dict[str, dict[str, str]] = {
+    "science-btc_ohlc_path_v1-reference_raw": {
+        "worker_receipt_sha256": "a897eba85db122d6310cc9e5eebfe74286922631960c98010e560033517c935f",
+        "parent_ack_sha256": "1997e8b2bc7ae76313503539c19f278c6262d2613dc35fd5052623f36cb855e1",
+        "source_replay_attestation_sha256": "f0ece621c7c8d413fce5b2a64883ef069ac2c858ef46246b3cb10ab8aba4afb5",
+        "verifier_parent_ack_sha256": "7edd69f696f479b97b79efa3521bfaabb7e5bc1275fee18fb2817254aae67509",
+    },
+    "science-btc_olhc_path_v1-reference_raw": {
+        "worker_receipt_sha256": "c51feb0bfa0b8b9a43d0dec2e89f75c54be72a3e52cf96bde30e1a53eaf84254",
+        "parent_ack_sha256": "fdda62a59de07b00d641a80f36760b695d6972bc37bd0ce29d5666c421091b81",
+        "source_replay_attestation_sha256": "77b03031103389d55890ffd3015cf1e74b43f31b59b045285152033e358ef526",
+        "verifier_parent_ack_sha256": "ae4132241a4bbd4e2c2d867d0000b34c9d29d6b1bf1444e4e3251bdb11918c9b",
+    },
+    "science-btc_ohlc_path_v1-adverse_raw": {
+        "worker_receipt_sha256": "f490ca9d6fdcde4a27a94fbbff786037a5f9f93a6245c02281965017c8e7e9d8",
+        "parent_ack_sha256": "2a34845bbca68a489e100914ba762773609108fb3520cd85319f60a0bc136247",
+        "source_replay_attestation_sha256": "aa07692151b6fcb3d4c7e052f091848ddffec099ddf03541b5fed0457579cb9c",
+        "verifier_parent_ack_sha256": "d59761afac9f157aee328b604cf8bb2f0ed53e6e04356a1459706c4091d09e34",
+    },
+    "science-btc_olhc_path_v1-adverse_raw": {
+        "worker_receipt_sha256": "54234273dfc0a8bf5139a13c6087ce2e066f681734d43711f46d925c04f7e68d",
+        "parent_ack_sha256": "502ae74210dd4769ead126c7440dcf5a3d8c27325bceac70ae4a91bd54db3b11",
+        "source_replay_attestation_sha256": "56f16ef1941c8604b5ff308bf8b47bf375839724b34191a23594b06fbfb0eb62",
+        "verifier_parent_ack_sha256": "17891c8a609c3e7776be6e4883d364d6eccc690a5f9e6ccd21fe8cb38a3328c5",
+    },
+}
+
 AUTH_FIELDS = frozenset((
     "schema", "owner_decision", "metrics_decision",
     "review_accept_url", "review_evidence_sha256",
@@ -193,6 +223,11 @@ def _authority(revision: str) -> dict[str, Any]:
         row = ids[name]
         _deny(type(row) is dict and set(row) == IDENTITY_FIELDS)
         _deny(all(_hex(row[key], 64) for key in IDENTITY_FIELDS))
+    # Authentic release requires identity values from independent completed
+    # A04–A08 reviewer audit, never merely self-supplied current-root hashes.
+    if SAVED_SOURCE_KIND == custody.SOURCE_KIND:
+        _deny(set(ACCEPTED_ORIGINAL_SET_IDENTITIES) == set(NAMES))
+        _deny(ids == ACCEPTED_ORIGINAL_SET_IDENTITIES)
     begin, end, now = _time(value["not_before"]), _time(value["expires_at"]), datetime.now(UTC)
     _deny(begin <= now < end and begin < end and (end - begin).total_seconds() <= 86400)
     _deny(not (path.parent / "sf308-is-disclosure-authority.revoked").exists())
