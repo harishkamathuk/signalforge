@@ -220,10 +220,24 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
     identity = request.source.dataset.content_hash
     matrix_id = "0" * 64 if kind == FIXTURE_KIND else PROTECTED_MATRIX_SHA256
     _require(type(matrix_id) is str)
+    original_lineage = None
+    if kind == SCIENCE_KIND:
+        lineage = request.source.historical_lineage
+        _require(lineage is not None)
+        assert lineage is not None
+        from signalforge.research.btc_raw_diagnostic_input import (
+            FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+        )
+
+        original_lineage = dict(lineage)
+        original_lineage["five_minute_close_sha256"] = (
+            FROZEN_FIVE_MINUTE_CLOSE_SHA256
+        )
     guard._json(stage / custody.RECEIPT, custody.worker_receipt(
         revision=revision, policy=policy, profile=profile,
         source_kind=kind, nonce=marker["nonce"], scope=marker["scope"],
         source_identity=identity, matrix_sha256=matrix_id, blobs=blobs,
+        source_lineage=original_lineage,
     ))
     guard._sync_dir(stage)
 
