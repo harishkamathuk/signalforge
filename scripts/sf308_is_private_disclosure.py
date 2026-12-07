@@ -198,6 +198,9 @@ def _read_four(
     manifests: dict[tuple[str, str], dict[str, Any]] = {}
     results: dict[tuple[str, str], dict[str, Any]] = {}
     oracles: dict[tuple[str, str], dict[str, Any]] = {}
+    used_scopes: set[str] = set()
+    used_nonces: set[str] = set()
+    used_permits: set[str] = set()
     for policy in POLICIES:
         for profile in PROFILES:
             name = f"science-{policy.lower()}-{profile.lower()}"
@@ -207,6 +210,8 @@ def _read_four(
                 source_identity=FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
                 matrix_sha256=approval["matrix_sha256"],
             )
+            producer = json.loads(worker)
+            _deny(type(producer) is dict)
             verified = guard._private(root / (name + ".verified"), 0o700, root=root)
             _deny({p.name for p in verified.iterdir()} == {custody.ATTESTATION})
             att = guard._read(verified / custody.ATTESTATION, root=root)
@@ -220,6 +225,21 @@ def _read_four(
                 and parent.get("verifier_revision") == APPROVED_HISTORICAL_REVISION
                 and parent.get("attestation_sha256") == hashlib.sha256(att).hexdigest()
             )
+            identities = (
+                (producer.get("scope"), producer.get("nonce"),
+                 producer.get("execution_grant_sha256")),
+                (parent.get("scope"), parent.get("nonce"),
+                 parent.get("permit_sha256")),
+            )
+            for scope, nonce, permit in identities:
+                _deny(type(scope) is str and bool(scope))
+                _deny(type(nonce) is str and bool(nonce))
+                _deny(_hex(permit, 64))
+                _deny(scope not in used_scopes and nonce not in used_nonces)
+                _deny(permit not in used_permits)
+                used_scopes.add(scope)
+                used_nonces.add(nonce)
+                used_permits.add(permit)
             consumed = guard._record(
                 root / ("verify-consumed-" + parent["permit_sha256"] + ".json"),
                 root=root,
@@ -271,6 +291,7 @@ def _read_four(
                 manifests[(policy, profile)],
                 qualified_windows=frozenset({"IS"}),
             )
+    _deny(len(used_scopes) == len(used_nonces) == len(used_permits) == 8)
     return manifests, results, oracles
 
 
