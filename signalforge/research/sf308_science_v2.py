@@ -85,6 +85,7 @@ def protected_actionable_decision_oracle(
 
 
 def _protected_source(request: ScenarioResearchRequest) -> None:
+    from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
     from signalforge.research.sf308_historical_identity import (
         HISTORICAL_ADMISSION_CONTRACT,
         require_original_lineage,
@@ -92,6 +93,8 @@ def _protected_source(request: ScenarioResearchRequest) -> None:
 
     _require(request.historical_admission == HISTORICAL_ADMISSION_CONTRACT)
     _require(request.synthetic_fixture_identity is None)
+    _require(isinstance(request.source, RawDiagnosticSource))
+    assert isinstance(request.source, RawDiagnosticSource)
     try:
         require_original_lineage(request.source)
     except (ValueError, KeyError, TypeError, AttributeError):
