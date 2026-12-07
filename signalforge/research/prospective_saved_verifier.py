@@ -60,6 +60,8 @@ def verify_v2_structure(
     historical_audit_sha256: str | None = None,
 ) -> EvidenceDisposition:
     """Legacy v1 scientific qualification; unchanged FULL/IS semantics."""
+    if science_scope not in ("FULL", "IS"):
+        raise EvidenceBlocked("INVALID_EVIDENCE")
     return _verify_v2_structure(
         result_bytes, source_bytes, strict_bytes,
         science_scope=science_scope,
