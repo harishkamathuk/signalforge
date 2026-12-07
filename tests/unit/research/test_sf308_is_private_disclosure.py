@@ -244,7 +244,10 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
         "strict-reference.json": b"strict",
         "actionable-decisions.json": b"oracle",
     }
-    att = canonical_bytes({"disposition": "SOURCE_REPLAY_VERIFIED"})
+    att = canonical_bytes({
+        "schema": custody.ATTESTATION_SCHEMA,
+        "disposition": "SOURCE_REPLAY_VERIFIED",
+    })
     workers: dict[str, bytes] = {}
     parents: dict[str, bytes] = {}
     consumptions: dict[str, Path] = {}
@@ -317,7 +320,10 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
 
     monkeypatch.setattr(disclosure.custody, "read_committed_set", saved)
     monkeypatch.setattr(disclosure.custody, "verifier_attestation",
-                        lambda **_kw: {"disposition": "SOURCE_REPLAY_VERIFIED"})
+                        lambda **_kw: {
+                            "schema": custody.ATTESTATION_SCHEMA,
+                            "disposition": "SOURCE_REPLAY_VERIFIED",
+                        })
     monkeypatch.setattr(disclosure, "verify_v2_structure", lambda *_a, **_kw: "COMPLETE")
     monkeypatch.setattr(disclosure, "_decode_canonical", decoded)
     monkeypatch.setattr(disclosure, "_source_quality", lambda *_a, **_kw: None)
