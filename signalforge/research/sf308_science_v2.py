@@ -71,6 +71,41 @@ def actionable_decision_oracle(
     The complete interval grid is checked; it does not trust saved A/B totals.
     """
     _fictional(request)
+    return _actionable_decision_oracle_core(request, registry=registry)
+
+
+def protected_actionable_decision_oracle(
+    request: ScenarioResearchRequest,
+    *,
+    registry: StrategyRegistry = DEFAULT_STRATEGY_REGISTRY,
+) -> bytes:
+    """Original-audited historical decision oracle; never a source loader/grant."""
+    _protected_source(request)
+    return _actionable_decision_oracle_core(request, registry=registry)
+
+
+def _protected_source(request: ScenarioResearchRequest) -> None:
+    from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+    from signalforge.research.sf308_historical_identity import (
+        HISTORICAL_ADMISSION_CONTRACT,
+        require_original_lineage,
+    )
+
+    _require(request.historical_admission == HISTORICAL_ADMISSION_CONTRACT)
+    _require(request.synthetic_fixture_identity is None)
+    _require(isinstance(request.source, RawDiagnosticSource))
+    assert isinstance(request.source, RawDiagnosticSource)
+    try:
+        require_original_lineage(request.source)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ScienceEvidenceBlocked("SF308_SCIENCE_WITHHELD") from None
+
+
+def _actionable_decision_oracle_core(
+    request: ScenarioResearchRequest,
+    *,
+    registry: StrategyRegistry,
+) -> bytes:
     dataset = request.source.dataset
     bars = dataset.bars
     _require(
@@ -272,9 +307,47 @@ def verify_fictional_science_sources(
     science admission. This function deliberately does not issue release.
     """
     _fictional(request)
+    _verify_source_replay_core(
+        request, saved_result=saved_result, source_quality=source_quality,
+        strict_reference=strict_reference, oracle=oracle, registry=registry,
+        protected=False,
+    )
+
+
+def verify_protected_science_sources(
+    request: ScenarioResearchRequest,
+    *,
+    saved_result: bytes,
+    source_quality: bytes,
+    strict_reference: bytes,
+    oracle: bytes,
+    registry: StrategyRegistry = DEFAULT_STRATEGY_REGISTRY,
+) -> None:
+    """Authenticated original-source independent replay; no grant or release."""
+    _protected_source(request)
+    _verify_source_replay_core(
+        request, saved_result=saved_result, source_quality=source_quality,
+        strict_reference=strict_reference, oracle=oracle, registry=registry,
+        protected=True,
+    )
+
+
+def _verify_source_replay_core(
+    request: ScenarioResearchRequest,
+    *,
+    saved_result: bytes,
+    source_quality: bytes,
+    strict_reference: bytes,
+    oracle: bytes,
+    registry: StrategyRegistry,
+    protected: bool,
+) -> None:
     try:
         actual_oracle = _decode_canonical(oracle)
-        independent_oracle = actionable_decision_oracle(request, registry=registry)
+        independent_oracle = (
+            protected_actionable_decision_oracle(request, registry=registry)
+            if protected else actionable_decision_oracle(request, registry=registry)
+        )
         _require(oracle == independent_oracle)
         _require(actual_oracle.get("schema_version") == ORACLE_SCHEMA)
         _require(type(actual_oracle.get("actionable_5m_decision_ends")) is list)
@@ -314,10 +387,12 @@ def verify_fictional_science_sources(
             run_id, legacy_id,
         )
         _require(source.get("producer_id") == "canonical-source-grid-classifier-v1")
-        _require(strict.get("producer_id") in {
-            "adr011-fail-closed-independent-strict-v1",
-            "synthetic-independent-strict-diagnostic-v1",
-        })
+        _require(strict.get("producer_id") in (
+            {"adr011-fail-closed-independent-strict-v1"} if protected else {
+                "adr011-fail-closed-independent-strict-v1",
+                "synthetic-independent-strict-diagnostic-v1",
+            }
+        ))
         bounds = {
             "IS": (request.is_start, request.oos_start),
             "OOS": (request.oos_start, request.measured_end),
