@@ -452,6 +452,56 @@ def _project(
     }
 
 
+
+def reconcile_private_release() -> str:
+    """Read-only recovery classification after ambiguous post-promotion failure.
+
+    Never repairs, removes, retries, changes custody or authorises disclosure.
+    The operator must inspect this locally, never upload economic bytes.
+    """
+    final = report_path()
+    parent = final.parent
+    staging = parent / (final.name + ".staging")
+    try:
+        _private_owner_dir(parent)
+        _deny(parent.absolute() == parent.resolve(strict=True))
+        _deny(not final.is_symlink() and not staging.is_symlink())
+        if staging.exists():
+            return "HOLD_STAGED_ATTEMPT"
+        if not final.exists():
+            return "NO_COMMITTED_BUNDLE"
+        _private_owner_dir(final)
+        _deny(final.absolute() == final.resolve(strict=True))
+        _deny({p.name for p in final.iterdir()} == {"report.json", "receipt.json"})
+        raw = guard._read(final / "report.json", root=final)
+        receipt_raw = guard._read(final / "receipt.json", root=final)
+        receipt = json.loads(receipt_raw)
+        _deny(
+            type(receipt) is dict
+            and receipt.get("schema") == "sf308-private-is-release-receipt-v1"
+            and receipt.get("report_sha256") == hashlib.sha256(raw).hexdigest()
+            and receipt.get("report_bytes") == len(raw)
+            and receipt.get("owner_uid") == os.getuid()
+        )
+        _deny(canonical_bytes(receipt) == receipt_raw)
+        report = json.loads(raw)
+        _deny(
+            type(report) is dict
+            and canonical_bytes(report) == raw
+            and report.get("schema") == REPORT_SCHEMA
+            and report.get("oos") == "SEALED"
+            and report.get("execution_valid") is False
+            and receipt.get("study_id") == report.get("study_id") == STUDY
+            and receipt.get("attempt_id") == report.get("attempt_id") == ATTEMPT
+            and receipt.get("disclosure_revision")
+                == report.get("provenance", {}).get("disclosure_revision")
+        )
+        # This proves only visible saved-byte consistency. It cannot attest
+        # the crashed parent-directory fsync or retroactively approve release.
+        return "HOLD_COMMITTED_BUNDLE_FSYNC_UNCONFIRMED"
+    except (OSError, ValueError, TypeError, KeyError, VerificationDenied):
+        return "HOLD_UNVERIFIED_PRIVATE_BUNDLE"
+
 def _private_release() -> None:
     revision = guard._checkout()
     approval = _authority(revision)
