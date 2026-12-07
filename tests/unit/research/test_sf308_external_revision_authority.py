@@ -174,3 +174,49 @@ def test_verifier_clean_checkout_independently_pinned(
     monkeypatch.setattr(guard, "_checkout", lambda: DIFFERENT)
     with pytest.raises(VerificationDenied):
         verifier._activate(auth.VERIFY)
+
+
+def test_execution_caller_requires_external_approval_and_matching_one_use_grant(
+    owner_record: tuple[Path, dict[str, object]],
+    tmp_path: Path,
+) -> None:
+    """A saved single-use permit cannot itself become independent owner approval."""
+    path, approval = owner_record
+    root = tmp_path / "fictional-attempt"
+    root.mkdir(mode=0o700)
+    policy, profile = operator.POLICIES[0], operator.PROFILES[0]
+    now = datetime.now(UTC)
+    permit = {
+        "schema": operator.EXECUTION_GRANT_SCHEMA,
+        "action": auth.EXECUTE,
+        "decision_url": auth.OWNER_EXECUTION_DECISION,
+        "matrix_sha256": approval["matrix_sha256"],
+        "revision": REVISION,
+        "owner_uid": os.getuid(),
+        "attempt_id": root.name,
+        "policy": policy,
+        "profile": profile,
+        "source_generation": "generation-0001",
+        "source_audit_sha256": auth.FROZEN_ORIGINAL_AUDIT_SHA256,
+        "source_report_sha256": auth.FROZEN_PROVISIONAL_REPORT_SHA256,
+        "source_dataset_sha256": auth.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+        "source_five_minute_sha256": auth.FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+        "study_id": auth.STUDY,
+        "not_before": (now - timedelta(minutes=1)).isoformat(),
+        "expires_at": (now + timedelta(minutes=30)).isoformat(),
+        "revoked": False,
+    }
+    from scripts import sf296_guarded_v2 as guarded
+
+    grant_file = root / (
+        operator.PERMIT_PREFIX + policy.lower() + "-" + profile.lower()
+        + ".json"
+    )
+    guarded._json(grant_file, permit)
+    expected = hashlib.sha256(canonical_bytes(permit)).hexdigest()
+    assert operator._protected_grant(root, REVISION, policy, profile) == expected
+    with pytest.raises(VerificationDenied):
+        operator._protected_grant(root, DIFFERENT, policy, profile)
+    path.parent.joinpath("sf308-protected-v2-authority.revoked").touch(mode=0o600)
+    with pytest.raises(VerificationDenied):
+        operator._protected_grant(root, REVISION, policy, profile)
