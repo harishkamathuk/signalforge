@@ -164,7 +164,10 @@ def verify_only_action(action: str) -> None:
     _require(type(action) is str and action == VERIFY_ACTION)
 
 
-def consume_once(*, root: Path, permit_sha256: str, verifier_nonce: str) -> Path:
+def consume_once(
+    *, root: Path, permit_sha256: str, verifier_nonce: str,
+    kind: str = "verify",
+) -> Path:
     """Irreversibly consume in existing 0700 fictional/private T2 custody.
 
     This helper is NOT a grant issuer. It may be called only after independent
@@ -173,15 +176,17 @@ def consume_once(*, root: Path, permit_sha256: str, verifier_nonce: str) -> Path
     A crash after creation MUST NOT delete or retry the consumption marker.
     """
     _require(_hex(permit_sha256, 64) and _nonempty(verifier_nonce))
+    _require(kind in ("verify", "execution"))
     _require(root.is_dir() and not root.is_symlink())
     metadata = root.stat()
     _require(
         stat.S_IMODE(metadata.st_mode) == 0o700
         and metadata.st_uid == os.getuid()
     )
-    marker = root / ("verify-consumed-" + permit_sha256 + ".json")
+    marker = root / (kind + "-consumed-" + permit_sha256 + ".json")
     content = canonical_bytes({
-        "schema": "sf308-verification-consumption-v1",
+        "schema": "sf308-protected-permit-consumption-v1",
+        "kind": kind,
         "permit_sha256": permit_sha256,
         "verifier_nonce": verifier_nonce,
     })
