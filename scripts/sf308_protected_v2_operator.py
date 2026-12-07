@@ -197,7 +197,7 @@ def _command(
 def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
     _effective_limits(fixture=(kind == FIXTURE_KIND))
     os.umask(0o077)
-    root = guard._root(root)
+    root = custody.science_root(root)
     marker = guard._record(root / MARKER, root=root)
     revision = _checkout()
     _require(
@@ -297,7 +297,7 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
 
 
 def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
-    root = guard._root(root)
+    root = custody.science_root(root)
     revision = _checkout()
     _require(kind in (FIXTURE_KIND, SCIENCE_KIND))
     _require(policy in POLICIES and profile in PROFILES)
@@ -389,7 +389,7 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
 
 def _verify_fictional(root: Path, policy: str, profile: str) -> None:
     """Fictional integration without protected permit or protected source."""
-    root = guard._root(root)
+    root = custody.science_root(root)
     revision = _checkout()
     request = _request(FIXTURE_KIND, policy, profile, revision, root)
     saved, _, _ = custody.read_committed_set(
