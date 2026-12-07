@@ -8,6 +8,7 @@ custody, independent attestations, cohort and output code remain exercised.
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -214,7 +215,7 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
     # decision oracles, real cohort calculation and private commit are not mocked.
     monkeypatch.setattr(disclosure, "_authority", lambda _rev: authority)
     disclosure._private_release()
-    report = _decode_canonical((final / "report.json").read_bytes())
+    report = json.loads((final / "report.json").read_bytes())
     assert report["science_admission_contract"] == disclosure.ADMISSION_CONTRACT
     assert set(report["scenario_sets"]) == set(disclosure.NAMES)
     assert report["execution_valid"] is False
