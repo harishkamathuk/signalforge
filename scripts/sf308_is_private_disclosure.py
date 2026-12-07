@@ -35,7 +35,11 @@ from signalforge.research.scenario_reportability import (
 )
 from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
 from signalforge.research.sf308_is_comparison import _population
-from signalforge.research.sf308_is_economic_report import _is_pair, classify_four
+from signalforge.research.sf308_is_economic_report import (
+    _expectancy_difference,
+    _is_pair,
+    classify_four,
+)
 from signalforge.research.sf308_protected_v2_authority import (
     VerificationDenied,
     _hex,
@@ -48,6 +52,14 @@ APPROVED_HISTORICAL_REVISION = "2f21d2d7995bf901ef184fa23f9be142f245ab5c"
 OWNER_DECISION = (
     "https://github.com/harishkamathuk/signalforge/issues/308"
     "#issuecomment-7497074896"
+)
+METRICS_DECISION = (
+    "https://github.com/harishkamathuk/signalforge/issues/308"
+    "#issuecomment-7497269333"
+)
+REVIEW_ACCEPT = (
+    "https://github.com/harishkamathuk/signalforge/issues/308"
+    "#issuecomment-7497171995"
 )
 STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 ATTEMPT = "sf308-protected-v2-365d-20261207-a1"
@@ -66,7 +78,8 @@ IDENTITY_FIELDS = frozenset((
     "source_replay_attestation_sha256", "verifier_parent_ack_sha256",
 ))
 AUTH_FIELDS = frozenset((
-    "schema", "owner_decision", "review_accept_url", "review_evidence_sha256",
+    "schema", "owner_decision", "metrics_decision",
+    "review_accept_url", "review_evidence_sha256",
     "owner_uid", "recipient", "study_id", "attempt_id", "source_generation",
     "source_audit_sha256", "source_report_sha256", "source_dataset_sha256",
     "source_five_minute_sha256", "matrix_sha256", "execution_revision",
@@ -137,13 +150,10 @@ def _authority(revision: str) -> dict[str, Any]:
     value = json.loads(raw)
     _deny(type(value) is dict and set(value) == AUTH_FIELDS)
     _deny(raw == canonical_bytes(value))
-    _deny(value["schema"] == SCHEMA and value["owner_decision"] == OWNER_DECISION)
+    _deny(value["schema"] == SCHEMA and value["owner_decision"] == OWNER_DECISION
+          and value["metrics_decision"] == METRICS_DECISION)
     _deny(
-        type(value["review_accept_url"]) is str
-        and value["review_accept_url"].startswith(
-            "https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-"
-        )
-        and value["review_accept_url"].split("#issuecomment-")[-1].isdigit()
+        value["review_accept_url"] == REVIEW_ACCEPT
         and _hex(value["review_evidence_sha256"], 64)
     )
     # The trusted owner must separately read back that actual 04 ACCEPT in
@@ -358,6 +368,15 @@ def _project(
                 },
                 "gross_modeled_r_total": row["total_gross_modeled_r"],
                 "gross_modeled_r_mean_per_q": row["average_r_expectancy"],
+                "win_rate": row["win_rate"],
+                "holding_duration_1m_buckets": row["holding_duration_1m_buckets"],
+                "profit_factor_r": row["profit_factor_r"],
+                "maximum_cumulative_r_drawdown": row["maximum_cumulative_r_drawdown"],
+                "frequency_per_1000_expected_5m_decisions": (
+                    row["frequency_per_1000_expected_5m_decisions"]
+                ),
+                "modeled_exit_reason_counts": row["modeled_exit_reason_counts"],
+                "cutoff_lifecycle": row["cutoff_lifecycle"],
                 "predeclared_screens": {
                     "a_positive": a > 0,
                     "q_at_least_100": q >= 100,
@@ -382,6 +401,21 @@ def _project(
         "economic_basis": "GROSS_MODELED_PRICE_DISTANCE_R_NOT_NET_OR_EXECUTABLE",
         "classification": classify_four(pairs),
         "scenario_sets": rows,
+        "assumption_sensitivity": {
+            "basis": "INDEPENDENT_NON_POOLED_RESULTS",
+            "path_ohlc_minus_olhc_by_profile": {
+                profile: _expectancy_difference(
+                    pairs[(POLICIES[0], profile)], pairs[(POLICIES[1], profile)],
+                )
+                for profile in PROFILES
+            },
+            "raw_reference_minus_adverse_by_path": {
+                policy: _expectancy_difference(
+                    pairs[(policy, PROFILES[0])], pairs[(policy, PROFILES[1])],
+                )
+                for policy in POLICIES
+            },
+        },
         "provenance": {
             "source_generation": "generation-0001",
             "source_dataset_sha256": FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
@@ -391,6 +425,7 @@ def _project(
             "verifier_revision": APPROVED_HISTORICAL_REVISION,
             "disclosure_revision": approval["disclosure_revision"],
             "owner_decision": OWNER_DECISION,
+            "metrics_decision": METRICS_DECISION,
             "review_accept_url": approval["review_accept_url"],
             "review_evidence_sha256": approval["review_evidence_sha256"],
         },
