@@ -210,7 +210,18 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
         assert row["actionable_d"] == row["created_a"] + row["blocked_b"]
         assert row["created_a"] == (row["qualified_is_closed_q"]
                                     + row["excluded_unresolved_x"])
-        assert row["qualified_is_closed_q"] < 100
+        # Independent flat-price fixture oracle: no momentum signal is actionable.
+        assert row["actionable_d"] == 0
+        assert row["created_a"] == 0
+        assert row["blocked_b"] == 0
+        assert row["qualified_is_closed_q"] == 0
+        assert row["excluded_unresolved_x"] == 0
+        assert row["gross_modeled_r_total"] == "0"
+        assert row["gross_modeled_r_mean_per_q"] == {
+            "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES",
+        }
+        assert row["coverage_q_over_a"]["status"] == "UNDEFINED"
+        assert row["predeclared_screens"]["q_at_least_100"] is False
     assert report["classification"] == "INCONCLUSIVE"
     assert report["oos"] == "SEALED"
     assert report["execution_valid"] is False
