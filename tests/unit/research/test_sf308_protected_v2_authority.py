@@ -185,3 +185,32 @@ def test_s6_m1_symlink_and_nonprivate_custody_denied(tmp_path) -> None:
         authority.consume_once(
             root=tmp_path, permit_sha256=digest, verifier_nonce="fictional-once",
         )
+
+
+def test_s6_m1_concurrent_duplicate_consumption_has_exactly_one_winner(tmp_path) -> None:
+    """N02: atomic exclusive creation denies the second concurrent verifier."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    tmp_path.chmod(0o700)
+    digest = _check(_permit())
+    start = Barrier(2)
+
+    def invoke(nonce: str) -> str:
+        start.wait(timeout=10)
+        try:
+            authority.consume_once(
+                root=tmp_path, permit_sha256=digest, verifier_nonce=nonce,
+            )
+            return "CONSUMED"
+        except authority.VerificationDenied:
+            return "DENIED"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(invoke, "fictional-worker-1")
+        second = pool.submit(invoke, "fictional-worker-2")
+        outcomes = [first.result(), second.result()]
+    assert sorted(outcomes) == ["CONSUMED", "DENIED"]
+    marker = tmp_path / ("verify-consumed-" + digest + ".json")
+    assert marker.is_file()
+    assert marker.stat().st_mode & 0o777 == 0o600
