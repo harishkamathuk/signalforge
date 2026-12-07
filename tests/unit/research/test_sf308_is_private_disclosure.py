@@ -53,7 +53,7 @@ def fictional_owner(
         "disclosure_revision": "b" * 40,
         "scope": disclosure.SCOPE,
         "set_identities": {
-            name: {key: "c" * 64 for key in disclosure.IDENTITY_FIELDS}
+            name: dict(disclosure.ACCEPTED_ORIGINAL_SET_IDENTITIES[name])
             for name in disclosure.NAMES
         },
         "not_before": (now - timedelta(minutes=1)).isoformat(),
@@ -106,7 +106,7 @@ def test_owner_record_fails_closed(
     elif mutation == "forged_attestation":
         value["set_identities"][disclosure.NAMES[0]][
             "source_replay_attestation_sha256"
-        ] = "forged"
+        ] = "a" * 64  # valid-looking substituted original digest
     elif mutation == "scope":
         value["scope"] = "RELEASE_OOS"
     elif mutation == "expiry":
@@ -123,6 +123,21 @@ def test_owner_record_fails_closed(
     )
     with pytest.raises(VerificationDenied):
         disclosure._authority("b" * 40)
+
+
+
+def test_review_accepted_original_identities_are_not_self_supplied(
+    fictional_owner: tuple[Path, dict[str, object]],
+) -> None:
+    """A fully valid-looking alternate original digest is rejected."""
+    path, original = fictional_owner
+    value = json.loads(canonical_bytes(original))
+    first = disclosure.NAMES[0]
+    value["set_identities"][first]["worker_receipt_sha256"] = "e" * 64
+    path.write_bytes(canonical_bytes(value))
+    with pytest.raises(VerificationDenied):
+        disclosure._authority("b" * 40)
+
 
 
 def test_symlink_permissions_and_revocation_denied(
