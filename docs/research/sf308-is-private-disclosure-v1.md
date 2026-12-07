@@ -163,3 +163,26 @@ fully matching committed bundle still cannot prove the crashed
 parent-directory fsync completed. Preserve the existing files and return
 the exact non-disclosing custody state to Conversation 00 if additional
 recovery or disclosure action is desired. No repaired success claim.
+
+
+## Independently frozen 04.06 original-chain identities — F01 correction
+
+The 04.06 Google Drive handoff *SignalForge | 04 — Backtesting & Validation — Chat Handoff*
+(file ID \`15Y43q6mznL5CidEZaRdeNTg1DpE_6vDn5FPAaYCy3XQ\`) preserves
+16 **non-economic** A05/A07 SHA-256 values: original worker receipt,
+producer ACK, source-replay attestation and verifier ACK for each frozen
+OHLC/OLHC × REFERENCE_RAW/ADVERSE_RAW lane. They were recorded from the
+reviewer-directed original preserved-byte audit, not from the new disclosure
+owner record. These accepted digests are now **pinned separately in the
+source** as \`ACCEPTED_ORIGINAL_SET_IDENTITIES\`. Production authority
+admission requires exact equality with that independently reviewed map,
+then exact equality again with current authenticated original saved bytes.
+A substituted yet well-formed owner-record digest is therefore denied.
+
+For the source-to-review authority chain, the accepted 04 GitHub comment
+body SHA-256 is \`c872e72d5fa3829ca4c150e152c83a8030434a533c19c4ed28ce11163d540390\`
+and matrix SHA-256 is \`e9071d96756e2274423550424471b5ac1f6b70d6b83b197ac43675be8515a0a5\`.
+The trusted owner may independently reproduce these values with an
+authenticated GitHub GET and literal UTF-8 byte hashing, compare them
+with the pinned source and read back the 04 Drive source. No additional
+public infrastructure, historical rerun or external upload is necessary.
