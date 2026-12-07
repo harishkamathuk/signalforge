@@ -252,3 +252,22 @@ def test_s6_four_new_fictional_worker_sets_source_free_combination(
     monkeypatch.setattr(verifier, "_read_attested", missing)
     with pytest.raises(VerificationDenied):
         verifier._verify_four(tmp_path)
+
+
+def test_s6_frozen_protected_lane_order_requires_previous_qualified_custody(
+    tmp_path: Path,
+) -> None:
+    """Future original study refuses outcome-dependent lane selection/skipping."""
+    tmp_path.chmod(0o700)
+    assert operator.STUDY_ORDER == (
+        (operator.POLICIES[0], operator.PROFILES[0]),
+        (operator.POLICIES[1], operator.PROFILES[0]),
+        (operator.POLICIES[0], operator.PROFILES[1]),
+        (operator.POLICIES[1], operator.PROFILES[1]),
+    )
+    operator._admit_study_order(
+        tmp_path, operator.POLICIES[0], operator.PROFILES[0], REVISION,
+    )
+    for policy, profile in operator.STUDY_ORDER[1:]:
+        with pytest.raises((VerificationDenied, guard.OperatorBlocked)):
+            operator._admit_study_order(tmp_path, policy, profile, REVISION)
