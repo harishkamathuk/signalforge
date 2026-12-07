@@ -203,6 +203,10 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         and marker.get("kind") == kind
         and type(marker.get("nonce")) is str
         and type(marker.get("scope")) is str
+        and (
+            (kind == FIXTURE_KIND and marker.get("execution_grant_sha256") is None)
+            or (kind == SCIENCE_KIND and type(marker.get("execution_grant_sha256")) is str)
+        )
     )
     lockfd = os.open(root / LOCK, os.O_RDONLY | os.O_NOFOLLOW)
     try:
@@ -266,6 +270,7 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         source_kind=kind, nonce=marker["nonce"], scope=marker["scope"],
         source_identity=identity, matrix_sha256=matrix_id, blobs=blobs,
         source_lineage=original_lineage,
+        execution_grant_sha256=marker["execution_grant_sha256"],
     ))
     guard._sync_dir(stage)
 
@@ -292,7 +297,7 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
         if execution_digest is not None:
             # A crash permanently consumes this single use grant.
             consume_once(root=root, permit_sha256=execution_digest,
-                         verifier_nonce="scenario-" + name)
+                         verifier_nonce="scenario-" + name, kind="execution")
         nonce = secrets.token_hex(16)
         scope = f"sf308-v2-{os.getpid()}-{nonce[:8]}.scope"
         stage = root / (name + ".staging")
@@ -301,6 +306,7 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
             "schema": "sf308-protected-v2-parent-v1",
             "revision": revision, "nonce": nonce, "scope": scope,
             "kind": kind, "policy": policy, "profile": profile,
+            "execution_grant_sha256": execution_digest,
         })
         guard._sync_dir(root)
         exit_code = 127
