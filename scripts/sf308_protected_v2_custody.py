@@ -51,13 +51,16 @@ def worker_receipt(
     *, revision: str, policy: str, profile: str, source_kind: str,
     nonce: str, scope: str, source_identity: str, matrix_sha256: str,
     blobs: dict[str, bytes],
+    source_lineage: dict[str, str] | None = None,
 ) -> dict[str, object]:
     _require(source_kind in (SOURCE_KIND, FICTIONAL_KIND))
+    _require(source_lineage is not None if source_kind == SOURCE_KIND else source_lineage is None)
     _require(all(len(value) == 64 for value in (source_identity, matrix_sha256)))
     return {
         "schema": RECEIPT_SCHEMA,
         "science_contract": SCIENCE_CONTRACT,
         "source_kind": source_kind,
+        "source_lineage": source_lineage,
         "source_identity": source_identity,
         "matrix_sha256": matrix_sha256,
         "revision": revision,
@@ -119,6 +122,23 @@ def read_committed_set(
             and worker.get("revision") == revision
             and worker.get("files") == evidence_file_ids(blobs)
         )
+        if not allow_fictional:
+            from signalforge.research.btc_raw_diagnostic_input import (
+                FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                FROZEN_ORIGINAL_AUDIT_SHA256,
+                FROZEN_PROVISIONAL_REPORT_SHA256,
+                FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+            )
+            _require(source_identity == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH)
+            _require(worker.get("source_lineage") == {
+                "source_generation": "generation-0001",
+                "independent_audit_sha256": FROZEN_ORIGINAL_AUDIT_SHA256,
+                "source_diagnostic_id": FROZEN_PROVISIONAL_REPORT_SHA256,
+                "dataset_content_hash": FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                "five_minute_close_sha256": FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+            })
+        else:
+            _require(worker.get("source_lineage") is None)
         _require(
             ack.get("schema") == ACK_SCHEMA
             and ack.get("name") == name
