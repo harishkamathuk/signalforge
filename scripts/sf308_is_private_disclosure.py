@@ -41,13 +41,13 @@ from signalforge.research.sf308_is_economic_report import (
     classify_four,
 )
 from signalforge.research.sf308_protected_v2_authority import (
+    SCIENCE_CONTRACT,
     VerificationDenied,
     _hex,
     _time,
     canonical_bytes,
 )
 from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
-from signalforge.research.sf308_protected_v2_authority import SCIENCE_CONTRACT
 
 APPROVED_HISTORICAL_REVISION = "2f21d2d7995bf901ef184fa23f9be142f245ab5c"
 # Source-controlled production constant. Only fictional tests may monkeypatch.
