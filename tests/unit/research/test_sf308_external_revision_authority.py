@@ -246,6 +246,10 @@ def test_revocation_after_worker_stops_blocks_parent_promotion(
     monkeypatch.setattr(guard, "_checkout", lambda: REVISION)
     monkeypatch.setattr(operator, "_admit_study_order", lambda *_a: None)
     monkeypatch.setattr(
+        auth, "approved_authority",
+        lambda _revision, _action: {"matrix_sha256": "d" * 64},
+    )
+    monkeypatch.setattr(
         operator, "_command", lambda *_a: ["fictional-controlled-worker"],
     )
     monkeypatch.setattr(guard, "_stop", lambda _scope: True)
