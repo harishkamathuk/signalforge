@@ -41,7 +41,7 @@ POLICIES = ("BTC_OHLC_PATH_V1", "BTC_OLHC_PATH_V1")
 PROFILES = ("REFERENCE_RAW", "ADVERSE_RAW")
 MARKER = ".sf308-protected-active.json"
 LOCK = ".sf308-protected-launch.lock"
-PERMIT_FILE = "sf308-protected-v2-execution-grant.json"
+PERMIT_PREFIX = "sf308-protected-v2-execution-grant-"
 SCIENCE_KIND = custody.SOURCE_KIND
 FIXTURE_KIND = custody.FICTIONAL_KIND
 
@@ -72,7 +72,8 @@ def _protected_grant(root: Path, revision: str, policy: str, profile: str) -> st
 
     matrix = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
     _require(hashlib.sha256(matrix.read_bytes()).hexdigest() == PROTECTED_MATRIX_SHA256)
-    document = guard._record(root / PERMIT_FILE, root=root)
+    grant_path = root / (PERMIT_PREFIX + policy.lower() + "-" + profile.lower() + ".json")
+    document = guard._record(grant_path, root=root)
     _require(
         set(document) == {
             "schema", "action", "decision_url", "matrix_sha256", "revision",
