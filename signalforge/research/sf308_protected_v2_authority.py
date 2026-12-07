@@ -137,6 +137,7 @@ def validate_permit(
         "study_id", "attempt_id", "set_id", "set_path",
         "policy", "profile", "receipt_sha256", "ack_sha256",
         "worker_nonce", "worker_scope", "verifier_nonce", "verifier_scope",
+        "recipient",
     })
     _require(all(value[key] == wanted for key, wanted in expected.items()))
     _require(
@@ -156,6 +157,7 @@ def validate_permit(
     _require(now.utcoffset() is not None)
     current = now.astimezone(UTC)
     _require(begin <= current < end and begin < end)
+    _require((end - begin).total_seconds() <= 7200)
     return hashlib.sha256(canonical_bytes(value)).hexdigest()
 
 
