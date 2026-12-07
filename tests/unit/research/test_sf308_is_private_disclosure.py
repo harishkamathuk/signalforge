@@ -519,3 +519,53 @@ def test_interrupted_private_commit_fails_closed_without_auto_retry(
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in staging.iterdir())
     with pytest.raises(VerificationDenied):
         disclosure._private_release()
+
+
+
+def test_post_promotion_fsync_failure_reconciliation_is_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Real atomic promotion occurs; failed parent fsync never permits retry."""
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    final = private / "sf308-is-disclosure"
+    original = tmp_path / "preserved"
+    original.mkdir(mode=0o700)
+    record = {"disclosure_revision": "d" * 40}
+    report = {
+        "schema": disclosure.REPORT_SCHEMA,
+        "study_id": disclosure.STUDY,
+        "attempt_id": disclosure.ATTEMPT,
+        "provenance": {"disclosure_revision": "d" * 40},
+        "oos": "SEALED",
+        "execution_valid": False,
+    }
+    monkeypatch.setattr(disclosure.guard, "_checkout", lambda: "d" * 40)
+    monkeypatch.setattr(disclosure, "_authority", lambda _sha: dict(record))
+    monkeypatch.setattr(disclosure, "report_path", lambda: final)
+    monkeypatch.setattr(disclosure, "evidence_path", lambda: original)
+    monkeypatch.setattr(disclosure, "_read_four", lambda *_a: ({}, {}, {}))
+    monkeypatch.setattr(disclosure, "_project", lambda *_a: dict(report))
+    actual_sync = disclosure.guard._sync_dir
+
+    def fail_only_parent(path: Path) -> None:
+        if path == private:
+            raise OSError("fictional post-promotion parent fsync failure")
+        actual_sync(path)
+
+    monkeypatch.setattr(disclosure.guard, "_sync_dir", fail_only_parent)
+    assert disclosure.main() == 2
+    denial = json.loads(capsys.readouterr().out)
+    assert denial["status"] == "RELEASE_BLOCKED"
+    assert final.exists()
+    assert disclosure.reconcile_private_release() == (
+        "HOLD_COMMITTED_BUNDLE_FSYNC_UNCONFIRMED"
+    )
+    first = (final / "report.json").read_bytes()
+    assert disclosure.main() == 2
+    assert (final / "report.json").read_bytes() == first
+    assert list(original.iterdir()) == []
+    # Partial or tampered custody must not turn into a reconciled PASS.
+    (final / "receipt.json").write_bytes(b"{}\n")
+    assert disclosure.reconcile_private_release() == "HOLD_UNVERIFIED_PRIVATE_BUNDLE"
