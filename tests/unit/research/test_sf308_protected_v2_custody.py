@@ -148,3 +148,21 @@ def test_s6_fictional_detached_attestation_tamper_denied(
         actual.pop("files")
     with pytest.raises(VerificationDenied):
         custody.require_attestation(json.dumps(actual).encode(), expected=expected)
+
+
+@pytest.mark.parametrize("legacy", [
+    "sf308-historical-is-gross-r-v1", "sf308-historical-is-gross-r-v2",
+    "sf308-historical-is-gross-r-v3", "sf308-single-scenario-diagnostic-v4",
+    "sf308-stage5-fictional-20261206-a1", "sf308-p2-20261130-a1",
+])
+def test_s6_rejects_historical_root_or_nested_alias(
+    tmp_path: Path, legacy: str,
+) -> None:
+    ancestor = tmp_path / legacy
+    ancestor.mkdir(mode=0o700)
+    alias = ancestor / "nested-new-run"
+    alias.mkdir(mode=0o700)
+    with pytest.raises(VerificationDenied):
+        custody.science_root(ancestor)
+    with pytest.raises(VerificationDenied):
+        custody.science_root(alias)
