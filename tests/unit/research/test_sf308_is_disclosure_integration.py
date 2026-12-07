@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,12 +20,9 @@ from scripts import sf296_guarded_v2 as guard
 from scripts import sf308_is_private_disclosure as disclosure
 from scripts import sf308_protected_v2_custody as custody
 from scripts import sf308_protected_v2_operator as operator
-from signalforge.config.identity import canonical_config_json
 from signalforge.research.scenario_reportability import _decode_canonical, _utc
 from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
-from signalforge.research.sf308_protected_v2_authority import (
-    VerificationDenied, consume_once,
-)
+from signalforge.research.sf308_protected_v2_authority import consume_once
 
 REV = "f" * 40
 MATRIX = "0" * 64
