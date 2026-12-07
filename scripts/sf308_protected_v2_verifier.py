@@ -115,14 +115,20 @@ def _grant(root: Path, policy: str, profile: str,
         "worker_scope": receipt["scope"],
         "verifier_nonce": verifier_nonce,
         "verifier_scope": verifier_scope,
+        "recipient": "owner-uid-" + str(os.getuid()),
     }
+    permit_digest = hashlib.sha256(
+        json.dumps(permit, sort_keys=True, separators=(",", ":")).encode()
+        + b"\\n"
+    ).hexdigest()
+    revoked = (root / ("verify-revoked-" + permit_digest + ".json")).exists()
     digest = validate_permit(
         permit,
         decision_url=PROTECTED_VERIFY_DECISION,
         execution_revision=APPROVED_EXECUTION_REVISION,
         verifier_revision=APPROVED_VERIFIER_REVISION,
         owner_uid=os.getuid(), expected=expected,
-        now=datetime.now(UTC),
+        now=datetime.now(UTC), revoked=revoked,
     )
     verify_only_action(permit["action"])
     return digest, permit
@@ -245,6 +251,12 @@ def _verifier_worker(root: Path, policy: str, profile: str) -> None:
             strict_reference=saved["strict-reference.json"],
             oracle=saved["actionable-decisions.json"],
         )
+        # A revoked/expired authority cannot be promoted after long replay.
+        post_digest, _ = _grant(
+            root, policy, profile, receipt, ack, source_identity,
+            marker["scope"], marker["nonce"],
+        )
+        _require(post_digest == digest)
         journal.update("VERIFIER_ATTESTATION")
         attestation = custody.verifier_attestation(
             permit_sha256=digest, revision=revision,
