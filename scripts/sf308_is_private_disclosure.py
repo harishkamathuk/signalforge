@@ -61,6 +61,15 @@ REVIEW_ACCEPT = (
     "https://github.com/harishkamathuk/signalforge/issues/308"
     "#issuecomment-7497171995"
 )
+# SHA-256 of exact UTF-8 GitHub API review comment BODY, independently
+# computed from live 04.06 ACCEPT; never selected by a private grant.
+REVIEW_ACCEPT_BODY_SHA256 = (
+    "c872e72d5fa3829ca4c150e152c83a8030434a533c19c4ed28ce11163d540390"
+)
+# Independently accepted 04.06 A04 frozen matrix identity.
+ACCEPTED_MATRIX_SHA256 = (
+    "e9071d96756e2274423550424471b5ac1f6b70d6b83b197ac43675be8515a0a5"
+)
 STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 ATTEMPT = "sf308-protected-v2-365d-20261207-a1"
 SCHEMA = "sf308-is-owner-disclosure-authority-v1"
@@ -154,7 +163,7 @@ def _authority(revision: str) -> dict[str, Any]:
           and value["metrics_decision"] == METRICS_DECISION)
     _deny(
         value["review_accept_url"] == REVIEW_ACCEPT
-        and _hex(value["review_evidence_sha256"], 64)
+        and value["review_evidence_sha256"] == REVIEW_ACCEPT_BODY_SHA256
     )
     # The trusted owner must separately read back that actual 04 ACCEPT in
     # GitHub before creating this record. A URL string is not GitHub proof.
@@ -168,7 +177,7 @@ def _authority(revision: str) -> dict[str, Any]:
         and value["source_report_sha256"] == FROZEN_PROVISIONAL_REPORT_SHA256
         and value["source_dataset_sha256"] == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
         and value["source_five_minute_sha256"] == FROZEN_FIVE_MINUTE_CLOSE_SHA256
-        and _hex(value["matrix_sha256"], 64)
+        and value["matrix_sha256"] == ACCEPTED_MATRIX_SHA256
         and value["execution_revision"] == APPROVED_HISTORICAL_REVISION
         and value["verifier_revision"] == APPROVED_HISTORICAL_REVISION
         and value["disclosure_revision"] == revision
