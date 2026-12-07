@@ -11,7 +11,9 @@ from typing import Any
 
 from scripts import sf296_guarded_v2 as guard
 from signalforge.research.sf308_protected_v2_authority import (
-    ATTESTATION_SCHEMA, SCIENCE_CONTRACT, VerificationDenied,
+    ATTESTATION_SCHEMA,
+    SCIENCE_CONTRACT,
+    VerificationDenied,
 )
 
 RECEIPT_SCHEMA = "sf308-protected-science-worker-receipt-v1"
@@ -134,9 +136,9 @@ def check_staged_worker(
             )
             from signalforge.research.btc_raw_diagnostic_input import (
                 FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                FROZEN_FIVE_MINUTE_CLOSE_SHA256,
                 FROZEN_ORIGINAL_AUDIT_SHA256,
                 FROZEN_PROVISIONAL_REPORT_SHA256,
-                FROZEN_FIVE_MINUTE_CLOSE_SHA256,
             )
             _require(source_identity == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH)
             _require(receipt.get("source_lineage") == {
@@ -205,9 +207,9 @@ def read_committed_set(
             )
             from signalforge.research.btc_raw_diagnostic_input import (
                 FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+                FROZEN_FIVE_MINUTE_CLOSE_SHA256,
                 FROZEN_ORIGINAL_AUDIT_SHA256,
                 FROZEN_PROVISIONAL_REPORT_SHA256,
-                FROZEN_FIVE_MINUTE_CLOSE_SHA256,
             )
             _require(source_identity == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH)
             _require(worker.get("source_lineage") == {
