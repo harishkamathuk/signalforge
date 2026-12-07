@@ -34,6 +34,7 @@ from signalforge.research.btc_raw_diagnostic_input import (  # noqa: E402
 from signalforge.research.sf308_protected_v2_authority import (  # noqa: E402
     PROTECTED_VERIFY_DECISION,
     VerificationDenied,
+    canonical_bytes,
     consume_once,
     validate_permit,
     verify_only_action,
@@ -123,10 +124,7 @@ def _grant(root: Path, policy: str, profile: str,
         "verifier_scope": verifier_scope,
         "recipient": "owner-uid-" + str(os.getuid()),
     }
-    permit_digest = hashlib.sha256(
-        json.dumps(permit, sort_keys=True, separators=(",", ":")).encode()
-        + b"\\n"
-    ).hexdigest()
+    permit_digest = hashlib.sha256(canonical_bytes(permit)).hexdigest()
     revoked = (root / ("verify-revoked-" + permit_digest + ".json")).exists()
     digest = validate_permit(
         permit,

@@ -184,6 +184,54 @@ def test_s6_guarded_fictional_parent_worker_custody(
         verifier._parent(tmp_path, policy, profile)
 
 
+
+def test_s6_verifier_revocation_matches_consumed_permit_digest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """N01: the real verifier caller must detect the canonical revocation marker."""
+    import hashlib
+
+    from scripts import stage6_guarded_launcher
+    from signalforge.research.sf308_protected_v2_authority import canonical_bytes
+
+    tmp_path.chmod(0o700)
+    policy, profile = verifier.POLICIES[0], verifier.PROFILES[0]
+    name = verifier._name(policy, profile)
+    permit = {"fictional_only": "revocation-digest-regression"}
+    guard._json(tmp_path / (name + "." + verifier.PERMIT), permit)
+    digest = hashlib.sha256(canonical_bytes(permit)).hexdigest()
+    guard._json(tmp_path / ("verify-revoked-" + digest + ".json"), {
+        "revoked": True,
+    })
+    monkeypatch.setattr(
+        stage6_guarded_launcher, "_source_dir",
+        lambda: tmp_path / "fictional-source-never-opened",
+    )
+    monkeypatch.setattr(verifier, "PROTECTED_VERIFY_DECISION", "fictional-only")
+    monkeypatch.setattr(verifier, "APPROVED_EXECUTION_REVISION", REVISION)
+    monkeypatch.setattr(verifier, "APPROVED_VERIFIER_REVISION", REVISION)
+    monkeypatch.setattr(verifier, "APPROVED_MATRIX_SHA256", "d" * 64)
+
+    def assert_revocation(_permit: dict[str, object], **kwargs: object) -> str:
+        assert kwargs["revoked"] is True
+        raise VerificationDenied("REVOKED")
+
+    monkeypatch.setattr(verifier, "validate_permit", assert_revocation)
+    receipt = {
+        "source_kind": custody.SOURCE_KIND,
+        "source_identity": verifier.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+        "matrix_sha256": "d" * 64,
+        "nonce": "fictional-worker-nonce", "scope": "fictional-worker.scope",
+    }
+    ack = {"scope_confirmed_inactive": True}
+    with pytest.raises(VerificationDenied):
+        verifier._grant(
+            tmp_path, policy, profile,
+            json.dumps(receipt).encode(), json.dumps(ack).encode(),
+            verifier.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+            "sf308-v2-verify-fictional.scope", "e" * 32,
+        )
+
 def test_s6_no_verifier_grant_cannot_trigger_source(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
