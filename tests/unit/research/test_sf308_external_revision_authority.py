@@ -15,7 +15,8 @@ from scripts import sf308_protected_v2_operator as operator
 from scripts import sf308_protected_v2_verifier as verifier
 from signalforge.research import sf308_external_revision_authority as auth
 from signalforge.research.sf308_protected_v2_authority import (
-    VerificationDenied, canonical_bytes,
+    VerificationDenied,
+    canonical_bytes,
 )
 
 REVISION = "f" * 40

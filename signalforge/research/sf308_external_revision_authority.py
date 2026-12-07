@@ -22,7 +22,10 @@ from signalforge.research.btc_raw_diagnostic_input import (
     FROZEN_PROVISIONAL_REPORT_SHA256,
 )
 from signalforge.research.sf308_protected_v2_authority import (
-    VerificationDenied, _hex, _time, canonical_bytes,
+    VerificationDenied,
+    _hex,
+    _time,
+    canonical_bytes,
 )
 
 OWNER_EXECUTION_DECISION = (

@@ -80,7 +80,8 @@ def _original_source_identity() -> str:
 def _protected_grant(root: Path, revision: str, policy: str, profile: str) -> str:
     """Never allow source access based on an old v4 grant or a source pin alone."""
     from signalforge.research.sf308_external_revision_authority import (
-        EXECUTE, approved_authority,
+        EXECUTE,
+        approved_authority,
     )
 
     approval = approved_authority(revision, EXECUTE)
@@ -274,7 +275,8 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         identity = request.source.dataset.content_hash
         if kind == SCIENCE_KIND:
             from signalforge.research.sf308_external_revision_authority import (
-                EXECUTE, approved_authority,
+                EXECUTE,
+                approved_authority,
             )
             matrix_id = approved_authority(revision, EXECUTE)["matrix_sha256"]
         else:
@@ -314,7 +316,8 @@ def _admit_study_order(
     _require((policy, profile) in STUDY_ORDER)
     index = STUDY_ORDER.index((policy, profile))
     from signalforge.research.sf308_external_revision_authority import (
-        EXECUTE, approved_authority,
+        EXECUTE,
+        approved_authority,
     )
     matrix_sha = approved_authority(revision, EXECUTE)["matrix_sha256"]
     for previous_policy, previous_profile in STUDY_ORDER[:index]:
@@ -404,7 +407,8 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
         _require(receipt.get("source_identity") == expected_source)
         if kind == SCIENCE_KIND:
             from signalforge.research.sf308_external_revision_authority import (
-                EXECUTE, approved_authority,
+                EXECUTE,
+                approved_authority,
             )
             matrix_id = approved_authority(revision, EXECUTE)["matrix_sha256"]
         else:
@@ -470,7 +474,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.run_protected:
             from signalforge.research.sf308_external_revision_authority import (
-                EXECUTE, approved_authority,
+                EXECUTE,
+                approved_authority,
             )
             approved_authority(_checkout(), EXECUTE)
             _parent(args.root, args.policy, args.profile, SCIENCE_KIND)

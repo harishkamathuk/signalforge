@@ -539,7 +539,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
         from signalforge.research.sf308_external_revision_authority import (
-            FOUR, VERIFY,
+            FOUR,
+            VERIFY,
         )
         _activate(FOUR if args.verify_four else VERIFY)
         _require(PROTECTED_VERIFY_DECISION is not None)
