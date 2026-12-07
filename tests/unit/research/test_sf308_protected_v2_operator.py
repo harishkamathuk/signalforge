@@ -69,6 +69,7 @@ def test_s6_guarded_fictional_parent_worker_custody(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     tmp_path.chmod(0o700)
+    monkeypatch.setattr(verifier, "_activate", lambda _action: None)
     policy, profile = operator.POLICIES[0], operator.PROFILES[0]
     monkeypatch.setattr(guard, "_checkout", lambda: REVISION)
     monkeypatch.setattr(guard, "_limits", lambda: None)
@@ -195,6 +196,7 @@ def test_s6_verifier_revocation_matches_consumed_permit_digest(
     from signalforge.research.sf308_protected_v2_authority import canonical_bytes
 
     tmp_path.chmod(0o700)
+    monkeypatch.setattr(verifier, "_activate", lambda _action: None)
     policy, profile = verifier.POLICIES[0], verifier.PROFILES[0]
     name = verifier._name(policy, profile)
     permit = {"fictional_only": "revocation-digest-regression"}
@@ -256,6 +258,7 @@ def test_s6_m1_verifier_timeout_consumes_permit_and_preserves_committed_bytes(
 
     assert initial_decision is None
     tmp_path.chmod(0o700)
+    monkeypatch.setattr(verifier, "_activate", lambda _action: None)
     name = operator._name(operator.POLICIES[0], operator.PROFILES[0])
     original = tmp_path / "original-committed-byte.json"
     original.write_bytes(b"fictional-private-proof")
@@ -310,6 +313,7 @@ def test_s6_m1_four_set_source_free_missing_attestation_denied(
 ) -> None:
     """N09: final saved-byte checker cannot quietly read original source."""
     tmp_path.chmod(0o700)
+    monkeypatch.setattr(verifier, "_activate", lambda _action: None)
     monkeypatch.setattr(
         verifier, "_protected_source",
         lambda *_args: pytest.fail("Combined verifier opened original source"),
@@ -329,6 +333,7 @@ def test_s6_four_new_fictional_worker_sets_source_free_combination(
 ) -> None:
     """AC07/N09: changed source-free aggregator reconciles four saved lanes."""
     tmp_path.chmod(0o700)
+    monkeypatch.setattr(verifier, "_activate", lambda _action: None)
     monkeypatch.setattr(guard, "_checkout", lambda: REVISION)
     monkeypatch.setattr(guard, "_limits", lambda: None)
     monkeypatch.setattr(guard, "_stop", lambda _scope: True)
