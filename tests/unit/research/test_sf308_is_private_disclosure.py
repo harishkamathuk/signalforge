@@ -372,3 +372,72 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
     consumption.write_bytes(canonical_bytes({**consumed, "kind": "execution"}))
     with pytest.raises(VerificationDenied):
         disclosure._read_four(root, authority)
+
+
+def test_undefined_existing_is_metrics_are_not_fabricated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Existing undefined semantics stay undefined in descriptive IS output."""
+    actions = {"fictional-action"}
+    monkeypatch.setattr(
+        disclosure, "_population",
+        lambda *_a: ({
+            "created_opportunities": 1, "blocked_actionable_signals": 0,
+        }, actions),
+    )
+    undefined = {"status": "UNDEFINED", "reason": "NO_CLOSED_TRADES"}
+    row: dict[str, object] = {
+        "created_opportunities_a": 1,
+        "blocked_actionable_signals_b": 0,
+        "qualified_is_contained_closed_q": 0,
+        "excluded_or_censored_x": 1,
+        "total_gross_modeled_r": "0",
+        "average_r_expectancy": dict(undefined),
+        "win_rate": dict(undefined),
+        "holding_duration_1m_buckets": dict(undefined),
+        "profit_factor_r": dict(undefined),
+        "maximum_cumulative_r_drawdown": {
+            "value": "0", "basis": "MODELED_CLOSE_BUCKET_ORDER",
+            "reason": "EMPTY_COHORT",
+        },
+        "frequency_per_1000_expected_5m_decisions": {
+            "status": "DEFINED", "value": "0", "unit": "FICTIONAL_UNIT",
+        },
+        "modeled_exit_reason_counts": {},
+        "cutoff_lifecycle": {
+            "CLOSED": 0, "EXPIRED": 0, "REJECTED": 0,
+            "right_censored_open": 1, "right_censored_armed": 0,
+        },
+    }
+    monkeypatch.setattr(disclosure, "_is_pair", lambda *_a: dict(row))
+    monkeypatch.setattr(disclosure, "cross_lane_decision_causes", lambda *_a, **_k: None)
+    monkeypatch.setattr(disclosure, "classify_four", lambda _pairs: "INCONCLUSIVE")
+    base = {
+        "source": {"dataset": "fictional"},
+        "strategy": {"id": "btc_momentum_baseline_v0", "version": "0.1.0-experimental"},
+        "session_and_window": {"is_start": "fictional"},
+        "resource_policy": {},
+        "resource_policy_semantic_hash": "fictional",
+    }
+    keys = tuple((p, f) for p in POLICIES for f in PROFILES)
+    result = disclosure._project(
+        {k: dict(base) for k in keys},
+        {k: {} for k in keys},
+        {k: {"actionable_5m_decision_ends": ["fictional-action"]} for k in keys},
+        {
+            "matrix_sha256": "a" * 64,
+            "disclosure_revision": "b" * 40,
+            "review_accept_url": disclosure.REVIEW_ACCEPT,
+            "review_evidence_sha256": "c" * 64,
+        },
+    )
+    assert result["classification"] == "INCONCLUSIVE"
+    for evidence in result["scenario_sets"].values():
+        assert evidence["qualified_is_closed_q"] == 0
+        for name in ("win_rate", "profit_factor_r", "gross_modeled_r_mean_per_q",
+                     "holding_duration_1m_buckets"):
+            assert evidence[name] == undefined
+        assert evidence["maximum_cumulative_r_drawdown"]["reason"] == "EMPTY_COHORT"
+    sensitivity = result["assumption_sensitivity"]["path_ohlc_minus_olhc_by_profile"]
+    assert all(entry == {"status": "UNDEFINED", "reason": "CONSTITUENT_UNDEFINED"}
+               for entry in sensitivity.values())
