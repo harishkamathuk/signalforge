@@ -218,7 +218,8 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
         assert row["excluded_unresolved_x"] == 0
         assert row["gross_modeled_r_total"] == "0"
         assert row["gross_modeled_r_mean_per_q"] == {
-            "status": "UNDEFINED", "reason": "NO_CLOSED_TRADES",
+            "status": "UNDEFINED", "value": None,
+            "reason": "NO_CLOSED_TRADES",
         }
         assert row["coverage_q_over_a"]["status"] == "UNDEFINED"
         assert row["predeclared_screens"]["q_at_least_100"] is False
