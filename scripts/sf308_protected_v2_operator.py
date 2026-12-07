@@ -24,13 +24,17 @@ if str(ROOT) not in sys.path:
 from scripts import sf296_guarded_v2 as guard  # noqa: E402
 from scripts import sf308_protected_v2_custody as custody  # noqa: E402
 from signalforge.research.scenario_execution import (  # noqa: E402
-    ScenarioAssumptionSet, ScenarioResearchRunner,
+    ScenarioAssumptionSet,
+    ScenarioResearchRunner,
 )
 from signalforge.research.sf308_protected_v2_authority import (  # noqa: E402
-    SCIENCE_CONTRACT, VerificationDenied, consume_once,
+    SCIENCE_CONTRACT,
+    VerificationDenied,
+    consume_once,
 )
 from signalforge.research.sf308_science_v2 import (  # noqa: E402
-    actionable_decision_oracle, protected_actionable_decision_oracle,
+    actionable_decision_oracle,
+    protected_actionable_decision_oracle,
     verify_fictional_science_sources,
 )
 
@@ -84,9 +88,10 @@ def _protected_grant(root: Path, revision: str, policy: str, profile: str) -> st
     grant_path = root / (PERMIT_PREFIX + policy.lower() + "-" + profile.lower() + ".json")
     document = guard._record(grant_path, root=root)
     from signalforge.research.btc_raw_diagnostic_input import (
-        FROZEN_ORIGINAL_AUDIT_SHA256, FROZEN_PROVISIONAL_REPORT_SHA256,
         FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
         FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+        FROZEN_ORIGINAL_AUDIT_SHA256,
+        FROZEN_PROVISIONAL_REPORT_SHA256,
     )
     from signalforge.research.sf308_protected_v2_authority import _time
 
