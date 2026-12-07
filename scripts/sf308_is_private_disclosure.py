@@ -24,7 +24,7 @@ from signalforge.research.btc_raw_diagnostic_input import (
     FROZEN_ORIGINAL_AUDIT_SHA256,
     FROZEN_PROVISIONAL_REPORT_SHA256,
 )
-from signalforge.research.prospective_saved_verifier import verify_v2_structure
+from signalforge.research.prospective_saved_verifier import verify_scenario_v2_saved_structure
 from signalforge.research.scenario_reportability import (
     _decode_canonical,
     _map,
@@ -47,6 +47,7 @@ from signalforge.research.sf308_protected_v2_authority import (
     canonical_bytes,
 )
 from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
+from signalforge.research.sf308_protected_v2_authority import SCIENCE_CONTRACT
 
 APPROVED_HISTORICAL_REVISION = "2f21d2d7995bf901ef184fa23f9be142f245ab5c"
 # Source-controlled production constant. Only fictional tests may monkeypatch.
@@ -74,8 +75,12 @@ ACCEPTED_MATRIX_SHA256 = (
 )
 STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 ATTEMPT = "sf308-protected-v2-365d-20261207-a1"
-SCHEMA = "sf308-is-owner-disclosure-authority-v1"
-REPORT_SCHEMA = "sf308-private-owner-is-gross-r-v1"
+SCHEMA = "sf308-is-owner-disclosure-authority-v2"
+ADMISSION_CONTRACT = "sf308-v2-saved-evidence-admission-v1"
+COR_DECISION = ("https://github.com/harishkamathuk/signalforge/issues/308"
+                "#issuecomment-7499677953")
+RECEIPT_SCHEMA = "sf308-private-is-release-receipt-v2"
+REPORT_SCHEMA = "sf308-private-owner-is-gross-r-v2"
 SCOPE = "RELEASE_FOUR_SCENARIO_IS_GROSS_ONLY"
 IS_START = datetime(2025, 10, 31, tzinfo=UTC)
 IS_END = datetime(2026, 7, 1, tzinfo=UTC)
@@ -136,6 +141,7 @@ ACCEPTED_ORIGINAL_SET_IDENTITIES: dict[str, dict[str, str]] = {
 
 AUTH_FIELDS = frozenset((
     "schema", "owner_decision", "metrics_decision",
+    "admission_cor_decision", "fresh_release_decision",
     "review_accept_url", "review_evidence_sha256",
     "owner_uid", "recipient", "study_id", "attempt_id", "source_generation",
     "source_audit_sha256", "source_report_sha256", "source_dataset_sha256",
@@ -156,7 +162,7 @@ def _home() -> Path:
 
 def authority_path() -> Path:
     """Fixed independent T2 owner trust anchor, no caller-supplied location."""
-    return _home() / ".config" / "signalforge" / "sf308-is-disclosure-authority.json"
+    return _home() / ".config" / "signalforge" / "sf308-v2-is-disclosure-authority.json"
 
 
 def evidence_path() -> Path:
@@ -208,10 +214,22 @@ def _authority(revision: str) -> dict[str, Any]:
     _deny(type(value) is dict and set(value) == AUTH_FIELDS)
     _deny(raw == canonical_bytes(value))
     _deny(value["schema"] == SCHEMA and value["owner_decision"] == OWNER_DECISION
-          and value["metrics_decision"] == METRICS_DECISION)
+          and value["metrics_decision"] == METRICS_DECISION
+          and value["admission_cor_decision"] == COR_DECISION)
     _deny(
         value["review_accept_url"] == REVIEW_ACCEPT
         and value["review_evidence_sha256"] == REVIEW_ACCEPT_BODY_SHA256
+    )
+    # A new, separate 00 post-FIN release decision must be authenticated
+    # independently by the trusted owner before this record is created.
+    # This URL is a T2 owner assertion, not online verification of GitHub.
+    fresh = value["fresh_release_decision"]
+    _deny(
+        type(fresh) is str
+        and fresh.startswith(
+            "https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-"
+        )
+        and fresh not in (OWNER_DECISION, METRICS_DECISION, COR_DECISION)
     )
     # The trusted owner must separately read back that actual 04 ACCEPT in
     # GitHub before creating this record. A URL string is not GitHub proof.
@@ -284,7 +302,7 @@ def _read_four(
                 allow_fictional=(SAVED_SOURCE_KIND == custody.FICTIONAL_KIND),
             )
             producer = json.loads(worker)
-            _deny(type(producer) is dict)
+            _deny(type(producer) is dict and producer.get("science_contract") == SCIENCE_CONTRACT)
             verified = guard._private(root / (name + ".verified"), 0o700, root=root)
             _deny({p.name for p in verified.iterdir()} == {custody.ATTESTATION})
             att = guard._read(verified / custody.ATTESTATION, root=root)
@@ -358,7 +376,11 @@ def _read_four(
                 "verifier_parent_ack_sha256": hashlib.sha256(verification_ack).hexdigest(),
             }
             _deny(identities == approval["set_identities"][name])
-            _deny(verify_v2_structure(
+            # The original detached Stage 6 attestation above independently
+            # verified exact source-bound scenario replay and full actionable
+            # ledger. Here we revalidate the immutable saved structure under
+            # a separately versioned hypothetical-science contract.
+            _deny(verify_scenario_v2_saved_structure(
                 blobs["scenario-result.json"], blobs["source-quality.json"],
                 blobs["strict-reference.json"], science_scope="IS",
                 historical_audit_sha256=(
@@ -384,7 +406,7 @@ def _read_four(
             _strict_reference(
                 _decode_canonical(blobs["strict-reference.json"]), bounds,
                 manifests[(policy, profile)],
-                qualified_windows=frozenset({"IS"}),
+                qualified_windows=frozenset(),
             )
     _deny(len(used_scopes) == len(used_nonces) == len(used_permits) == 8)
     return manifests, results, oracles
@@ -483,6 +505,7 @@ def _project(
     _deny(base is not None)
     return {
         "schema": REPORT_SCHEMA,
+        "science_admission_contract": ADMISSION_CONTRACT,
         "study_id": STUDY,
         "attempt_id": ATTEMPT,
         "is_start_inclusive": "2025-10-31T00:00:00Z",
@@ -525,6 +548,8 @@ def _project(
             "disclosure_revision": approval["disclosure_revision"],
             "owner_decision": OWNER_DECISION,
             "metrics_decision": METRICS_DECISION,
+            "admission_cor_decision": COR_DECISION,
+            "fresh_release_decision": approval["fresh_release_decision"],
             "review_accept_url": approval["review_accept_url"],
             "review_evidence_sha256": approval["review_evidence_sha256"],
         },
@@ -563,7 +588,7 @@ def reconcile_private_release() -> str:
         receipt = json.loads(receipt_raw)
         _deny(
             type(receipt) is dict
-            and receipt.get("schema") == "sf308-private-is-release-receipt-v1"
+            and receipt.get("schema") == RECEIPT_SCHEMA
             and receipt.get("report_sha256") == hashlib.sha256(raw).hexdigest()
             and receipt.get("report_bytes") == len(raw)
             and receipt.get("owner_uid") == os.getuid()
@@ -604,7 +629,7 @@ def _private_release() -> None:
     raw = canonical_bytes(report)
     digest = hashlib.sha256(raw).hexdigest()
     receipt: dict[str, Any] = {
-        "schema": "sf308-private-is-release-receipt-v1",
+        "schema": RECEIPT_SCHEMA,
         "report_sha256": digest,
         "report_bytes": len(raw),
         "study_id": STUDY,
@@ -612,6 +637,7 @@ def _private_release() -> None:
         "disclosure_revision": revision,
         "owner_uid": os.getuid(),
         "authority_sha256": hashlib.sha256(canonical_bytes(approval)).hexdigest(),
+        "science_admission_contract": ADMISSION_CONTRACT,
     }
     # Private staging is outside the immutable historical root. A failed
     # staged attempt stays quarantined and can never be retried automatically.
