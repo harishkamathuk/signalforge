@@ -1,11 +1,7 @@
-name: CI
+name: SF315 four-shard serial equivalence evidence — DO NOT MERGE
 
 on:
   pull_request:
-    branches:
-      - develop
-      - main
-  push:
     branches:
       - develop
       - main
@@ -17,16 +13,41 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  static:
-    name: Static validation
+  validate:
+    name: Serial equivalence evidence (non-mergeable proof)
+    if: github.head_ref == 'ci/sf315-four-shard-serial-equivalence'
+    timeout-minutes: 25
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: signalforge_test
+          POSTGRES_USER: signalforge
+          POSTGRES_PASSWORD: signalforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U signalforge -d signalforge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://signalforge:signalforge@localhost:5432/signalforge_test
+      SIGNALFORGE_DESTRUCTIVE_MIGRATION_TESTS: "1"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: 38da1615eed2feeff6752d4f6e922f351b948e7a
+          persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -55,48 +76,6 @@ jobs:
 
       - name: Build documentation
         run: mkdocs build --strict
-
-  pytest:
-    name: Pytest shard ${{ matrix.shard }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [A, B]
-
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: signalforge_test
-          POSTGRES_USER: signalforge
-          POSTGRES_PASSWORD: signalforge
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U signalforge -d signalforge_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    env:
-      DATABASE_URL: postgresql+psycopg://signalforge:signalforge@localhost:5432/signalforge_test
-      SIGNALFORGE_DESTRUCTIVE_MIGRATION_TESTS: "1"
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install project and development dependencies
-        run: python -m pip install --upgrade pip && python -m pip install -e '.[dev,docs,research]'
 
       - name: Apply Alembic migrations
         run: alembic upgrade head
@@ -160,57 +139,197 @@ jobs:
           print("Unmarked database rejected; schema remained at head")
           PY
 
-      - name: Pytest shard with branch coverage
-        run: python -m scripts.ci_pytest_shards run "${{ matrix.shard }}" "$RUNNER_TEMP/sf315-${{ matrix.shard }}"
-
-      - name: Upload shard evidence
-        uses: actions/upload-artifact@v4
-        with:
-          name: sf315-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/sf315-${{ matrix.shard }}/
-          if-no-files-found: error
-
-  validate:
-    name: Python 3.12 validation
-    runs-on: ubuntu-latest
-    needs: [static, pytest]
-    if: ${{ always() }}
-    steps:
-      - name: Require successful static checks and both shards
-        env:
-          STATIC_RESULT: ${{ needs.static.result }}
-          PYTEST_RESULT: ${{ needs.pytest.result }}
+      - name: Run exact-revision unpartitioned serial pytest with actual outcomes
         run: |
-          test "$STATIC_RESULT" = success
-          test "$PYTEST_RESULT" = success
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
 
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+          import coverage
+          import pytest
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
+          from scripts import ci_pytest_shards as gate
 
-      - name: Install project and development dependencies
-        run: python -m pip install --upgrade pip && python -m pip install -e '.[dev,docs,research]'
+          expected = "38da1615eed2feeff6752d4f6e922f351b948e7a"
+          actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          gate.require(actual == expected, "serial checkout mismatch")
+          root = Path(os.environ["RUNNER_TEMP"]) / "sf315-serial"
+          root.mkdir(exist_ok=False)
+          data = root / "coverage.data"
+          os.environ["COVERAGE_FILE"] = str(data)
+          identity = {
+              "sha": actual,
+              "run": os.environ["GITHUB_RUN_ID"],
+              "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "coverage_version": coverage.__version__,
+              "pytest_version": pytest.__version__,
+              "environment": gate.environment_identity(),
+          }
 
-      - name: Download both shard artifacts
+          class SerialRecorder(gate.Recorder):
+              @pytest.hookimpl(trylast=True)
+              def pytest_collection_modifyitems(self, config, items):
+                  self.inventory = [item.nodeid for item in items]
+                  self.selected = self.inventory.copy()
+
+          recorder = SerialRecorder("serial")
+          status = int(pytest.main([
+              "--cov=signalforge", "--cov-report=term-missing",
+              "--durations=20", f"--junitxml={root / 'junit.xml'}",
+          ], plugins=[recorder]))
+          record = {
+              "identity": identity,
+              "finished": recorder.finished,
+              "exit": status,
+              "inventory": recorder.inventory,
+              "selected": recorder.selected,
+              "deselected": recorder.deselected,
+              "reports": recorder.reports,
+          }
+          if data.is_file():
+              record["coverage_sha256"] = gate.sha256(data)
+          if (root / "junit.xml").is_file():
+              record["junit_sha256"] = gate.sha256(root / "junit.xml")
+          (root / "serial.json").write_text(json.dumps(record), encoding="utf-8")
+          gate.require(status == 0, "serial pytest failed")
+          gate.require(recorder.finished and not recorder.deselected, "serial selection changed")
+          gate.require(len(set(recorder.inventory)) == len(recorder.inventory) > 0,
+                       "invalid serial inventory")
+          gate.require(recorder.reports == [
+              [node, phase, "passed", False]
+              for node in recorder.inventory for phase in gate.PHASES
+          ], "incomplete serial test outcomes")
+          print(f"Serial actual passing tests: {len(recorder.inventory)}")
+          PY
+
+      - name: Require successful corrected sharded run and exact source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47930980057" > "$RUNNER_TEMP/sf315-sharded-run.json"
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          run = json.loads((Path(os.environ["RUNNER_TEMP"]) / "sf315-sharded-run.json").read_text())
+          assert run["id"] == 47930980057
+          assert run["head_sha"] == "76c941797d53202110ba757d3d3a8b6aa8c199a2"
+          assert run["run_attempt"] == 1 and run["event"] == "pull_request"
+          assert run["status"] == "completed" and run["conclusion"] == "success"
+          PY
+
+      - name: Download actual corrected shard artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: sf315-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: sf315-47930980057-1-*
           path: ${{ runner.temp }}/sf315-inputs
+          github-token: ${{ github.token }}
+          run-id: 47930980057
 
-      - name: Verify exact partition and combine branch coverage
+      - name: Download actual combined coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: sf315-combined-47930980057-1
+          path: ${{ runner.temp }}/sf315-combined
+          github-token: ${{ github.token }}
+          run-id: 47930980057
+
+      - name: Compare actual inventory, outcomes, environment and every coverage arc
         run: |
-          python -m scripts.ci_pytest_shards verify "$RUNNER_TEMP/sf315-inputs" "$RUNNER_TEMP/sf315-combined"
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
 
-      - name: Upload combined coverage
+          from scripts import ci_pytest_shards as gate
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          serial = root / "sf315-serial"
+          inputs = root / "sf315-inputs"
+          combined = root / "sf315-combined"
+          result = {"serial_checkout": "38da1615eed2feeff6752d4f6e922f351b948e7a",
+                    "candidate_head": "76c941797d53202110ba757d3d3a8b6aa8c199a2",
+                    "sharded_run": 47930980057, "sharded_attempt": 1}
+          try:
+              baseline = json.loads((serial / "serial.json").read_text())
+              stamp = dict(baseline["identity"], run="47930980057", attempt="1")
+              gate.require(stamp["sha"] == "38da1615eed2feeff6752d4f6e922f351b948e7a", "serial revision mismatch")
+              gate.require(baseline["finished"] is True and baseline["exit"] == 0,
+                           "serial did not succeed")
+              gate.require(baseline["selected"] == baseline["inventory"] and not baseline["deselected"],
+                           "serial selection incomplete")
+              gate.require({p.name for p in inputs.iterdir()} ==
+                           {f"sf315-47930980057-1-{s}" for s in gate.SHARDS},
+                           "missing or unexpected shard directories")
+              records = {}
+              datasets = []
+              for shard in gate.SHARDS:
+                  folder = inputs / f"sf315-47930980057-1-{shard}"
+                  record = json.loads((folder / "manifest.json").read_text())
+                  gate.require(gate.sha256(folder / "coverage.data") == record["coverage_sha256"],
+                               "shard coverage checksum mismatch")
+                  gate.require(gate.sha256(folder / "junit.xml") == record["junit_sha256"],
+                               "shard JUnit checksum mismatch")
+                  records[shard] = record
+                  datasets.append(gate.load_coverage(folder / "coverage.data"))
+              count = gate.check_shards(records, stamp)
+              gate.require(baseline["inventory"] == records["A"]["inventory"],
+                           "serial vs shard collected nodeids/order mismatch")
+              expected_reports = [report for shard in gate.SHARDS for report in records[shard]["reports"]]
+              gate.require(sorted(baseline["reports"]) == sorted(expected_reports),
+                           "serial vs shard actual outcomes mismatch")
+              gate.require(gate.sha256(serial / "coverage.data") == baseline["coverage_sha256"],
+                           "serial coverage checksum mismatch")
+              gate.require(gate.sha256(serial / "junit.xml") == baseline["junit_sha256"],
+                           "serial JUnit checksum mismatch")
+              result.update({"inventory_equal": True, "outcomes_equal": True,
+                             "environment_equal": True, "tests": count,
+                             "shard_counts": {s: len(records[s]["selected"]) for s in gate.SHARDS}})
+              def arcs(data):
+                  found = {}
+                  for name in data.measured_files():
+                      path = Path(name)
+                      gate.require(path.is_absolute() and path.is_relative_to(Path.cwd() / "signalforge"),
+                                   "unexpected coverage path")
+                      gate.require(path.is_file(), "coverage source does not exist")
+                      found[str(path.relative_to(Path.cwd()))] = set(data.arcs(name) or [])
+                  return found
+              union = {}
+              for data in datasets:
+                  for path, values in arcs(data).items():
+                      union.setdefault(path, set()).update(values)
+              merged = arcs(gate.load_coverage(combined / "coverage.data"))
+              gate.require(merged == union, "published combined arcs differ from raw shard union")
+              serial_arcs = arcs(gate.load_coverage(serial / "coverage.data"))
+              diff = {}
+              for path in sorted(set(serial_arcs) | set(merged)):
+                  left = serial_arcs.get(path, set())
+                  right = merged.get(path, set())
+                  if left != right or (path in serial_arcs) != (path in merged):
+                      diff[path] = {
+                          "serial_present": path in serial_arcs, "sharded_present": path in merged,
+                          "serial_only": sorted(left - right), "sharded_only": sorted(right - left),
+                      }
+              result.update({"serial_files": len(serial_arcs), "sharded_files": len(merged),
+                             "serial_arcs": sum(map(len, serial_arcs.values())),
+                             "sharded_arcs": sum(map(len, merged.values())),
+                             "arc_differences": diff, "branch_arc_parity": not diff})
+              gate.require(not diff, "serial vs sharded raw branch-arc difference")
+              result["status"] = "PASS"
+          except Exception as error:
+              result.update({"status": "FAIL", "error": str(error)})
+              raise
+          finally:
+              (serial / "comparison.json").write_text(json.dumps(result, indent=2))
+              print(json.dumps(result, indent=2))
+          PY
+
+      - name: Retain serial and comparison evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sf315-combined-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/sf315-combined/
+          name: sf315-serial-equivalence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sf315-serial/
           if-no-files-found: error
