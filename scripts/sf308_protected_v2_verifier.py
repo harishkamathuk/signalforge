@@ -25,16 +25,22 @@ if str(ROOT) not in sys.path:
 
 from scripts import sf296_guarded_v2 as guard  # noqa: E402
 from scripts import sf308_protected_v2_custody as custody  # noqa: E402
+from signalforge.research.btc_raw_diagnostic_input import (  # noqa: E402
+    FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+    FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+    FROZEN_ORIGINAL_AUDIT_SHA256,
+    FROZEN_PROVISIONAL_REPORT_SHA256,
+)
 from signalforge.research.sf308_protected_v2_authority import (  # noqa: E402
-    PROTECTED_VERIFY_DECISION, VerificationDenied,
-    consume_once, validate_permit, verify_only_action,
+    PROTECTED_VERIFY_DECISION,
+    VerificationDenied,
+    consume_once,
+    validate_permit,
+    verify_only_action,
 )
 from signalforge.research.sf308_science_v2 import (  # noqa: E402
-    cross_lane_decision_causes, verify_protected_science_sources,
-)
-from signalforge.research.btc_raw_diagnostic_input import (  # noqa: E402
-    FROZEN_ORIGINAL_AUDIT_SHA256, FROZEN_PROVISIONAL_REPORT_SHA256,
-    FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH, FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+    cross_lane_decision_causes,
+    verify_protected_science_sources,
 )
 
 SCRIPT = Path(__file__).resolve()
@@ -434,9 +440,9 @@ def _verify_four(root: Path) -> None:
     """Final all-four check reads ONLY authenticated saved bytes/attestations."""
     root = guard._root(root)
     _require(not (root / MARKER).exists())
+    from signalforge.research.scenario_reportability import _utc
     from signalforge.research.sf308_is_comparison import _population
     from signalforge.research.sf308_is_economic_report import _is_pair, classify_four
-    from signalforge.research.scenario_reportability import _utc
 
     pairs: dict[tuple[str, str], dict[str, object]] = {}
     lanes: dict[tuple[str, str], dict[str, object]] = {}
