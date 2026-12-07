@@ -354,6 +354,13 @@ def _parent(root: Path, policy: str, profile: str) -> None:
             worker_bytes=worker, ack_bytes=ack, blobs=saved,
         )
         custody.require_attestation(att, expected=expected)
+        # Re-evaluate revocation/expiry after worker termination and before
+        # independently parent-committed verification promotion.
+        final_digest, _ = _grant(
+            root, policy, profile, worker, ack, source_identity,
+            scope, nonce,
+        )
+        _require(final_digest == digest)
         guard._no_replace_directory(stage, root / (name + ".verified"))
         guard._sync_dir(root)
         guard._json(root / (name + ".verify-complete.json"), {
@@ -395,6 +402,16 @@ def _read_attested(
         and parent.get("scope_confirmed_inactive") is True
         and parent.get("verifier_revision") == APPROVED_VERIFIER_REVISION
         and parent.get("attestation_sha256") == hashlib.sha256(att).hexdigest()
+    )
+    consumed = guard._record(
+        root / ("verify-consumed-" + parent["permit_sha256"] + ".json"),
+        root=root,
+    )
+    _require(
+        consumed.get("schema") == "sf308-protected-permit-consumption-v1"
+        and consumed.get("kind") == "verify"
+        and consumed.get("permit_sha256") == parent["permit_sha256"]
+        and consumed.get("verifier_nonce") == parent.get("nonce")
     )
     expected = custody.verifier_attestation(
         permit_sha256=parent["permit_sha256"],
