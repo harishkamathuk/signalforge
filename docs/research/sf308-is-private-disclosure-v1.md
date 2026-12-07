@@ -58,14 +58,17 @@ permit-consumption records remain untouched. The existing original-source-free
 canonical saved-byte structural and IS-only source/strict checks are reused.
 Any inconsistency aborts the whole release.
 
-The authenticated private destination is a distinct pre-existing owner 0700
-directory \`~/.local/share/signalforge/sf308-is-disclosure/\`. No automatic
-directory creation. The first release atomically refuses to overwrite an
-existing \`report.json\` or \`receipt.json\`. Both are written with 0600 and
-fsync; a report without its receipt after an interrupted release is **not**
-an approved completed release and no automatic retry/cleanup is allowed.
-Receipt contains SHA-256 and exact byte length of the canonical report,
-reporter revision, owner UID and independent disclosure authority digest.
+The authenticated private destination has a distinct pre-existing owner 0700
+**parent** directory \`~/.local/share/signalforge/\`. It must be created by
+the owner before release, outside historical custody. The final directory
+\`sf308-is-disclosure/\` MUST NOT already exist. The adapter writes both
+0600 files to exclusive 0700 \`sf308-is-disclosure.staging/\`, fsyncs, checks
+current authority again and atomically promotes the entire directory with
+Linux no-replace rename. The release is valid only when BOTH \`report.json\`
+and \`receipt.json\` are in the final directory. Interrupted staging remains
+private and must not be retried/cleaned up automatically. Receipt includes
+SHA-256 and exact byte length of the canonical report, reporter revision,
+owner UID and digest of the authenticated independent disclosure record.
 
 ## Contents
 
