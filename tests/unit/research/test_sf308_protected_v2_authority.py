@@ -31,6 +31,7 @@ EXPECTED = {
     "worker_scope": "fictional-worker.scope",
     "verifier_nonce": "fictional-verifier-nonce",
     "verifier_scope": "fictional-verifier.scope",
+    "recipient": "fictional-owner",
 }
 
 
@@ -104,6 +105,7 @@ def test_s6_m1_positive_fictional_authority_is_pure_contract() -> None:
     ("verifier_nonce", "different"),
     ("verifier_scope", "foreign.scope"),
     ("owner_uid", 1001),
+    ("recipient", "other-owner"),
     ("memory_bytes", authority.MEMORY_MAX + 1),
     ("cpu_seconds", authority.CPU_MAX + 1),
     ("wall_seconds", authority.WALL_MAX + 1),
