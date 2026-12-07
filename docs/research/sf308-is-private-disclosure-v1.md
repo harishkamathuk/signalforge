@@ -107,3 +107,37 @@ This is internal T2 scientific research assurance, not third-party
 host attestation. T09b remains UNPROVEN_NOT_PASS; ADR-011 UNKNOWN != PASS;
 execution_valid=false; original v1–v4 evidence immutable; OOS SEALED;
 #308 OPEN until owner reconciliation. No Gate E, PAPER or live authority.
+
+
+## Accepted 04 evidence binding — required trusted-owner procedure
+
+The immutable GitHub scientific ACCEPT is issue #308 comment #7497171995,
+and the SHA-256 of its **exact UTF-8 API comment body** is hard-pinned
+in the adapter as
+\`c872e72d5fa3829ca4c150e152c83a8030434a533c19c4ed28ce11163d540390\`.
+The frozen independent A04 matrix SHA is similarly pinned as
+\`e9071d96756e2274423550424471b5ac1f6b70d6b83b197ac43675be8515a0a5\`.
+Neither value can come from a self-supplied owner authority record.
+
+Before the disclosure-only authority is created, the trusted owner must
+retrieve the authentic comment body directly using an authenticated GitHub
+client, calculate SHA-256 over those exact UTF-8 bytes locally and compare
+with the pinned code constant. Check the commenter/review identity,
+GitHub URL, decision, revision and documented A04–A08 assurance scope.
+Then recover the original **accepted** A04–A08 lane-by-lane SHA identities
+from the preserved 04.06 reviewer-directed audit transcript and compare
+each independently against the unchanged local preserved receipts, ACKs,
+verifier attestations and verifier-parent acknowledgements. Only after
+these comparisons may the trusted owner copy those approved identities
+into the independent private release-only authority. Recomputing hashes
+from whatever happens to be in the current protected tree and declaring
+those hashes "accepted" is **not sufficient**: the source must be the
+original reviewer-accepted A04–A08 evidence. If that independent baseline
+cannot be recovered reliably, **STOP; no release**. Do not invent lane
+digests. This procedure reuses the original 04 audit evidence and
+single-owner T2 trust; it does not add a second certification programme.
+
+The release-only adapter checks exact fixed GitHub review body digest,
+frozen matrix digest and each of the four separately admitted original
+identity chains. Its authority file is necessary but cannot substitute
+for independently obtaining the approved original identities.
