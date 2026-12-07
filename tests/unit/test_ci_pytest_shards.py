@@ -236,7 +236,9 @@ def test_empty_shard_rejected():
     records = {shard: manifest(shard) for shard in gate.SHARDS}
     for record in records.values():
         record["inventory"].remove(NODES[-1])
+        if record["shard"] != "D":
+            record["deselected"].remove(NODES[-1])
     records["D"]["selected"] = []
     records["D"]["reports"] = []
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="incorrect selection"):
         check_shards(records, IDENTITY)
