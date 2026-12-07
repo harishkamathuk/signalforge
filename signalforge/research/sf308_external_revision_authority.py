@@ -84,8 +84,13 @@ def _load_record(path: Path, *, revision: str, action: str) -> dict[str, Any]:
     _deny(path == home / ".config" / "signalforge" / path.name
           and path.name == "sf308-protected-v2-authority.json")
     _deny(not home.is_symlink() and home.lstat().st_uid == os.getuid())
-    _deny(not (home / ".config").is_symlink())
-    _private_dir(home / ".config" / "signalforge", 0o700)
+    config = home / ".config"
+    _deny(not config.is_symlink())
+    config_info = config.lstat()
+    _deny(stat.S_ISDIR(config_info.st_mode)
+          and config_info.st_uid == os.getuid()
+          and not (stat.S_IMODE(config_info.st_mode) & 0o022))
+    _private_dir(config / "signalforge", 0o700)
     _deny(not path.is_symlink())
     info = path.lstat()
     _deny(stat.S_ISREG(info.st_mode)
