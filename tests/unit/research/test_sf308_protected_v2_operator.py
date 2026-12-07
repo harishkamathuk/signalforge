@@ -106,3 +106,79 @@ def test_s6_no_verifier_grant_cannot_trigger_source(
     )
     with pytest.raises(VerificationDenied):
         verifier._parent(tmp_path, verifier.POLICIES[0], verifier.PROFILES[0])
+
+
+def test_s6_m1_verifier_timeout_consumes_permit_and_preserves_committed_bytes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """N07: durable worker output survives verifier timeout; no automatic retry."""
+    import subprocess
+
+    from signalforge.research.sf308_protected_v2_authority import (
+        PROTECTED_VERIFY_DECISION as initial_decision,
+    )
+
+    assert initial_decision is None
+    tmp_path.chmod(0o700)
+    name = operator._name(operator.POLICIES[0], operator.PROFILES[0])
+    original = tmp_path / "original-committed-byte.json"
+    original.write_bytes(b"fictional-private-proof")
+    original.chmod(0o600)
+    nonce = "c" * 32
+    scope = "sf308-v2-verify-fictional-123.scope"
+    permit_path = tmp_path / (name + "." + verifier.PERMIT)
+    guard._json(permit_path, {
+        "verifier_scope": scope, "verifier_nonce": nonce,
+    })
+    monkeypatch.setattr(verifier, "PROTECTED_VERIFY_DECISION", "fictional-owner")
+    monkeypatch.setattr(verifier, "APPROVED_EXECUTION_REVISION", REVISION)
+    monkeypatch.setattr(verifier, "APPROVED_VERIFIER_REVISION", REVISION)
+    monkeypatch.setattr(verifier, "APPROVED_MATRIX_SHA256", "d" * 64)
+    monkeypatch.setattr(guard, "_checkout", lambda: REVISION)
+    monkeypatch.setattr(
+        custody, "read_committed_set", lambda *_a, **_k: (
+            {"source-quality.json": b"fictional"}, b"worker", b"parent-ack",
+        ),
+    )
+    monkeypatch.setattr(verifier, "_grant", lambda *_a: (
+        "a" * 64, {"verifier_scope": scope, "verifier_nonce": nonce},
+    ))
+    monkeypatch.setattr(
+        verifier, "_command", lambda *_args: ["fictional-timeout"],
+    )
+    monkeypatch.setattr(guard, "_stop", lambda _scope: True)
+
+    def timeout(_cmd: list[str], **_kw: object):
+        raise subprocess.TimeoutExpired(_cmd, timeout=1)
+
+    monkeypatch.setattr(verifier.subprocess, "run", timeout)
+    with pytest.raises(VerificationDenied):
+        verifier._parent(
+            tmp_path, verifier.POLICIES[0], verifier.PROFILES[0],
+        )
+    assert original.read_bytes() == b"fictional-private-proof"
+    assert (tmp_path / ("verify-consumed-" + "a" * 64 + ".json")).exists()
+    assert not (tmp_path / (name + ".verify-complete.json")).exists()
+    with pytest.raises(VerificationDenied):
+        verifier._parent(
+            tmp_path, verifier.POLICIES[0], verifier.PROFILES[0],
+        )
+
+
+def test_s6_m1_four_set_source_free_missing_attestation_denied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """N09: final saved-byte checker cannot quietly read original source."""
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(
+        verifier, "_protected_source",
+        lambda *_args: pytest.fail("Combined verifier opened original source"),
+    )
+    monkeypatch.setattr(
+        verifier, "_read_attested",
+        lambda *_args: (_ for _ in ()).throw(
+            VerificationDenied("MISSING_INDEPENDENT_ATTESTATION")
+        ),
+    )
+    with pytest.raises(VerificationDenied):
+        verifier._verify_four(tmp_path)
