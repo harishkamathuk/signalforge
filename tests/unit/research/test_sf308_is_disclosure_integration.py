@@ -415,7 +415,7 @@ def _cutoff_is_evidence(root: Path, name: str) -> dict[str, object]:
     events = []
     for row in result["outcomes"]:
         signal = _utc(row["signal_interval_end"])
-        if signal >= split:
+        if signal > split:
             continue
         # An IS-origin outcome may terminate in OOS: its later lifecycle
         # cannot be used to change an IS-qualified closed-trade population.
@@ -425,7 +425,10 @@ def _cutoff_is_evidence(root: Path, name: str) -> dict[str, object]:
                 row["signal_interval_end"], "CENSORED_AT_IS_CUTOFF",
             ))
         else:
-            events.append(row)
+            # Opportunity IDs bind whole-source provenance, including OOS
+            # bytes. They are not IS decision, cohort or modeled economics.
+            events.append({k: v for k, v in row.items()
+                           if k != "opportunity_id"})
     return {
         "is_observed": result["is_observed"],
         "actionable_decisions": _decode_canonical(
@@ -433,6 +436,19 @@ def _cutoff_is_evidence(root: Path, name: str) -> dict[str, object]:
         )["actionable_5m_decision_ends"],
         "cutoff_visible_outcomes": events,
     }
+
+
+def _modeled_oos_outcomes(
+    root: Path, name: str,
+) -> list[dict[str, object]]:
+    """Read actual modeled OOS-origin outcomes, excluding hash-derived IDs."""
+    saved = _decode_canonical((root / name / "scenario-result.json").read_bytes())
+    split = _utc(saved["manifest"]["session_and_window"]["oos_start"])
+    return [
+        {k: v for k, v in row.items() if k != "opportunity_id"}
+        for row in saved["result"]["outcomes"]
+        if _utc(row["signal_interval_end"]) > split
+    ]
 
 
 def test_same_is_different_oos_no_economic_information_flow(
@@ -443,6 +459,7 @@ def test_same_is_different_oos_no_economic_information_flow(
     reports: list[dict[str, Any]] = []
     originals: list[dict[str, dict[str, Any]]] = []
     cutoff: list[dict[str, dict[str, object]]] = []
+    oos: list[dict[str, list[dict[str, object]]]] = []
     for suffix, different in (("baseline", False), ("variant", True)):
         with monkeypatch.context() as patch:
             path = tmp_path / suffix
@@ -452,12 +469,14 @@ def test_same_is_different_oos_no_economic_information_flow(
             )
             original: dict[str, dict[str, Any]] = {}
             cutoff_in_this_run: dict[str, dict[str, object]] = {}
+            oos_in_this_run: dict[str, list[dict[str, object]]] = {}
             for name in disclosure.NAMES:
                 saved = _decode_canonical(
                     (root / name / "scenario-result.json").read_bytes(),
                 )
                 original[name] = saved["result"]
                 cutoff_in_this_run[name] = _cutoff_is_evidence(root, name)
+                oos_in_this_run[name] = _modeled_oos_outcomes(root, name)
             assert disclosure.main() == 0
             assert json.loads(capsys.readouterr().out) == {
                 "status": "PRIVATE_IS_RELEASE_RECORDED",
@@ -482,16 +501,17 @@ def test_same_is_different_oos_no_economic_information_flow(
             assert receipt["report_sha256"] == hashlib.sha256(raw).hexdigest()
             originals.append(original)
             cutoff.append(cutoff_in_this_run)
+            oos.append(oos_in_this_run)
             reports.append(report)
 
     changed = []
     for name in disclosure.NAMES:
-        old = originals[0][name]
-        new = originals[1][name]
-        if old["outcomes"] != new["outcomes"]:
+        if oos[0][name] != oos[1][name]:
             changed.append(name)
         assert cutoff[0][name] == cutoff[1][name]
     assert changed, "OOS perturbation must change modeled outcomes (not hashes)"
+    assert all(originals[0][n]["is_observed"] == originals[1][n]["is_observed"]
+               for n in disclosure.NAMES)
     assert _economic_projection(reports[0]) == _economic_projection(reports[1])
     assert reports[0]["classification"] == reports[1]["classification"]
     assert reports[0]["oos"] == reports[1]["oos"] == "SEALED"
