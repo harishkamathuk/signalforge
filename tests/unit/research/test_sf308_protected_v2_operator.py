@@ -227,37 +227,80 @@ def test_s6_four_new_fictional_worker_sets_source_free_combination(
             operator._parent(tmp_path, policy, profile, operator.FIXTURE_KIND)
             operator._verify_fictional(tmp_path, policy, profile)
 
-    # Each lane's authenticated replay/ACK was already proved above on
-    # fictional source. Supply only their independently saved canonical bytes
-    # to the combined checker: no source read or runner may be called.
-    def saved_only(
-        root: Path, policy: str, profile: str,
-    ) -> tuple[dict[str, object], dict[str, object]]:
-        name = operator._name(policy, profile)
-        saved = root / name
-        from signalforge.research.scenario_reportability import _decode_canonical
+    # Reuse Stage 5's accepted source-bound science proof. This test checks
+    # only the NEW Stage 6 saved-byte/attestation admission boundary. Its
+    # invented attestations are not evidence of actual protected source replay.
+    import hashlib
 
-        return (
-            _decode_canonical((saved / "scenario-result.json").read_bytes()),
-            _decode_canonical((saved / "actionable-decisions.json").read_bytes()),
+    source = operator._request(
+        operator.FIXTURE_KIND, operator.POLICIES[0], operator.PROFILES[0],
+        REVISION, tmp_path,
+    ).source.dataset.content_hash
+    monkeypatch.setattr(verifier, "APPROVED_EXECUTION_REVISION", REVISION)
+    monkeypatch.setattr(verifier, "APPROVED_VERIFIER_REVISION", REVISION)
+    monkeypatch.setattr(verifier, "APPROVED_MATRIX_SHA256", "0" * 64)
+    monkeypatch.setattr(
+        verifier, "FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH", source,
+    )
+    original_read = custody.read_committed_set
+
+    def fictional_custody(root: Path, name: str, **kwargs: object):
+        # Authentic-source admission remains fail-closed in production.
+        return original_read(
+            root, name, revision=REVISION,
+            policy=str(kwargs["policy"]), profile=str(kwargs["profile"]),
+            source_identity=source, matrix_sha256="0" * 64,
+            allow_fictional=True,
         )
 
-    monkeypatch.setattr(verifier, "_read_attested", saved_only)
+    monkeypatch.setattr(custody, "read_committed_set", fictional_custody)
+    for policy in operator.POLICIES:
+        for profile in operator.PROFILES:
+            name = operator._name(policy, profile)
+            blobs, worker_bytes, ack_bytes = original_read(
+                tmp_path, name, revision=REVISION, policy=policy,
+                profile=profile, source_identity=source,
+                matrix_sha256="0" * 64, allow_fictional=True,
+            )
+            permit_digest = hashlib.sha256(name.encode()).hexdigest()
+            nonce = "fictional-verify-" + name
+            from signalforge.research.sf308_protected_v2_authority import (
+                consume_once,
+            )
+
+            consume_once(
+                root=tmp_path, permit_sha256=permit_digest,
+                verifier_nonce=nonce,
+            )
+            att = custody.verifier_attestation(
+                permit_sha256=permit_digest, revision=REVISION,
+                source_identity=source, matrix_sha256="0" * 64,
+                policy=policy, profile=profile,
+                worker_bytes=worker_bytes, ack_bytes=ack_bytes, blobs=blobs,
+            )
+            verified = tmp_path / (name + ".verified")
+            verified.mkdir(mode=0o700)
+            guard._json(verified / custody.ATTESTATION, att)
+            att_bytes = (verified / custody.ATTESTATION).read_bytes()
+            guard._json(tmp_path / (name + ".verify-complete.json"), {
+                "schema": "sf308-verifier-parent-ack-v1",
+                "name": name, "scope_confirmed_inactive": True,
+                "verifier_revision": REVISION,
+                "permit_sha256": permit_digest, "nonce": nonce,
+                "attestation_sha256": hashlib.sha256(att_bytes).hexdigest(),
+            })
+
     monkeypatch.setattr(
         verifier, "_protected_source",
         lambda *_args: pytest.fail("Combined verifier must not read source"),
     )
+    # Do NOT stub _read_attested: run its real saved-byte, receipt, ACK,
+    # consumption and independent-attestation equality checks for four lanes.
     verifier._verify_four(tmp_path)
-    # A missing independent lane is never silently treated as a valid cohort.
-    def missing(
-        root: Path, policy: str, profile: str,
-    ) -> tuple[dict[str, object], dict[str, object]]:
-        if policy == operator.POLICIES[1] and profile == operator.PROFILES[1]:
-            raise VerificationDenied("MISSING_LANE_ATTESTATION")
-        return saved_only(root, policy, profile)
 
-    monkeypatch.setattr(verifier, "_read_attested", missing)
-    with pytest.raises(VerificationDenied):
+    missing_name = operator._name(operator.POLICIES[1], operator.PROFILES[1])
+    (tmp_path / (missing_name + ".verified") / custody.ATTESTATION).unlink()
+    with pytest.raises((VerificationDenied, guard.OperatorBlocked)):
         verifier._verify_four(tmp_path)
 
 
