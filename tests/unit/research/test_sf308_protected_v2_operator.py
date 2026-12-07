@@ -11,12 +11,13 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import sf296_guarded_v2 as guard
+from scripts import sf308_protected_v2_custody as custody
 from scripts import sf308_protected_v2_operator as operator
 from scripts import sf308_protected_v2_verifier as verifier
-from scripts import sf308_protected_v2_custody as custody
 from signalforge.research.sf308_protected_v2_authority import VerificationDenied
 from signalforge.research.sf308_science_v2 import (
-    ScienceEvidenceBlocked, verify_protected_science_sources,
+    ScienceEvidenceBlocked,
+    verify_protected_science_sources,
 )
 
 REVISION = "f" * 40
