@@ -74,7 +74,8 @@ def _time(value: object) -> datetime:
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
         raise VerificationDenied("SF308_VERIFICATION_DENIED") from exc
-    _require(result.utcoffset() is not None and result.utcoffset().total_seconds() == 0)
+    offset = result.utcoffset()
+    _require(offset is not None and offset.total_seconds() == 0)
     return result.astimezone(UTC)
 
 
