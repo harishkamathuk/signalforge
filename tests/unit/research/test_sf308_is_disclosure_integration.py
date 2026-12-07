@@ -48,10 +48,11 @@ def _fictional_saved_study(
 
         def different_oos(profile: str, revision: str):
             request = original(profile, revision)
+            from decimal import Decimal
+
             from signalforge.domain.money import Price
             from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
             from signalforge.research.historical_bars import HistoricalBarDataset
-            from decimal import Decimal
 
             bars = list(request.source.dataset.bars)
             split = request.oos_start
