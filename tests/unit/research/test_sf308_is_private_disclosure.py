@@ -241,6 +241,9 @@ def test_projection_allowlist_and_existing_classification(
     assert "DO_NOT_RELEASE" not in serialized
     assert "oos_trade_profit" not in serialized
     assert report["scenario_sets"][disclosure.NAMES[0]]["win_rate"]["value"] == "0.5"
+    assert report["scenario_sets"][disclosure.NAMES[0]][
+        "predeclared_screens"
+    ]["signed_positive_0_10_per_q"] is True
     assert report["scenario_sets"][disclosure.NAMES[0]]["holding_duration_1m_buckets"][
         "average_1m_buckets"
     ] == "2.5"
@@ -434,6 +437,8 @@ def test_undefined_existing_is_metrics_are_not_fabricated(
     assert result["classification"] == "INCONCLUSIVE"
     for evidence in result["scenario_sets"].values():
         assert evidence["qualified_is_closed_q"] == 0
+        assert evidence["predeclared_screens"]["signed_positive_0_10_per_q"] is None
+        assert evidence["predeclared_screens"]["signed_negative_0_10_per_q"] is None
         for name in ("win_rate", "profit_factor_r", "gross_modeled_r_mean_per_q",
                      "holding_duration_1m_buckets"):
             assert evidence[name] == undefined
