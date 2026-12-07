@@ -17,6 +17,7 @@ from test_scenario_execution import _request, _runner, _source
 
 from scripts import sf308_is_private_disclosure as disclosure
 from scripts import sf308_protected_v2_custody as custody
+from signalforge.research.prospective_saved_verifier import verify_v2_structure
 from signalforge.research.historical_execution import (
     HistoricalBarExecutionRunner,
     HistoricalExecutionAssumptionProfile,
@@ -25,12 +26,14 @@ from signalforge.research.scenario_execution import ScenarioAssumptionSet
 from signalforge.research.scenario_report_evidence import write_source_quality_evidence
 from signalforge.research.scenario_reportability import _decode_canonical
 from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
-from signalforge.research.sf308_protected_v2_authority import canonical_bytes
+from signalforge.research.sf308_protected_v2_authority import (
+    VerificationDenied,
+    canonical_bytes,
+)
 from signalforge.research.sf308_science_v2 import (
     actionable_decision_oracle,
     verify_fictional_science_sources,
 )
-from signalforge.research.prospective_saved_verifier import verify_v2_structure
 from signalforge.research.strict_reference_producer import produce_strict_reference_evidence
 
 
@@ -213,5 +216,5 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
     assert list(root.iterdir())  # immutable fixture artifacts still present
     assert (final / "receipt.json").is_file()
     # A second attempt is disallowed, including for a fictional owner.
-    with pytest.raises(Exception):
+    with pytest.raises(VerificationDenied):
         disclosure._private_release()
