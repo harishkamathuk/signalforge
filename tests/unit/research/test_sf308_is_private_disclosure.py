@@ -36,6 +36,9 @@ def fictional_owner(
         "schema": disclosure.SCHEMA,
         "owner_decision": disclosure.OWNER_DECISION,
         "metrics_decision": disclosure.METRICS_DECISION,
+        "admission_cor_decision": disclosure.COR_DECISION,
+        "fresh_release_decision": ("https://github.com/harishkamathuk/signalforge/"
+                                   "issues/308#issuecomment-9999999999"),
         "review_accept_url": disclosure.REVIEW_ACCEPT,
         "review_evidence_sha256": disclosure.REVIEW_ACCEPT_BODY_SHA256,
         "owner_uid": os.getuid(),
@@ -298,6 +301,7 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
         verification_id = hashlib.sha256(("verification-" + name).encode()).hexdigest()
         workers[name] = canonical_bytes({
             "scope": "execution-scope-" + name,
+            "science_contract": custody.SCIENCE_CONTRACT,
             "nonce": "execution-nonce-" + name,
             "execution_grant_sha256": execution_id,
         })
@@ -366,7 +370,8 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
                             "schema": custody.ATTESTATION_SCHEMA,
                             "disposition": "SOURCE_REPLAY_VERIFIED",
                         })
-    monkeypatch.setattr(disclosure, "verify_v2_structure", lambda *_a, **_kw: "COMPLETE")
+    monkeypatch.setattr(disclosure, "verify_scenario_v2_saved_structure",
+                        lambda *_a, **_kw: "COMPLETE")
     monkeypatch.setattr(disclosure, "_decode_canonical", decoded)
     monkeypatch.setattr(disclosure, "_source_quality", lambda *_a, **_kw: None)
     monkeypatch.setattr(disclosure, "_strict_reference", lambda *_a, **_kw: None)
@@ -497,6 +502,7 @@ def test_atomic_owner_private_bundle_and_no_replace(
     receipt = json.loads((final / "receipt.json").read_bytes())
     assert receipt["report_sha256"] == hashlib.sha256(raw).hexdigest()
     assert receipt["report_bytes"] == len(raw)
+    assert receipt["science_admission_contract"] == disclosure.ADMISSION_CONTRACT
     assert receipt["disclosure_revision"] == "d" * 40
     assert list(original.iterdir()) == []
     with pytest.raises(VerificationDenied):
