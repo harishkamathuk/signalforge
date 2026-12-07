@@ -432,10 +432,16 @@ def test_s6_four_new_fictional_worker_sets_source_free_combination(
 
 
 def test_s6_frozen_protected_lane_order_requires_previous_qualified_custody(
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     """Future original study refuses outcome-dependent lane selection/skipping."""
+    from signalforge.research import sf308_external_revision_authority as auth
+
     tmp_path.chmod(0o700)
+    monkeypatch.setattr(
+        auth, "approved_authority",
+        lambda _revision, _action: {"matrix_sha256": "0" * 64},
+    )
     assert operator.STUDY_ORDER == (
         (operator.POLICIES[0], operator.PROFILES[0]),
         (operator.POLICIES[1], operator.PROFILES[0]),
