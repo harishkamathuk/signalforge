@@ -33,6 +33,20 @@ def _require(ok: bool) -> None:
         raise VerificationDenied("SF308_VERIFICATION_DENIED")
 
 
+def science_root(path: Path) -> Path:
+    """Reject old protected roots/ancestors, even for fictional diagnostics."""
+    root = guard._root(path)
+    _require(root.name != "signalforge-private")
+    legacy = (
+        "sf308-historical", "sf308-p2-", "sf308-single-scenario",
+        "sf308-stage5-",
+    )
+    _require(not any(
+        segment.startswith(legacy) for segment in root.parts
+    ))
+    return root
+
+
 def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -101,7 +115,7 @@ def check_staged_worker(
 ) -> bytes:
     """Parent independently checks worker staging before no-replace commit/ACK."""
     try:
-        root = guard._root(root)
+        root = science_root(root)
         _require(type(name) is str and name.startswith("science-"))
         _require("/" not in name and "\\" not in name)
         stage = guard._private(root / (name + ".staging"), 0o700, root=root)
