@@ -2,7 +2,11 @@
 
 **Status:** implementation candidate only. This file never authorises private release.
 
-Owner decision: https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7497074896
+Original owner disclosure decision: https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7497074896
+
+Binding aggregate allowlist amendment: https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7497269333
+
+Authentic historical 04.06 ACCEPT (durably reconciled): https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7497171995
 
 This is a standalone read-only saved-evidence adapter for the completed original
 SF-308 v2 365-day study. The accepted historical producer/verifier revision is
@@ -12,9 +16,10 @@ worker, protected verifier CLI, source replay or historical permit renewal occur
 
 ## Authorisation and custody
 
-The trusted owner must independently confirm that 04's authentic scientific
-ACCEPT and evidence basis have been recorded on GitHub issue #308. The current
-owner decision explicitly makes that durable reconciliation a release gate.
+The authentic 04.06 scientific ACCEPT and evidence basis is now durably
+reconciled on issue #308 as GitHub comment #7497171995. The trusted owner
+must still bind that exact accepted comment and its evidence digest in the
+independent private disclosure record.
 The owner creates a **new and separate disclosure-only** canonical T2 authority
 record **after** 04 disclosure-code ACCEPT, exact-head CI, eligible FIN, merge
 and successful postmerge checks. There is no default/fallback authority.
@@ -26,8 +31,8 @@ Fixed private authority path (owned by invoking UID, regular single-linked
 
 The record schema is \`sf308-is-owner-disclosure-authority-v1\` and requires:
 
-- Exact owner disclosure decision URL, actual 04 GitHub ACCEPT comment URL
-  and SHA-256 of the accepted 04 evidence record;
+- Both exact owner disclosure decision URLs, the pinned 04 GitHub ACCEPT
+  comment URL and SHA-256 of the accepted 04 evidence record;
 - Owner UID, fixed \`owner-uid-<UID>\` recipient, IS-only release scope and
   exact original study/attempt identities;
 - Frozen audited source lineage digests and approved study matrix SHA-256;
@@ -67,7 +72,14 @@ reporter revision, owner UID and independent disclosure authority digest.
 One private four-scenario report for UTC IS [2025-10-31,2026-07-01).
 Per lane: D, A, B, Q, X, Q/A qualified coverage (undefined when A=0),
 gross modeled R total, mean R per qualified trade, and each predeclared
-threshold screen. Four-lane classification calls existing
+threshold screen. Additional owner-approved existing IS aggregate fields are
+win rate, minimum/maximum/mean holding duration in 1-minute buckets,
+profit factor R, maximum cumulative modeled R drawdown, closed-trade
+frequency per 1,000 expected completed 5-minute decisions, modeled exit
+reason counts, cutoff lifecycle counts and the two existing non-pooled
+expectancy-sensitivity comparisons. Existing DEFINED/UNDEFINED semantics,
+units and denominators remain unchanged; these descriptive metrics do NOT
+alter the scientific screens. Four-lane classification calls existing
 \`sf308_is_economic_report.classify_four\` unchanged. No pooling, OOS
 economics, external upload, trade rows, observed fills, fees, funding or
 claims of net/executable profitability.
