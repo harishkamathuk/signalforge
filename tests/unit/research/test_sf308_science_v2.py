@@ -19,6 +19,10 @@ from test_scenario_execution import (
 )
 
 from signalforge.config.identity import canonical_config_json, config_hash
+from signalforge.research.prospective_saved_verifier import (
+    verify_scenario_v2_saved_structure,
+    verify_v2_structure,
+)
 from signalforge.research.historical_execution import (
     HistoricalBarExecutionRunner,
     HistoricalExecutionAssumptionProfile,
@@ -29,10 +33,6 @@ from signalforge.research.scenario_report_evidence import (
     write_strict_reference_evidence,
 )
 from signalforge.research.scenario_reportability import _decode_canonical
-from signalforge.research.prospective_saved_verifier import (
-    verify_v2_structure,
-    verify_scenario_v2_saved_structure,
-)
 from signalforge.research.sf308_is_comparison import _population
 from signalforge.research.sf308_is_economic_report import _is_pair
 from signalforge.research.sf308_science_v2 import (
