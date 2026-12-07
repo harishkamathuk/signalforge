@@ -1,6 +1,16 @@
 # SF-308 — Bounded private IS-only disclosure adapter
 
-**Status:** implementation candidate only. This file never authorises private release.
+**Status:** conditional v2 COR candidate only; private release remains prohibited.
+
+
+## Binding v2 COR amendment — supersedes conflicting v1 operating text below
+
+Owner [#7499677953](https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7499677953) authorises **engineering COR only**. Actual IS release remains STOP/WITHHELD until a fresh 00 post-FIN private-release decision. Never reuse or renew the failed v1 authority; never retry the original release.
+
+- Admission identity: `sf308-v2-saved-evidence-admission-v1`. Original immutable scenario result (`scenario-result-v2` schema, `sf283-contained-gross-r-v1` report identity, `SF308_HISTORICAL_V1` admission) is **not edited or retroactively relabelled**.
+- The legacy `verify_v2_structure(FULL/IS)` retains strict completeness. Separately named `verify_scenario_v2_saved_structure` validates saved canonical structure, complete IS source, and independent strict E/I/? consistency **without requiring strict eligibility completeness**. Use only AFTER authentic original Stage 6 `SOURCE_REPLAY_VERIFIED` source-bound independent replay attestation, original receipts/ACKs, eight consumed scopes/grants, original four immutable identities, and full four-lane causal cohort/cutoff verification have all passed. Attestation was produced from an independent source-derived completed-5m actionable oracle and complete 1m modeled event replay. No new original source read or verifier CLI is permitted.
+- The required **new** trusted owner disclosure authority is fixed at `~/.config/signalforge/sf308-v2-is-disclosure-authority.json` with schema `sf308-is-owner-disclosure-authority-v2`. It binds old decisions, this COR, the independently verified original 04 ACCEPT and an as-yet-unissued **fresh 00 private release decision**. The owner must independently authenticate that future GitHub decision; merely supplying a plausible URL is not GitHub evidence. The old v1 authority is rejected.
+- The report/receipt use v2 versioned identities; prior aggregate allowlist/thresholds, authentic G1–G5, separate G6, privacy and immutable no-replace custody are unchanged. V1–V4 roots untouched; strict UNKNOWN never PASS; `execution_valid=false`, IS WITHHELD, OOS SEALED and T09b UNPROVEN_NOT_PASS remain binding until separately authorised release.
 
 Original owner disclosure decision: https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7497074896
 
