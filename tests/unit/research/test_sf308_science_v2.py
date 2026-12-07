@@ -24,6 +24,7 @@ from signalforge.research.historical_execution import (
     HistoricalExecutionAssumptionProfile,
 )
 from signalforge.research.prospective_saved_verifier import (
+    EvidenceBlocked,
     verify_scenario_v2_saved_structure,
     verify_v2_structure,
 )
@@ -212,6 +213,13 @@ def test_authenticated_strict_early_stop_remains_observational_unknown(
     assert verify_scenario_v2_saved_structure(
         saved.read_bytes(), quality.read_bytes(), strict.read_bytes(),
     ) == "COMPLETE"
+    # Calling the legacy public API with an unapproved alternative scope
+    # must still fail closed; the separate v2 validator is explicit.
+    with pytest.raises(EvidenceBlocked):
+        verify_v2_structure(
+            saved.read_bytes(), quality.read_bytes(), strict.read_bytes(),
+            science_scope="SCENARIO_V2_IS",
+        )
     # A present, independently authenticated strict UNKNOWN is not a PASS;
     # but it is not itself a veto of fully verified hypothetical model science.
     verify_fictional_science_sources(
