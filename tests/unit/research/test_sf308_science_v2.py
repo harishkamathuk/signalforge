@@ -29,6 +29,10 @@ from signalforge.research.scenario_report_evidence import (
     write_strict_reference_evidence,
 )
 from signalforge.research.scenario_reportability import _decode_canonical
+from signalforge.research.prospective_saved_verifier import (
+    verify_v2_structure,
+    verify_scenario_v2_saved_structure,
+)
 from signalforge.research.sf308_is_comparison import _population
 from signalforge.research.sf308_is_economic_report import _is_pair
 from signalforge.research.sf308_science_v2 import (
@@ -198,6 +202,16 @@ def test_authenticated_strict_early_stop_remains_observational_unknown(
     result.write_reportable_new(
         saved, source_companion=quality, strict_companion=strict,
     )
+    # The legacy v1 gate remains WITHHELD on genuine independently produced
+    # entry-versus-invalidation uncertainty. The separately versioned v2
+    # saved structural gate must instead accept the complete modeled trace.
+    assert verify_v2_structure(
+        saved.read_bytes(), quality.read_bytes(), strict.read_bytes(),
+        science_scope="IS",
+    ) == "WITHHELD"
+    assert verify_scenario_v2_saved_structure(
+        saved.read_bytes(), quality.read_bytes(), strict.read_bytes(),
+    ) == "COMPLETE"
     # A present, independently authenticated strict UNKNOWN is not a PASS;
     # but it is not itself a veto of fully verified hypothetical model science.
     verify_fictional_science_sources(
