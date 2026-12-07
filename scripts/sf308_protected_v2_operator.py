@@ -44,6 +44,10 @@ PROTECTED_MATRIX_SHA256: str | None = None
 EXECUTION_GRANT_SCHEMA = "sf308-protected-v2-execution-grant-v1"
 POLICIES = ("BTC_OHLC_PATH_V1", "BTC_OLHC_PATH_V1")
 PROFILES = ("REFERENCE_RAW", "ADVERSE_RAW")
+STUDY_ORDER = (
+    (POLICIES[0], PROFILES[0]), (POLICIES[1], PROFILES[0]),
+    (POLICIES[0], PROFILES[1]), (POLICIES[1], PROFILES[1]),
+)
 MARKER = ".sf308-protected-active.json"
 LOCK = ".sf308-protected-launch.lock"
 PERMIT_PREFIX = "sf308-protected-v2-execution-grant-"
@@ -296,6 +300,26 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         journal.close()
 
 
+def _admit_study_order(
+    root: Path, policy: str, profile: str, revision: str,
+) -> None:
+    """Only the prospectively frozen next historical lane may execute."""
+    _require((policy, profile) in STUDY_ORDER)
+    index = STUDY_ORDER.index((policy, profile))
+    for previous_policy, previous_profile in STUDY_ORDER[:index]:
+        custody.read_committed_set(
+            root, _name(previous_policy, previous_profile),
+            revision=revision, policy=previous_policy, profile=previous_profile,
+            source_identity=_original_source_identity(),
+            matrix_sha256=PROTECTED_MATRIX_SHA256 or "",
+        )
+    for later_policy, later_profile in STUDY_ORDER[index + 1:]:
+        later_name = _name(later_policy, later_profile)
+        _require(not any((root / suffix).exists() for suffix in (
+            later_name, later_name + ".staging", later_name + ".complete.json",
+        )))
+
+
 def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
     root = custody.science_root(root)
     revision = _checkout()
@@ -312,6 +336,8 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
         os.fchmod(lockfd, 0o600)
         fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         _require(not (root / MARKER).exists())
+        if kind == SCIENCE_KIND:
+            _admit_study_order(root, policy, profile, revision)
         _require(not any((root / candidate).exists() for candidate in (
             name, name + ".staging", name + ".complete.json",
         )))
