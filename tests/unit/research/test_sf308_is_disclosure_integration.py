@@ -28,9 +28,117 @@ REV = "f" * 40
 MATRIX = "0" * 64
 
 
+def _qualified_fictional_oos(
+    monkeypatch: pytest.MonkeyPatch, *, altered_oos: bool,
+) -> None:
+    """Adapt accepted G5 qualified fixture: same IS, genuine OOS outcome changes.
+
+    The synthetic actionable-decision oracle is confined to test setup,
+    exactly as in accepted G5. Saved-byte validation, cohorts, economics,
+    and private disclosure continue through their real implementations.
+    """
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from signalforge.domain.market import CompletedCandle
+    from signalforge.domain.money import Price
+    from signalforge.domain.time import CandleInterval
+    from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+    from signalforge.research.historical_bars import HistoricalBarDataset
+    from signalforge.research.historical_grid import HistoricalBarGrid
+    from signalforge.research.scenario_execution import ScenarioResourcePolicy
+    from signalforge.runtime.btc_momentum_baseline_v0 import (
+        BtcMomentumBaselineDecision,
+        BtcMomentumBaselineV0Strategy,
+    )
+
+    original_request = operator._request
+
+    def fictional_request(kind: str, policy: str, profile: str,
+                          revision: str, root: Path) -> object:
+        request = original_request(kind, policy, profile, revision, root)
+        assert kind == operator.FIXTURE_KIND
+        source = request.source
+        source_start = source.dataset.bars[0].interval.start
+        base = source.dataset.bars[0]
+        # Same accepted G5 synthetic grid: 250 warmup candles, 101 IS
+        # completed 5m decisions and a separate 25m OOS segment.
+        minutes, is_at, split_at = 1780, 1250, 1755
+        bars = []
+        for i in range(minutes):
+            instant = source_start + timedelta(minutes=i)
+            open_, high, low, close = (
+                Decimal("100"), Decimal("100.05"),
+                Decimal("99.95"), Decimal("100"),
+            )
+            if is_at <= i < split_at and i % 5 == 0:
+                open_, high, low, close = (
+                    Decimal("100.15"), Decimal("102"),
+                    Decimal("100.05"), Decimal("100.2"),
+                )
+            elif i >= split_at and altered_oos:
+                if i % 5 == 0:
+                    open_, high, low, close = (
+                        Decimal("100.15"), Decimal("102"),
+                        Decimal("100.05"), Decimal("100.2"),
+                    )
+                else:
+                    high, low = Decimal("100.09"), Decimal("99.91")
+            bars.append(replace(
+                base,
+                interval=CandleInterval(instant, instant + timedelta(minutes=1)),
+                open=Price(open_), high=Price(high),
+                low=Price(low), close=Price(close),
+                provider_timestamp_raw=instant.isoformat(),
+                provider_timestamp_interpreted=instant,
+            ))
+        end = source_start + timedelta(minutes=minutes)
+        manifest = replace(
+            source.dataset.manifest,
+            requested_end=end, returned_end=end,
+            raw_row_count=minutes, canonical_row_count=minutes,
+            grid=HistoricalBarGrid(
+                "scenario-synthetic", "1",
+                (CandleInterval(source_start, end),),
+            ),
+        )
+        dataset = HistoricalBarDataset(manifest, tuple(bars))
+        return replace(
+            request,
+            source=RawDiagnosticSource(dataset, source.source_diagnostic_id),
+            is_start=source_start + timedelta(minutes=is_at),
+            oos_start=source_start + timedelta(minutes=split_at),
+            measured_end=end,
+            resources=ScenarioResourcePolicy(
+                "FINITE_FAIL_CLOSED", "1.0.0",
+                2500, 3000, 3000, 15000, 1,
+            ),
+            synthetic_fixture_identity="synthetic-sf308-04-oracle-v1",
+        )
+
+    monkeypatch.setattr(operator, "_request", fictional_request)
+
+    def fictional_action(
+        self: BtcMomentumBaselineV0Strategy, context: object,
+    ) -> BtcMomentumBaselineDecision:
+        assert hasattr(context, "candle")
+        candle = context.candle
+        assert isinstance(candle, CompletedCandle)
+        return BtcMomentumBaselineDecision(
+            candle.instrument_id, candle.interval,
+            True, True, ("qualified", "actionable"), None,
+        )
+
+    monkeypatch.setattr(
+        BtcMomentumBaselineV0Strategy,
+        "evaluate_completed_candle", fictional_action,
+    )
+
+
 def _fictional_saved_study(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
     altered_oos: bool = False,
+    qualified_oos: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
     """Produce real canonical fixture v2 saved sets and eight custody records."""
     root = tmp_path / "attempt"
@@ -43,7 +151,9 @@ def _fictional_saved_study(
         operator, "_command",
         lambda _root, policy, profile, _kind, _scope: [policy, profile],
     )
-    if altered_oos:
+    if qualified_oos:
+        _qualified_fictional_oos(monkeypatch, altered_oos=altered_oos)
+    elif altered_oos:
         original = guard._fixture_and_request
 
         def different_oos(profile: str, revision: str):
@@ -297,26 +407,91 @@ def test_real_main_rejects_forged_saved_byte_before_private_release(
     assert not disclosure.report_path().exists()
 
 
+def _cutoff_is_evidence(root: Path, name: str) -> dict[str, object]:
+    """Independent saved-file read; do not substitute disclosure projection."""
+    saved = _decode_canonical((root / name / "scenario-result.json").read_bytes())
+    result = saved["result"]
+    split = _utc(saved["manifest"]["session_and_window"]["oos_start"])
+    events = []
+    for row in result["outcomes"]:
+        signal = _utc(row["signal_interval_end"])
+        if signal >= split:
+            continue
+        # An IS-origin outcome may terminate in OOS: its later lifecycle
+        # cannot be used to change an IS-qualified closed-trade population.
+        terminal = _utc(row["terminal_event_bucket"])
+        if terminal >= split:
+            events.append((
+                row["signal_interval_end"], "CENSORED_AT_IS_CUTOFF",
+            ))
+        else:
+            events.append(row)
+    return {
+        "is_observed": result["is_observed"],
+        "actionable_decisions": _decode_canonical(
+            (root / name / "actionable-decisions.json").read_bytes(),
+        )["actionable_5m_decision_ends"],
+        "cutoff_visible_outcomes": events,
+    }
+
+
 def test_same_is_different_oos_no_economic_information_flow(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    primary = tmp_path / "primary"
-    primary.mkdir(mode=0o700)
-    _fictional_saved_study(primary, monkeypatch, altered_oos=False)
-    assert disclosure.main() == 0
-    first = json.loads((disclosure.report_path() / "report.json").read_bytes())
-    assert json.loads(capsys.readouterr().out)["status"] == (
-        "PRIVATE_IS_RELEASE_RECORDED"
-    )
-    alternative = tmp_path / "alternative"
-    alternative.mkdir(mode=0o700)
-    _fictional_saved_study(alternative, monkeypatch, altered_oos=True)
-    assert disclosure.main() == 0
-    second = json.loads((disclosure.report_path() / "report.json").read_bytes())
-    assert json.loads(capsys.readouterr().out)["status"] == (
-        "PRIVATE_IS_RELEASE_RECORDED"
-    )
-    assert _economic_projection(first) == _economic_projection(second)
-    assert first["classification"] == second["classification"]
-    assert first["oos"] == second["oos"] == "SEALED"
+    """F03-R1: non-vacuous OOS outcomes; exact IS-only release invariance."""
+    reports: list[dict[str, Any]] = []
+    originals: list[dict[str, dict[str, Any]]] = []
+    cutoff: list[dict[str, dict[str, object]]] = []
+    for suffix, different in (("baseline", False), ("variant", True)):
+        with monkeypatch.context() as patch:
+            path = tmp_path / suffix
+            path.mkdir(mode=0o700)
+            root, _ = _fictional_saved_study(
+                path, patch, altered_oos=different, qualified_oos=True,
+            )
+            original: dict[str, dict[str, Any]] = {}
+            cutoff_in_this_run: dict[str, dict[str, object]] = {}
+            for name in disclosure.NAMES:
+                saved = _decode_canonical(
+                    (root / name / "scenario-result.json").read_bytes(),
+                )
+                original[name] = saved["result"]
+                cutoff_in_this_run[name] = _cutoff_is_evidence(root, name)
+            assert disclosure.main() == 0
+            assert json.loads(capsys.readouterr().out) == {
+                "status": "PRIVATE_IS_RELEASE_RECORDED",
+                "oos": "SEALED", "execution_valid": False,
+            }
+            final = disclosure.report_path()
+            raw = (final / "report.json").read_bytes()
+            report = json.loads(raw)
+            assert report["oos"] == "SEALED"
+            assert report["execution_valid"] is False
+            assert set(report["scenario_sets"]) == set(disclosure.NAMES)
+            assert set(report["assumption_sensitivity"]) == {
+                "basis", "path_ohlc_minus_olhc_by_profile",
+                "raw_reference_minus_adverse_by_path",
+            }
+            assert all(token not in raw.decode("utf-8") for token in (
+                "oos_observed", "oos_outcomes", "entry_price",
+                "signal_interval_start", "gross_r_sorted",
+                "holding_span_1m_buckets_sorted",
+            ))
+            receipt = json.loads((final / "receipt.json").read_bytes())
+            assert receipt["report_sha256"] == hashlib.sha256(raw).hexdigest()
+            originals.append(original)
+            cutoff.append(cutoff_in_this_run)
+            reports.append(report)
+
+    changed = []
+    for name in disclosure.NAMES:
+        old = originals[0][name]
+        new = originals[1][name]
+        if old["outcomes"] != new["outcomes"]:
+            changed.append(name)
+        assert cutoff[0][name] == cutoff[1][name]
+    assert changed, "OOS perturbation must change modeled outcomes (not hashes)"
+    assert _economic_projection(reports[0]) == _economic_projection(reports[1])
+    assert reports[0]["classification"] == reports[1]["classification"]
+    assert reports[0]["oos"] == reports[1]["oos"] == "SEALED"
