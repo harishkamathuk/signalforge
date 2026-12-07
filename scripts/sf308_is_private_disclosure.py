@@ -24,6 +24,7 @@ from signalforge.research.btc_raw_diagnostic_input import (
     FROZEN_ORIGINAL_AUDIT_SHA256,
     FROZEN_PROVISIONAL_REPORT_SHA256,
 )
+from signalforge.research.prospective_saved_verifier import verify_v2_structure
 from signalforge.research.scenario_reportability import (
     _decode_canonical,
     _map,
@@ -245,15 +246,16 @@ def _read_four(
                 "verifier_parent_ack_sha256": hashlib.sha256(verification_ack).hexdigest(),
             }
             _deny(identities == approval["set_identities"][name])
+            _deny(verify_v2_structure(
+                blobs["scenario-result.json"], blobs["source-quality.json"],
+                blobs["strict-reference.json"], science_scope="IS",
+                historical_audit_sha256=FROZEN_ORIGINAL_AUDIT_SHA256,
+            ) == "COMPLETE")
             saved = _decode_canonical(blobs["scenario-result.json"])
             manifests[(policy, profile)] = _map(saved["manifest"], "manifest")
             results[(policy, profile)] = _map(saved["result"], "result")
             oracles[(policy, profile)] = _decode_canonical(
                 blobs["actionable-decisions.json"]
-            )
-            from signalforge.research.scenario_reportability import (
-                _source_quality,
-                _strict_reference,
             )
             window = _map(manifests[(policy, profile)]["session_and_window"], "window")
             begin, split, end = (_utc(window[key])
@@ -296,8 +298,8 @@ def _project(
             base = invariant
             strategy = _map(manifest["strategy"], "strategy")
             _deny(
-                strategy.get("strategy_id") == "btc_momentum_baseline_v0"
-                or strategy.get("strategy_name") == "btc_momentum_baseline_v0"
+                strategy.get("id") == "btc_momentum_baseline_v0"
+                and strategy.get("version") == "0.1.0-experimental"
             )
             independent = oracle.get("actionable_5m_decision_ends")
             _deny(type(independent) is list and all(type(x) is str for x in independent))
@@ -386,6 +388,7 @@ def _private_release() -> None:
     root = evidence_path()
     private = report_path()
     _private_owner_dir(private)
+    _deny(private.absolute() == private.resolve(strict=True))
     _deny(not (private / "report.json").exists()
           and not (private / "receipt.json").exists())
     manifests, results, oracles = _read_four(root, approval)
