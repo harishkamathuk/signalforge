@@ -151,11 +151,15 @@ def _protected_source(policy: str, profile: str, revision: str):
     )
 
 
-def _effective_limits() -> None:
-    # Includes live cgroup and RLIMIT checks before any original source read.
+def _effective_limits(scope: str) -> None:
+    """Check effective controls AND exact named verifier scope before source."""
     from scripts.sf308_guarded_diagnostic import _effective_limits as limits
 
     limits()
+    _require(scope.startswith("sf308-v2-verify-") and scope.endswith(".scope"))
+    groups = Path("/proc/self/cgroup").read_text(encoding="ascii").splitlines()
+    _require(any(row.startswith("0::") and row.endswith("/" + scope)
+                 for row in groups))
 
 
 def _command(root: Path, policy: str, profile: str, scope: str) -> list[str]:
@@ -180,7 +184,6 @@ def _command(root: Path, policy: str, profile: str, scope: str) -> list[str]:
 
 
 def _verifier_worker(root: Path, policy: str, profile: str) -> None:
-    _effective_limits()
     os.umask(0o077)
     root = guard._root(root)
     revision = _revision()
@@ -195,6 +198,7 @@ def _verifier_worker(root: Path, policy: str, profile: str) -> None:
         and type(marker.get("nonce")) is str
         and type(marker.get("permit_sha256")) is str
     )
+    _effective_limits(marker["scope"])
     lockfd = os.open(root / LOCK, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         try:
@@ -275,6 +279,8 @@ def _parent(root: Path, policy: str, profile: str) -> None:
         scope = permit.get("verifier_scope")
         nonce = permit.get("verifier_nonce")
         _require(type(scope) is str and type(nonce) is str)
+        _require(scope.startswith("sf308-v2-verify-") and scope.endswith(".scope"))
+        _require(all(ch in "0123456789abcdef" for ch in nonce) and len(nonce) >= 16)
         digest, _ = _grant(
             root, policy, profile, worker, ack, source_identity, scope, nonce,
         )
