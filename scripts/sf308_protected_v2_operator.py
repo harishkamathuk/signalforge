@@ -421,6 +421,11 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
             ),
             nonce=nonce, scope=scope,
         )
+        # A permit or independent owner authority revoked during a long worker
+        # must deny promotion even after the worker has stopped successfully.
+        if kind == SCIENCE_KIND:
+            _require(_protected_grant(root, revision, policy, profile)
+                     == execution_digest)
         guard._sync_dir(stage)
         guard._no_replace_directory(stage, root / name)
         guard._sync_dir(root)
