@@ -56,6 +56,23 @@ APPROVED_VERIFIER_REVISION: str | None = None
 APPROVED_MATRIX_SHA256: str | None = None
 STUDY_ID = "SF308_HISTORICAL_IS_GROSS_R_V1"
 
+def _activate(action: str) -> None:
+    """Independently check the exact approved checkout before any protected step."""
+    from signalforge.research.sf308_external_revision_authority import (
+        approved_authority,
+    )
+
+    revision = guard._checkout()
+    approval = approved_authority(revision, action)
+    global PROTECTED_VERIFY_DECISION
+    global APPROVED_EXECUTION_REVISION, APPROVED_VERIFIER_REVISION
+    global APPROVED_MATRIX_SHA256
+    PROTECTED_VERIFY_DECISION = approval["owner_decision"]
+    APPROVED_EXECUTION_REVISION = approval["execution_revision"]
+    APPROVED_VERIFIER_REVISION = approval["verifier_revision"]
+    APPROVED_MATRIX_SHA256 = approval["matrix_sha256"]
+
+
 
 def _require(ok: bool) -> None:
     if not ok:
@@ -79,6 +96,9 @@ def _grant(root: Path, policy: str, profile: str,
 
     This function itself does not open original source bytes.
     """
+    from signalforge.research.sf308_external_revision_authority import VERIFY
+
+    _activate(VERIFY)
     _require(
         PROTECTED_VERIFY_DECISION is not None
         and APPROVED_EXECUTION_REVISION is not None
@@ -140,6 +160,9 @@ def _grant(root: Path, policy: str, profile: str,
 
 def _protected_source(policy: str, profile: str, revision: str):
     """Only the consumed verifier grant permits this code to be called."""
+    from signalforge.research.sf308_external_revision_authority import VERIFY
+
+    _activate(VERIFY)
     _require(
         PROTECTED_VERIFY_DECISION is not None
         and APPROVED_EXECUTION_REVISION is not None
@@ -197,6 +220,9 @@ def _verifier_worker(root: Path, policy: str, profile: str) -> None:
     os.umask(0o077)
     root = custody.science_root(root)
     revision = _revision()
+    from signalforge.research.sf308_external_revision_authority import VERIFY
+
+    _activate(VERIFY)
     _require(PROTECTED_VERIFY_DECISION is not None)
     marker = guard._record(root / MARKER, root=root)
     _require(
@@ -278,6 +304,9 @@ def _verifier_worker(root: Path, policy: str, profile: str) -> None:
 
 
 def _parent(root: Path, policy: str, profile: str) -> None:
+    from signalforge.research.sf308_external_revision_authority import VERIFY
+
+    _activate(VERIFY)
     _require(
         PROTECTED_VERIFY_DECISION is not None
         and APPROVED_EXECUTION_REVISION is not None
@@ -384,6 +413,9 @@ def _parent(root: Path, policy: str, profile: str) -> None:
 def _read_attested(
     root: Path, policy: str, profile: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    from signalforge.research.sf308_external_revision_authority import FOUR
+
+    _activate(FOUR)
     _require(
         APPROVED_EXECUTION_REVISION is not None
         and APPROVED_VERIFIER_REVISION is not None
@@ -436,6 +468,9 @@ def _read_attested(
 
 def _verify_four(root: Path) -> None:
     """Final all-four check reads ONLY authenticated saved bytes/attestations."""
+    from signalforge.research.sf308_external_revision_authority import FOUR
+
+    _activate(FOUR)
     root = custody.science_root(root)
     _require(not (root / MARKER).exists())
     from signalforge.research.scenario_reportability import _utc
@@ -503,6 +538,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", choices=PROFILES)
     try:
         args = parser.parse_args(argv)
+        from signalforge.research.sf308_external_revision_authority import (
+            FOUR,
+            VERIFY,
+        )
+        _activate(FOUR if args.verify_four else VERIFY)
         _require(PROTECTED_VERIFY_DECISION is not None)
         if args.verify_four:
             _require(args.policy is None and args.profile is None)

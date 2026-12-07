@@ -79,16 +79,18 @@ def _original_source_identity() -> str:
 
 def _protected_grant(root: Path, revision: str, policy: str, profile: str) -> str:
     """Never allow source access based on an old v4 grant or a source pin alone."""
-    _require(PROTECTED_EXECUTION_DECISION is not None)
-    _require(PROTECTED_MATRIX_SHA256 is not None)
-    assert PROTECTED_EXECUTION_DECISION is not None
-    assert PROTECTED_MATRIX_SHA256 is not None
-    _require(len(PROTECTED_MATRIX_SHA256) == 64)
-    _require(all(c in "0123456789abcdef" for c in PROTECTED_MATRIX_SHA256))
+    from signalforge.research.sf308_external_revision_authority import (
+        EXECUTE,
+        approved_authority,
+    )
+
+    approval = approved_authority(revision, EXECUTE)
+    decision = approval["owner_decision"]
+    matrix_sha = approval["matrix_sha256"]
     import hashlib
 
     matrix = ROOT / "docs/research/sf308-gross-modeled-r-study-prereg-v1.md"
-    _require(hashlib.sha256(matrix.read_bytes()).hexdigest() == PROTECTED_MATRIX_SHA256)
+    _require(hashlib.sha256(matrix.read_bytes()).hexdigest() == matrix_sha)
     grant_path = root / (PERMIT_PREFIX + policy.lower() + "-" + profile.lower() + ".json")
     document = guard._record(grant_path, root=root)
     from signalforge.research.btc_raw_diagnostic_input import (
@@ -109,8 +111,8 @@ def _protected_grant(root: Path, revision: str, policy: str, profile: str) -> st
         }
         and document["schema"] == EXECUTION_GRANT_SCHEMA
         and document["action"] == "RUN_ONE_PROTECTED_V2_SCENARIO"
-        and document["decision_url"] == PROTECTED_EXECUTION_DECISION
-        and document["matrix_sha256"] == PROTECTED_MATRIX_SHA256
+        and document["decision_url"] == decision
+        and document["matrix_sha256"] == matrix_sha
         and document["revision"] == revision
         and type(document["owner_uid"]) is int
         and document["owner_uid"] == os.getuid()
@@ -271,7 +273,14 @@ def _worker(root: Path, policy: str, profile: str, kind: str) -> None:
         # Worker-side verification does NOT stand in for subsequent independently
         # permissioned source-bound replay, which alone can attest science.
         identity = request.source.dataset.content_hash
-        matrix_id = "0" * 64 if kind == FIXTURE_KIND else PROTECTED_MATRIX_SHA256
+        if kind == SCIENCE_KIND:
+            from signalforge.research.sf308_external_revision_authority import (
+                EXECUTE,
+                approved_authority,
+            )
+            matrix_id = approved_authority(revision, EXECUTE)["matrix_sha256"]
+        else:
+            matrix_id = "0" * 64
         _require(type(matrix_id) is str)
         original_lineage = None
         if kind == SCIENCE_KIND:
@@ -306,12 +315,17 @@ def _admit_study_order(
     """Only the prospectively frozen next historical lane may execute."""
     _require((policy, profile) in STUDY_ORDER)
     index = STUDY_ORDER.index((policy, profile))
+    from signalforge.research.sf308_external_revision_authority import (
+        EXECUTE,
+        approved_authority,
+    )
+    matrix_sha = approved_authority(revision, EXECUTE)["matrix_sha256"]
     for previous_policy, previous_profile in STUDY_ORDER[:index]:
         custody.read_committed_set(
             root, _name(previous_policy, previous_profile),
             revision=revision, policy=previous_policy, profile=previous_profile,
             source_identity=_original_source_identity(),
-            matrix_sha256=PROTECTED_MATRIX_SHA256 or "",
+            matrix_sha256=matrix_sha,
         )
     for later_policy, later_profile in STUDY_ORDER[index + 1:]:
         later_name = _name(later_policy, later_profile)
@@ -391,14 +405,27 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
             else _original_source_identity()
         )
         _require(receipt.get("source_identity") == expected_source)
+        if kind == SCIENCE_KIND:
+            from signalforge.research.sf308_external_revision_authority import (
+                EXECUTE,
+                approved_authority,
+            )
+            matrix_id = approved_authority(revision, EXECUTE)["matrix_sha256"]
+        else:
+            matrix_id = "0" * 64
         custody.check_staged_worker(
             root, name, revision=revision, policy=policy, profile=profile,
             source_kind=kind, source_identity=expected_source,
             matrix_sha256=(
-                "0" * 64 if kind == FIXTURE_KIND else PROTECTED_MATRIX_SHA256 or ""
+                matrix_id
             ),
             nonce=nonce, scope=scope,
         )
+        # A permit or independent owner authority revoked during a long worker
+        # must deny promotion even after the worker has stopped successfully.
+        if kind == SCIENCE_KIND:
+            _require(_protected_grant(root, revision, policy, profile)
+                     == execution_digest)
         guard._sync_dir(stage)
         guard._no_replace_directory(stage, root / name)
         guard._sync_dir(root)
@@ -451,7 +478,11 @@ def main(argv: list[str] | None = None) -> int:
             _worker(args.root, args.policy, args.profile, args.kind)
             return 0
         if args.run_protected:
-            _require(PROTECTED_EXECUTION_DECISION is not None)
+            from signalforge.research.sf308_external_revision_authority import (
+                EXECUTE,
+                approved_authority,
+            )
+            approved_authority(_checkout(), EXECUTE)
             _parent(args.root, args.policy, args.profile, SCIENCE_KIND)
         elif args.run_synthetic:
             _parent(args.root, args.policy, args.profile, FIXTURE_KIND)
