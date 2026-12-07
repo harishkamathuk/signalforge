@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [A, B]
+        shard: [A, B, C, D]
 
     services:
       postgres:
@@ -176,7 +176,7 @@ jobs:
     needs: [static, pytest]
     if: ${{ always() }}
     steps:
-      - name: Require successful static checks and both shards
+      - name: Require successful static checks and all four shards
         env:
           STATIC_RESULT: ${{ needs.static.result }}
           PYTEST_RESULT: ${{ needs.pytest.result }}
@@ -198,7 +198,7 @@ jobs:
       - name: Install project and development dependencies
         run: python -m pip install --upgrade pip && python -m pip install -e '.[dev,docs,research]'
 
-      - name: Download both shard artifacts
+      - name: Download all four shard artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: sf315-${{ github.run_id }}-${{ github.run_attempt }}-*

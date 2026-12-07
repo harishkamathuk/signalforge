@@ -5,7 +5,7 @@ import coverage
 import pytest
 
 from scripts import ci_pytest_shards as gate
-from scripts.ci_pytest_shards import PHASES, check_pair, partition
+from scripts.ci_pytest_shards import PHASES, check_shards, partition
 
 IDENTITY = {
     "sha": "test",
@@ -19,7 +19,9 @@ IDENTITY = {
 NODES = [
     "tests/integration/test_example.py::test_one",
     "tests/unit/research/test_scenario_execution.py::test_two[case]",
-    "tests/unit/test_new.py::test_three",
+    "tests/unit/research/test_sf308_is_economic_report.py::test_three",
+    "tests/unit/research/test_sf308_science_v2_custody.py::test_four",
+    "tests/unit/test_new.py::test_five",
 ]
 
 
@@ -38,7 +40,7 @@ def manifest(shard):
 
 
 def test_partition_complete():
-    assert check_pair({shard: manifest(shard) for shard in ("A", "B")}, IDENTITY) == 3
+    assert check_shards({shard: manifest(shard) for shard in gate.SHARDS}, IDENTITY) == len(NODES)
 
 
 @pytest.mark.parametrize("defect", [
@@ -46,12 +48,21 @@ def test_partition_complete():
     "missing_test", "duplicate_report", "skip", "xfail", "fail", "cancelled",
     "extra_deselection", "extra_report", "wrong_order", "unfinished",
     "dependency_mismatch", "python_mismatch",
+    "missing_shard_c", "missing_shard_d", "unexpected_shard", "cross_shard_report",
 ])
 def test_gate_rejects_invalid_evidence(defect):
-    records = {shard: manifest(shard) for shard in ("A", "B")}
+    records = {shard: manifest(shard) for shard in gate.SHARDS}
     a = records["A"]
     if defect == "missing_shard":
         del records["B"]
+    elif defect == "missing_shard_c":
+        del records["C"]
+    elif defect == "missing_shard_d":
+        del records["D"]
+    elif defect == "unexpected_shard":
+        records["E"] = deepcopy(a)
+    elif defect == "cross_shard_report":
+        records["D"]["reports"].append(deepcopy(records["C"]["reports"][0]))
     elif defect == "stale":
         a["identity"]["attempt"] = "0"
     elif defect == "dependency_mismatch":
@@ -85,7 +96,7 @@ def test_gate_rejects_invalid_evidence(defect):
     elif defect == "unfinished":
         a["finished"] = False
     with pytest.raises(ValueError):
-        check_pair(records, IDENTITY)
+        check_shards(records, IDENTITY)
 
 
 @pytest.fixture
@@ -98,8 +109,10 @@ def artifacts(tmp_path, monkeypatch):
     root = tmp_path / "inputs"
     root.mkdir()
     for shard, arcs in (
-        ("A", [(-1, 1), (1, -1), (-1, 2), (2, 3), (3, -1)]),
-        ("B", [(-1, 2), (2, 4), (4, -1)]),
+        ("A", [(-1, 1), (1, -1)]),
+        ("B", [(-1, 2), (2, 3)]),
+        ("C", [(3, -1)]),
+        ("D", [(2, 4), (4, -1)]),
     ):
         folder = root / f"sf315-1-1-{shard}"
         folder.mkdir()
@@ -125,7 +138,10 @@ def test_verify_combines_branch_union(artifacts):
     assert (output / "coverage.json").is_file()
 
 
-@pytest.mark.parametrize("defect", ["missing_file", "corrupt_data", "line_only", "extra_shard"])
+@pytest.mark.parametrize("defect", [
+    "missing_file", "corrupt_data", "line_only", "extra_shard",
+    "missing_shard_c", "missing_shard_d", "corrupt_shard_c", "corrupt_shard_d",
+])
 def test_verify_rejects_bad_artifacts(artifacts, defect):
     root, output, source = artifacts
     folder = root / "sf315-1-1-A"
@@ -144,7 +160,14 @@ def test_verify_rejects_bad_artifacts(artifacts, defect):
         record["coverage_sha256"] = gate.sha256(path)
         record_path.write_text(json.dumps(record))
     elif defect == "extra_shard":
-        (root / "sf315-1-1-C").mkdir()
+        (root / "sf315-1-1-E").mkdir()
+    elif defect in ("missing_shard_c", "missing_shard_d"):
+        target = root / f"sf315-1-1-{defect[-1].upper()}"
+        for file in target.iterdir():
+            file.unlink()
+        target.rmdir()
+    elif defect in ("corrupt_shard_c", "corrupt_shard_d"):
+        (root / f"sf315-1-1-{defect[-1].upper()}" / "coverage.data").write_bytes(b"bad")
     with pytest.raises(ValueError):
         gate.verify(root, output)
     assert not output.exists()
@@ -183,3 +206,39 @@ def test_aggregation_environment_mismatch(artifacts, monkeypatch):
     with pytest.raises(ValueError, match="incompatible shard evidence"):
         gate.verify(root, output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize(("path", "shard"), [
+    ("tests/integration/test_example.py", "A"),
+    (gate.HEAVY, "A"),
+    (gate.RESEARCH + "test_sf308_is_economic_report.py", "B"),
+    (gate.RESEARCH + "test_sf308_guarded_diagnostic.py", "B"),
+    (gate.RESEARCH + "test_sf308_external_revision_authority.py", "C"),
+    (gate.RESEARCH + "test_sf308_protected_v2_authority.py", "C"),
+    (gate.RESEARCH + "test_sf308_protected_v2_custody.py", "C"),
+    (gate.RESEARCH + "test_sf308_protected_v2_operator.py", "C"),
+    (gate.RESEARCH + "test_sf308_science_v2.py", "C"),
+    (gate.RESEARCH + "test_sf308_science_v2_custody.py", "C"),
+    (gate.RESEARCH + "test_sf296_prospective_guarded.py", "D"),
+    ("tests/unit/research/test_new_module.py", "D"),
+    ("tests/unit/test_other.py", "D"),
+])
+def test_four_shard_path_mapping(path, shard):
+    assert partition(path + "::test_case[param]") == shard
+
+
+def test_invalid_test_path_rejected():
+    with pytest.raises(ValueError, match="unexpected test path"):
+        partition("scripts/test_other.py::test_case")
+
+
+def test_empty_shard_rejected():
+    records = {shard: manifest(shard) for shard in gate.SHARDS}
+    for record in records.values():
+        record["inventory"].remove(NODES[-1])
+        if record["shard"] != "D":
+            record["deselected"].remove(NODES[-1])
+    records["D"]["selected"] = []
+    records["D"]["reports"] = []
+    with pytest.raises(ValueError, match="incorrect selection"):
+        check_shards(records, IDENTITY)
