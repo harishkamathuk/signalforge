@@ -141,3 +141,25 @@ The release-only adapter checks exact fixed GitHub review body digest,
 frozen matrix digest and each of the four separately admitted original
 identity chains. Its authority file is necessary but cannot substitute
 for independently obtaining the approved original identities.
+
+
+## F04: failed parent fsync after successful directory promotion
+
+Linux no-replace rename may have made the complete 0600 report/receipt pair
+visible **before** the parent-directory fsync fails. A failed fsync returns
+only \`RELEASE_BLOCKED\` and must not be converted into success. The owner
+must stop; no automatic or manual retry, cleanup, overwrite, recalc or
+second release is authorised under this one-use decision.
+
+The separately provided \`reconcile_private_release()\` is a read-only
+local diagnosis, not an admission or release function. Invoke only through a
+trusted, non-disclosing local procedure. It checks 0700 owner custody,
+canonical 0600 report and receipt bytes, SHA-256, byte length, owner UID,
+study/attempt and disclosure revision consistency. It returns one of:
+\`NO_COMMITTED_BUNDLE\`, \`HOLD_STAGED_ATTEMPT\`,
+\`HOLD_COMMITTED_BUNDLE_FSYNC_UNCONFIRMED\`, or
+\`HOLD_UNVERIFIED_PRIVATE_BUNDLE\`. None is PASS. In particular, a visible,
+fully matching committed bundle still cannot prove the crashed
+parent-directory fsync completed. Preserve the existing files and return
+the exact non-disclosing custody state to Conversation 00 if additional
+recovery or disclosure action is desired. No repaired success claim.
