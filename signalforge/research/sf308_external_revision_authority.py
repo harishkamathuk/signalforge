@@ -105,7 +105,7 @@ def _load_record(path: Path, *, revision: str, action: str) -> dict[str, Any]:
     finally:
         os.close(fd)
     try:
-        value = json.loads(raw)
+        value: dict[str, Any] = json.loads(raw)
     except (UnicodeDecodeError, ValueError) as exc:
         raise VerificationDenied("SF308_EXTERNAL_AUTHORITY_DENIED") from exc
     _deny(type(value) is dict and set(value) == FIELDS)
