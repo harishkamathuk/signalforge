@@ -382,7 +382,7 @@ def _read_four(
             # a separately versioned hypothetical-science contract.
             _deny(verify_scenario_v2_saved_structure(
                 blobs["scenario-result.json"], blobs["source-quality.json"],
-                blobs["strict-reference.json"], science_scope="IS",
+                blobs["strict-reference.json"],
                 historical_audit_sha256=(
                     None if SAVED_SOURCE_KIND == custody.FICTIONAL_KIND
                     else FROZEN_ORIGINAL_AUDIT_SHA256
