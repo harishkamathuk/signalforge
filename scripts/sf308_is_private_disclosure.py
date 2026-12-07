@@ -456,11 +456,13 @@ def _private_release() -> None:
     revision = guard._checkout()
     approval = _authority(revision)
     root = evidence_path()
-    private = report_path()
-    _private_owner_dir(private)
-    _deny(private.absolute() == private.resolve(strict=True))
-    _deny(not (private / "report.json").exists()
-          and not (private / "receipt.json").exists())
+    final = report_path()
+    parent = final.parent
+    staging = parent / (final.name + ".staging")
+    _private_owner_dir(parent)
+    _deny(parent.absolute() == parent.resolve(strict=True))
+    _deny(not final.exists() and not final.is_symlink())
+    _deny(not staging.exists() and not staging.is_symlink())
     manifests, results, oracles = _read_four(root, approval)
     report = _project(manifests, results, oracles, approval)
     _deny(_authority(guard._checkout()) == approval)
@@ -474,16 +476,20 @@ def _private_release() -> None:
         "attempt_id": ATTEMPT,
         "disclosure_revision": revision,
         "owner_uid": os.getuid(),
-        "authority_sha256": hashlib.sha256(
-            guard._read(authority_path(), root=authority_path().parent)
-        ).hexdigest(),
+        "authority_sha256": hashlib.sha256(canonical_bytes(approval)).hexdigest(),
     }
-    # Exclusive 0600 files outside the immutable historical attempt.
-    guard._write(private / "report.json", raw)
-    guard._sync_dir(private)
+    # Private staging is outside the immutable historical root. A failed
+    # staged attempt stays quarantined and can never be retried automatically.
+    staging.mkdir(mode=0o700)
+    _private_owner_dir(staging)
+    guard._write(staging / "report.json", raw)
+    guard._write(staging / "receipt.json", canonical_bytes(receipt))
+    guard._sync_dir(staging)
     _deny(_authority(guard._checkout()) == approval)
-    guard._write(private / "receipt.json", canonical_bytes(receipt))
-    guard._sync_dir(private)
+    # Linux renameat2 RENAME_NOREPLACE commits report AND receipt atomically;
+    # the final owner-only release cannot expose a partial bundle.
+    guard._no_replace_directory(staging, final)
+    guard._sync_dir(parent)
 
 
 def main() -> int:
