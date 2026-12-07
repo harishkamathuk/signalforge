@@ -86,7 +86,8 @@ def protected_actionable_decision_oracle(
 
 def _protected_source(request: ScenarioResearchRequest) -> None:
     from signalforge.research.sf308_historical_identity import (
-        HISTORICAL_ADMISSION_CONTRACT, require_original_lineage,
+        HISTORICAL_ADMISSION_CONTRACT,
+        require_original_lineage,
     )
 
     _require(request.historical_admission == HISTORICAL_ADMISSION_CONTRACT)
