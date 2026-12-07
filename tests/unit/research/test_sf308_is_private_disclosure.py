@@ -446,3 +446,76 @@ def test_undefined_existing_is_metrics_are_not_fabricated(
     sensitivity = result["assumption_sensitivity"]["path_ohlc_minus_olhc_by_profile"]
     assert all(entry == {"status": "UNDEFINED", "reason": "CONSTITUENT_UNDEFINED"}
                for entry in sensitivity.values())
+
+
+def test_atomic_owner_private_bundle_and_no_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One report and matching receipt appear together outside original custody."""
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    final = private / "sf308-is-disclosure"
+    original = tmp_path / "preserved-original"
+    original.mkdir(mode=0o700)
+    accepted: dict[str, object] = {
+        "disclosure_revision": "d" * 40,
+        "owner_decision": disclosure.OWNER_DECISION,
+    }
+    report: dict[str, object] = {
+        "schema": "fictional-report", "oos": "SEALED",
+        "execution_valid": False,
+    }
+    monkeypatch.setattr(disclosure.guard, "_checkout", lambda: "d" * 40)
+    monkeypatch.setattr(disclosure, "_authority", lambda _sha: dict(accepted))
+    monkeypatch.setattr(disclosure, "evidence_path", lambda: original)
+    monkeypatch.setattr(disclosure, "report_path", lambda: final)
+    monkeypatch.setattr(
+        disclosure, "_read_four", lambda *_a: ({}, {}, {}),
+    )
+    monkeypatch.setattr(disclosure, "_project", lambda *_a: dict(report))
+    disclosure._private_release()
+    assert not (private / "sf308-is-disclosure.staging").exists()
+    assert sorted(p.name for p in final.iterdir()) == ["receipt.json", "report.json"]
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in final.iterdir())
+    raw = (final / "report.json").read_bytes()
+    assert raw == canonical_bytes(report)
+    receipt = json.loads((final / "receipt.json").read_bytes())
+    assert receipt["report_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert receipt["report_bytes"] == len(raw)
+    assert receipt["disclosure_revision"] == "d" * 40
+    assert list(original.iterdir()) == []
+    with pytest.raises(VerificationDenied):
+        disclosure._private_release()
+    assert raw == (final / "report.json").read_bytes()
+
+
+def test_interrupted_private_commit_fails_closed_without_auto_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed promotion leaves sealed staging, no apparent completed report."""
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    final = private / "sf308-is-disclosure"
+    monkeypatch.setattr(disclosure.guard, "_checkout", lambda: "d" * 40)
+    monkeypatch.setattr(disclosure, "_authority", lambda _sha: {
+        "disclosure_revision": "d" * 40,
+    })
+    monkeypatch.setattr(disclosure, "report_path", lambda: final)
+    monkeypatch.setattr(disclosure, "_read_four", lambda *_a: ({}, {}, {}))
+    monkeypatch.setattr(
+        disclosure, "_project", lambda *_a: {"schema": "fictional", "oos": "SEALED"},
+    )
+
+    def failed_promotion(_staging: Path, _target: Path) -> None:
+        raise OSError("simulated no-replace failure")
+
+    monkeypatch.setattr(disclosure.guard, "_no_replace_directory", failed_promotion)
+    with pytest.raises(OSError):
+        disclosure._private_release()
+    staging = private / "sf308-is-disclosure.staging"
+    assert not final.exists()
+    assert staging.is_dir()
+    assert set(p.name for p in staging.iterdir()) == {"report.json", "receipt.json"}
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in staging.iterdir())
+    with pytest.raises(VerificationDenied):
+        disclosure._private_release()
