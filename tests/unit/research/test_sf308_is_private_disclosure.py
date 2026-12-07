@@ -39,7 +39,7 @@ def fictional_owner(
         "owner_decision": disclosure.OWNER_DECISION,
         "metrics_decision": disclosure.METRICS_DECISION,
         "review_accept_url": disclosure.REVIEW_ACCEPT,
-        "review_evidence_sha256": "a" * 64,
+        "review_evidence_sha256": disclosure.REVIEW_ACCEPT_BODY_SHA256,
         "owner_uid": os.getuid(),
         "recipient": "owner-uid-" + str(os.getuid()),
         "study_id": disclosure.STUDY,
@@ -49,7 +49,7 @@ def fictional_owner(
         "source_report_sha256": disclosure.FROZEN_PROVISIONAL_REPORT_SHA256,
         "source_dataset_sha256": disclosure.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
         "source_five_minute_sha256": disclosure.FROZEN_FIVE_MINUTE_CLOSE_SHA256,
-        "matrix_sha256": hashlib.sha256(matrix.read_bytes()).hexdigest(),
+        "matrix_sha256": disclosure.ACCEPTED_MATRIX_SHA256,
         "execution_revision": disclosure.APPROVED_HISTORICAL_REVISION,
         "verifier_revision": disclosure.APPROVED_HISTORICAL_REVISION,
         "disclosure_revision": "b" * 40,
@@ -80,7 +80,7 @@ def test_separate_trusted_authority_accepts_only_disclosure_revision(
 
 
 @pytest.mark.parametrize("mutation", [
-    "decision", "metrics_decision", "review_url", "owner_uid", "original_revision",
+    "decision", "metrics_decision", "review_url", "review_digest", "owner_uid", "original_revision",
     "matrix", "missing_lane", "forged_attestation", "scope",
     "expiry", "future", "revoked", "extra", "noncanonical",
 ])
@@ -95,6 +95,8 @@ def test_owner_record_fails_closed(
         value["metrics_decision"] = "superseded"
     elif mutation == "review_url":
         value["review_accept_url"] = "https://example.org/fake"
+    elif mutation == "review_digest":
+        value["review_evidence_sha256"] = "a" * 64
     elif mutation == "owner_uid":
         value["owner_uid"] = os.getuid() + 1
     elif mutation == "original_revision":
