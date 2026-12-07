@@ -109,6 +109,80 @@ def test_s6_guarded_fictional_parent_worker_custody(
         operator._parent(tmp_path, policy, profile, operator.FIXTURE_KIND)
     assert (tmp_path / operator._name(policy, profile)).is_dir()
 
+    # Stage 6 delta: exercise the actual verifier parent -> worker ->
+    # source-bound science -> verifier-owned attestation -> independent parent
+    # ACK -> detached saved-byte readback, not a second Stage 5 study.
+    # Systemd, original-source admission and the owner permit are substituted
+    # only at host/authorisation edges; these are tested separately and are
+    # never activated for protected history in this fictional test.
+    import hashlib
+
+    from scripts import sf308_protected_v2_telemetry as telemetry
+
+    name = operator._name(policy, profile)
+    source = request.source.dataset.content_hash
+    scope = "sf308-v2-verify-fictional-integration.scope"
+    nonce = "e" * 32
+    permit_digest = hashlib.sha256(b"fictional-verifier-permit").hexdigest()
+    guard._json(tmp_path / (name + "." + verifier.PERMIT), {
+        "verifier_scope": scope, "verifier_nonce": nonce,
+    })
+    monkeypatch.setattr(verifier, "PROTECTED_VERIFY_DECISION", "fictional-only")
+    monkeypatch.setattr(verifier, "APPROVED_EXECUTION_REVISION", REVISION)
+    monkeypatch.setattr(verifier, "APPROVED_VERIFIER_REVISION", REVISION)
+    monkeypatch.setattr(verifier, "APPROVED_MATRIX_SHA256", "0" * 64)
+    monkeypatch.setattr(
+        verifier, "FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH", source,
+    )
+    monkeypatch.setattr(
+        verifier, "_grant", lambda *_args: (permit_digest, {}),
+    )
+    monkeypatch.setattr(verifier, "_protected_source", lambda *_args: request)
+    monkeypatch.setattr(verifier, "_effective_limits", lambda *_args: None)
+    monkeypatch.setattr(
+        verifier, "_command", lambda *_args: ["fictional-verifier-subprocess"],
+    )
+    # The real resource journal still writes and closes; only unavailable
+    # GitHub-runner cgroup observations are replaced by fictional samples.
+    monkeypatch.setattr(telemetry, "resource_sample", lambda **_kwargs: {
+        "cpu_seconds": 0.0, "peak_process_rss_bytes": 1024,
+        "cgroup_status": "FICTIONAL_TEST_ONLY",
+    })
+    original_read = custody.read_committed_set
+
+    def fixture_custody(root: Path, set_name: str, **kwargs: object):
+        return original_read(
+            root, set_name, revision=REVISION, policy=str(kwargs["policy"]),
+            profile=str(kwargs["profile"]), source_identity=source,
+            matrix_sha256="0" * 64, allow_fictional=True,
+        )
+
+    monkeypatch.setattr(custody, "read_committed_set", fixture_custody)
+
+    def verifier_subprocess(
+        _cmd: list[str], **_kwargs: object,
+    ) -> SimpleNamespace:
+        verifier._verifier_worker(tmp_path, policy, profile)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(verifier.subprocess, "run", verifier_subprocess)
+    verifier._parent(tmp_path, policy, profile)
+    attested_document, attested_oracle = verifier._read_attested(
+        tmp_path, policy, profile,
+    )
+    assert isinstance(attested_document["manifest"], dict)
+    assert isinstance(attested_document["result"], dict)
+    assert isinstance(attested_oracle["actionable_5m_decision_ends"], list)
+    assert (tmp_path / (name + ".verified") / custody.ATTESTATION).exists()
+    assert (tmp_path / (name + "-verifier-resource.jsonl")).exists()
+    assert not (tmp_path / verifier.MARKER).exists()
+    assert original_read(
+        tmp_path, name, revision=REVISION, policy=policy, profile=profile,
+        source_identity=source, matrix_sha256="0" * 64, allow_fictional=True,
+    ) == (blobs, worker, ack)
+    with pytest.raises(VerificationDenied):
+        verifier._parent(tmp_path, policy, profile)
+
 
 def test_s6_no_verifier_grant_cannot_trigger_source(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
