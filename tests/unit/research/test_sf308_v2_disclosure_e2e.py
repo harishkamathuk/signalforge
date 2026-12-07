@@ -26,7 +26,11 @@ from signalforge.research.scenario_report_evidence import write_source_quality_e
 from signalforge.research.scenario_reportability import _decode_canonical
 from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
 from signalforge.research.sf308_protected_v2_authority import canonical_bytes
-from signalforge.research.sf308_science_v2 import actionable_decision_oracle
+from signalforge.research.sf308_science_v2 import (
+    actionable_decision_oracle,
+    verify_fictional_science_sources,
+)
+from signalforge.research.prospective_saved_verifier import verify_v2_structure
 from signalforge.research.strict_reference_producer import produce_strict_reference_evidence
 
 
@@ -123,6 +127,21 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
             )
             strict_unknown.append(unknown)
             blobs = {key: (set_dir / key).read_bytes() for key in custody.FILES}
+            # The independent fictional source-bound verifier must actually
+            # replay these saved modeled events before issuing an attestation.
+            verify_fictional_science_sources(
+                selected,
+                saved_result=blobs["scenario-result.json"],
+                source_quality=blobs["source-quality.json"],
+                strict_reference=blobs["strict-reference.json"],
+                oracle=blobs["actionable-decisions.json"],
+                registry=runner._registry,
+            )
+            assert verify_v2_structure(
+                blobs["scenario-result.json"],
+                blobs["source-quality.json"],
+                blobs["strict-reference.json"], science_scope="IS",
+            ) == "WITHHELD"
             worker = canonical_bytes(custody.worker_receipt(
                 revision=disclosure.APPROVED_HISTORICAL_REVISION,
                 policy=policy, profile=profile,
