@@ -230,23 +230,35 @@ def _verifier_worker(root: Path, policy: str, profile: str) -> None:
         marker["scope"], marker["nonce"],
     )
     _require(digest == marker["permit_sha256"])
-    request = _protected_source(policy, profile, revision)
-    verify_protected_science_sources(
-        request, saved_result=saved["scenario-result.json"],
-        source_quality=saved["source-quality.json"],
-        strict_reference=saved["strict-reference.json"],
-        oracle=saved["actionable-decisions.json"],
+    from scripts.sf308_protected_v2_telemetry import ResourceJournal
+
+    journal = ResourceJournal(
+        root / (name + "-verifier-resource.jsonl"), require_scope=True,
     )
-    attestation = custody.verifier_attestation(
-        permit_sha256=digest, revision=revision,
-        source_identity=source_identity,
-        matrix_sha256=APPROVED_MATRIX_SHA256 or "",
-        policy=policy, profile=profile, worker_bytes=receipt,
-        ack_bytes=ack, blobs=saved,
-    )
-    stage = guard._private(root / (name + ".verify-staging"), 0o700, root=root)
-    guard._json(stage / custody.ATTESTATION, attestation)
-    guard._sync_dir(stage)
+    try:
+        journal.update("VERIFIER_SOURCE")
+        request = _protected_source(policy, profile, revision)
+        journal.update("SOURCE_BOUND_REPLAY")
+        verify_protected_science_sources(
+            request, saved_result=saved["scenario-result.json"],
+            source_quality=saved["source-quality.json"],
+            strict_reference=saved["strict-reference.json"],
+            oracle=saved["actionable-decisions.json"],
+        )
+        journal.update("VERIFIER_ATTESTATION")
+        attestation = custody.verifier_attestation(
+            permit_sha256=digest, revision=revision,
+            source_identity=source_identity,
+            matrix_sha256=APPROVED_MATRIX_SHA256 or "",
+            policy=policy, profile=profile, worker_bytes=receipt,
+            ack_bytes=ack, blobs=saved,
+        )
+        stage = guard._private(root / (name + ".verify-staging"), 0o700, root=root)
+        guard._json(stage / custody.ATTESTATION, attestation)
+        guard._sync_dir(stage)
+        journal.update("DONE")
+    finally:
+        journal.close()
 
 
 def _parent(root: Path, policy: str, profile: str) -> None:
