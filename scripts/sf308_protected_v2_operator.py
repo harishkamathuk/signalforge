@@ -60,6 +60,14 @@ def _checkout() -> str:
     return guard._checkout()
 
 
+def _original_source_identity() -> str:
+    from signalforge.research.btc_raw_diagnostic_input import (
+        FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+    )
+
+    return FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
+
+
 def _protected_grant(root: Path, revision: str, policy: str, profile: str) -> str:
     """Never allow source access based on an old v4 grant or a source pin alone."""
     _require(PROTECTED_EXECUTION_DECISION is not None)
@@ -302,6 +310,21 @@ def _parent(root: Path, policy: str, profile: str, kind: str) -> None:
             and receipt.get("nonce") == nonce
             and receipt.get("scope") == scope
             and receipt.get("source_kind") == kind
+        )
+        expected_source = (
+            _request(FIXTURE_KIND, policy, profile, revision, root)
+            .source.dataset.content_hash
+            if kind == FIXTURE_KIND
+            else _original_source_identity()
+        )
+        _require(receipt.get("source_identity") == expected_source)
+        custody.check_staged_worker(
+            root, name, revision=revision, policy=policy, profile=profile,
+            source_kind=kind, source_identity=expected_source,
+            matrix_sha256=(
+                "0" * 64 if kind == FIXTURE_KIND else PROTECTED_MATRIX_SHA256 or ""
+            ),
+            nonce=nonce, scope=scope,
         )
         guard._sync_dir(stage)
         guard._no_replace_directory(stage, root / name)
