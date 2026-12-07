@@ -138,6 +138,19 @@ def test_external_owner_record_filesystem_revocation_and_no_fallback(
         auth.approved_authority(REVISION, auth.VERIFY)
 
 
+def test_world_writable_authority_parent_denied(
+    owner_record: tuple[Path, dict[str, object]],
+) -> None:
+    path, _record = owner_record
+    config = path.parent.parent
+    config.chmod(0o777)
+    try:
+        with pytest.raises(VerificationDenied):
+            auth.approved_authority(REVISION, auth.EXECUTE)
+    finally:
+        config.chmod(0o700)
+
+
 def test_protected_source_denied_before_any_original_loader_without_authority(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
