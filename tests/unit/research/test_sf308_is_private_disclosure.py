@@ -1,0 +1,235 @@
+"""Fictional-only admission and confidentiality tests for SF-308 owner IS release."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import sf308_is_private_disclosure as disclosure
+from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
+from signalforge.research.sf308_protected_v2_authority import (
+    VerificationDenied,
+    canonical_bytes,
+)
+
+
+@pytest.fixture
+def fictional_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Path, dict[str, object]]:
+    home = tmp_path / "owner"
+    home.mkdir(mode=0o700)
+    config = home / ".config"
+    config.mkdir(mode=0o700)
+    private = config / "signalforge"
+    private.mkdir(mode=0o700)
+    monkeypatch.setattr(
+        disclosure.pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_dir=str(home)),
+    )
+    from signalforge.research.sf308_external_revision_authority import MATRIX_REL, REPO_ROOT
+    matrix = REPO_ROOT / MATRIX_REL
+    now = datetime.now(UTC)
+    auth: dict[str, object] = {
+        "schema": disclosure.SCHEMA,
+        "owner_decision": disclosure.OWNER_DECISION,
+        "review_accept_url": (
+            "https://github.com/harishkamathuk/signalforge/issues/308"
+            "#issuecomment-1234567890"
+        ),
+        "review_evidence_sha256": "a" * 64,
+        "owner_uid": os.getuid(),
+        "recipient": "owner-uid-" + str(os.getuid()),
+        "study_id": disclosure.STUDY,
+        "attempt_id": disclosure.ATTEMPT,
+        "source_generation": "generation-0001",
+        "source_audit_sha256": disclosure.FROZEN_ORIGINAL_AUDIT_SHA256,
+        "source_report_sha256": disclosure.FROZEN_PROVISIONAL_REPORT_SHA256,
+        "source_dataset_sha256": disclosure.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+        "source_five_minute_sha256": disclosure.FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+        "matrix_sha256": hashlib.sha256(matrix.read_bytes()).hexdigest(),
+        "execution_revision": disclosure.APPROVED_HISTORICAL_REVISION,
+        "verifier_revision": disclosure.APPROVED_HISTORICAL_REVISION,
+        "disclosure_revision": "b" * 40,
+        "scope": disclosure.SCOPE,
+        "set_identities": {
+            name: {key: "c" * 64 for key in disclosure.IDENTITY_FIELDS}
+            for name in disclosure.NAMES
+        },
+        "not_before": (now - timedelta(minutes=1)).isoformat(),
+        "expires_at": (now + timedelta(hours=1)).isoformat(),
+        "revoked": False,
+    }
+    path = disclosure.authority_path()
+    path.write_bytes(canonical_bytes(auth))
+    path.chmod(0o600)
+    return path, auth
+
+
+def test_separate_trusted_authority_accepts_only_disclosure_revision(
+    fictional_owner: tuple[Path, dict[str, object]],
+) -> None:
+    _path, authority = fictional_owner
+    assert disclosure._authority("b" * 40) == authority
+    with pytest.raises(VerificationDenied):
+        disclosure._authority(disclosure.APPROVED_HISTORICAL_REVISION)
+    with pytest.raises(VerificationDenied):
+        disclosure._authority("d" * 40)
+
+
+@pytest.mark.parametrize("mutation", [
+    "decision", "review_url", "owner_uid", "original_revision",
+    "matrix", "missing_lane", "forged_attestation", "scope",
+    "expiry", "future", "revoked", "extra", "noncanonical",
+])
+def test_owner_record_fails_closed(
+    fictional_owner: tuple[Path, dict[str, object]], mutation: str,
+) -> None:
+    path, original = fictional_owner
+    value = json.loads(canonical_bytes(original))
+    if mutation == "decision":
+        value["owner_decision"] = "operator-supplied"
+    elif mutation == "review_url":
+        value["review_accept_url"] = "https://example.org/fake"
+    elif mutation == "owner_uid":
+        value["owner_uid"] = os.getuid() + 1
+    elif mutation == "original_revision":
+        value["execution_revision"] = "1" * 40
+    elif mutation == "matrix":
+        value["matrix_sha256"] = "1" * 64
+    elif mutation == "missing_lane":
+        value["set_identities"].pop(disclosure.NAMES[0])
+    elif mutation == "forged_attestation":
+        value["set_identities"][disclosure.NAMES[0]][
+            "source_replay_attestation_sha256"
+        ] = "forged"
+    elif mutation == "scope":
+        value["scope"] = "RELEASE_OOS"
+    elif mutation == "expiry":
+        value["expires_at"] = (datetime.now(UTC) - timedelta(seconds=2)).isoformat()
+    elif mutation == "future":
+        value["not_before"] = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    elif mutation == "revoked":
+        value["revoked"] = True
+    elif mutation == "extra":
+        value["source_override"] = "/tmp/operator-supplied"
+    path.write_bytes(
+        json.dumps(value, indent=2).encode()
+        if mutation == "noncanonical" else canonical_bytes(value)
+    )
+    with pytest.raises(VerificationDenied):
+        disclosure._authority("b" * 40)
+
+
+def test_symlink_permissions_and_revocation_denied(
+    fictional_owner: tuple[Path, dict[str, object]], tmp_path: Path,
+) -> None:
+    path, original = fictional_owner
+    (path.parent / "sf308-is-disclosure-authority.revoked").touch()
+    with pytest.raises(VerificationDenied):
+        disclosure._authority("b" * 40)
+    (path.parent / "sf308-is-disclosure-authority.revoked").unlink()
+    path.chmod(0o644)
+    with pytest.raises(VerificationDenied):
+        disclosure._authority("b" * 40)
+    path.unlink()
+    alternate = tmp_path / "alternate"
+    alternate.write_bytes(canonical_bytes(original))
+    path.symlink_to(alternate)
+    with pytest.raises(VerificationDenied):
+        disclosure._authority("b" * 40)
+
+
+def test_original_custody_target_cannot_be_selected_by_cli(
+    fictional_owner: tuple[Path, dict[str, object]],
+) -> None:
+    path, _ = fictional_owner
+    assert disclosure.evidence_path().name == disclosure.ATTEMPT
+    assert disclosure.authority_path() == path
+    assert disclosure.report_path() != disclosure.evidence_path()
+    assert disclosure.APPROVED_HISTORICAL_REVISION != "b" * 40
+
+
+def test_no_economics_or_error_details_on_denial(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def blocked() -> None:
+        raise ValueError("sensitive 100000 R and private source path")
+
+    monkeypatch.setattr(disclosure, "_private_release", blocked)
+    assert disclosure.main() == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "RELEASE_BLOCKED",
+        "oos": "SEALED",
+        "execution_valid": False,
+    }
+
+
+def test_projection_allowlist_and_existing_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def population(_result: object, _split: object, _begin: object) -> tuple[
+        dict[str, int], set[str],
+    ]:
+        return {
+            "created_opportunities": 120,
+            "blocked_actionable_signals": 4,
+        }, {"2026-02-01T00:05:00+00:00"}
+
+    def pair(*_args: object) -> dict[str, object]:
+        return {
+            "created_opportunities_a": 120,
+            "blocked_actionable_signals_b": 4,
+            "qualified_is_contained_closed_q": 110,
+            "excluded_or_censored_x": 10,
+            "total_gross_modeled_r": "12",
+            "average_r_expectancy": {"status": "DEFINED", "value": "0.109090909"},
+            "win_rate": {"status": "DEFINED", "value": "0.5"},
+        }
+
+    # The fixture's oracle is one decision; adapt the fictional cohort below
+    # without touching any authentic source or constructing trade rows.
+    def fake_population(_result: object, _split: object, _begin: object) -> tuple[
+        dict[str, int], set[str],
+    ]:
+        actions = {f"fictional-{n}" for n in range(124)}
+        return {
+            "created_opportunities": 120,
+            "blocked_actionable_signals": 4,
+        }, actions
+
+    monkeypatch.setattr(disclosure, "_population", fake_population)
+    monkeypatch.setattr(disclosure, "_is_pair", pair)
+    monkeypatch.setattr(disclosure, "cross_lane_decision_causes", lambda *_a, **_k: None)
+    monkeypatch.setattr(disclosure, "classify_four", lambda _pairs: "POSITIVE")
+
+    base = {
+        "source": {"dataset": "fictional"},
+        "strategy": {"id": "btc_momentum_baseline_v0", "version": "0.1.0-experimental"},
+        "session_and_window": {"is_start": "fictional"},
+        "resource_policy": {},
+        "resource_policy_semantic_hash": "fictional",
+    }
+    manifests = {key: dict(base) for key in (
+        (p, f) for p in POLICIES for f in PROFILES
+    )}
+    results = {key: {"oos_trade_profit": "DO_NOT_RELEASE"} for key in manifests}
+    actionable = sorted(f"fictional-{n}" for n in range(124))
+    oracles = {key: {"actionable_5m_decision_ends": actionable} for key in manifests}
+    approval = {"matrix_sha256": "c" * 64, "disclosure_revision": "b" * 40,
+                "review_accept_url": "fictional",
+                "review_evidence_sha256": "d" * 64}
+    report = disclosure._project(manifests, results, oracles, approval)
+    assert report["classification"] == "POSITIVE"
+    assert set(report["scenario_sets"]) == set(disclosure.NAMES)
+    assert all(v["actionable_d"] == 124 for v in report["scenario_sets"].values())
+    serialized = json.dumps(report)
+    assert "DO_NOT_RELEASE" not in serialized
+    assert "oos_trade_profit" not in serialized
+    assert "win_rate" not in serialized
+    assert report["oos"] == "SEALED"
+    assert report["execution_valid"] is False
