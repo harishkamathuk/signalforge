@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
 from scripts import sf296_guarded_v2 as guard  # noqa: E402
 from scripts import sf308_protected_v2_custody as custody  # noqa: E402
 from signalforge.research.sf308_protected_v2_authority import (  # noqa: E402
-    PROTECTED_VERIFY_DECISION, VerificationDenied, canonical_bytes,
+    PROTECTED_VERIFY_DECISION, VerificationDenied,
     consume_once, validate_permit, verify_only_action,
 )
 from signalforge.research.sf308_science_v2 import (  # noqa: E402
