@@ -14,6 +14,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,22 +83,41 @@ def _protected_grant(root: Path, revision: str, policy: str, profile: str) -> st
     _require(hashlib.sha256(matrix.read_bytes()).hexdigest() == PROTECTED_MATRIX_SHA256)
     grant_path = root / (PERMIT_PREFIX + policy.lower() + "-" + profile.lower() + ".json")
     document = guard._record(grant_path, root=root)
+    from signalforge.research.btc_raw_diagnostic_input import (
+        FROZEN_ORIGINAL_AUDIT_SHA256, FROZEN_PROVISIONAL_REPORT_SHA256,
+        FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+        FROZEN_FIVE_MINUTE_CLOSE_SHA256,
+    )
+    from signalforge.research.sf308_protected_v2_authority import _time
+
     _require(
         set(document) == {
             "schema", "action", "decision_url", "matrix_sha256", "revision",
             "owner_uid", "attempt_id", "policy", "profile", "source_generation",
+            "source_audit_sha256", "source_report_sha256",
+            "source_dataset_sha256", "source_five_minute_sha256",
+            "study_id", "not_before", "expires_at", "revoked",
         }
         and document["schema"] == EXECUTION_GRANT_SCHEMA
         and document["action"] == "RUN_ONE_PROTECTED_V2_SCENARIO"
         and document["decision_url"] == PROTECTED_EXECUTION_DECISION
         and document["matrix_sha256"] == PROTECTED_MATRIX_SHA256
         and document["revision"] == revision
+        and type(document["owner_uid"]) is int
         and document["owner_uid"] == os.getuid()
         and document["attempt_id"] == root.name
         and document["policy"] == policy
         and document["profile"] == profile
         and document["source_generation"] == "generation-0001"
+        and document["source_audit_sha256"] == FROZEN_ORIGINAL_AUDIT_SHA256
+        and document["source_report_sha256"] == FROZEN_PROVISIONAL_REPORT_SHA256
+        and document["source_dataset_sha256"] == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
+        and document["source_five_minute_sha256"] == FROZEN_FIVE_MINUTE_CLOSE_SHA256
+        and document["study_id"] == "SF308_HISTORICAL_IS_GROSS_R_V1"
+        and document["revoked"] is False
     )
+    _require(_time(document["not_before"]) <= datetime.now(UTC)
+             < _time(document["expires_at"]))
     from signalforge.research.sf308_protected_v2_authority import canonical_bytes
 
     return hashlib.sha256(canonical_bytes(document)).hexdigest()
