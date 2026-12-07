@@ -172,14 +172,6 @@ def test_no_economics_or_error_details_on_denial(
 def test_projection_allowlist_and_existing_classification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def population(_result: object, _split: object, _begin: object) -> tuple[
-        dict[str, int], set[str],
-    ]:
-        return {
-            "created_opportunities": 120,
-            "blocked_actionable_signals": 4,
-        }, {"2026-02-01T00:05:00+00:00"}
-
     def pair(*_args: object) -> dict[str, object]:
         return {
             "created_opportunities_a": 120,
@@ -233,3 +225,111 @@ def test_projection_allowlist_and_existing_classification(
     assert "win_rate" not in serialized
     assert report["oos"] == "SEALED"
     assert report["execution_valid"] is False
+
+
+def test_custody_reader_checks_current_attestation_and_consumed_verifier(
+    fictional_owner: tuple[Path, dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Local fictional bytes exercise the new four-chain readback boundary."""
+    from scripts import sf308_protected_v2_custody as custody
+
+    _path, authority = fictional_owner
+    root = disclosure.evidence_path()
+    root.parent.mkdir(mode=0o700)
+    root.mkdir(mode=0o700)
+    blobs = {
+        "scenario-result.json": b"scenario",
+        "source-quality.json": b"source",
+        "strict-reference.json": b"strict",
+        "actionable-decisions.json": b"oracle",
+    }
+    worker = b"worker"
+    parent_ack = b"parent"
+    att = canonical_bytes({"disposition": "SOURCE_REPLAY_VERIFIED"})
+    consumed_id = "d" * 64
+    verifier_ack = canonical_bytes({
+        "schema": "sf308-verifier-parent-ack-v1",
+        "name": "TEMP",
+        "scope_confirmed_inactive": True,
+        "verifier_revision": disclosure.APPROVED_HISTORICAL_REVISION,
+        "attestation_sha256": hashlib.sha256(att).hexdigest(),
+        "permit_sha256": consumed_id,
+        "nonce": "fictional-one-use-nonce",
+    })
+    consumed = {
+        "schema": "sf308-protected-permit-consumption-v1",
+        "kind": "verify",
+        "permit_sha256": consumed_id,
+        "verifier_nonce": "fictional-one-use-nonce",
+    }
+    for name in disclosure.NAMES:
+        verified = root / (name + ".verified")
+        verified.mkdir(mode=0o700)
+        (verified / custody.ATTESTATION).write_bytes(att)
+        (verified / custody.ATTESTATION).chmod(0o600)
+        actual_parent = {**json.loads(verifier_ack), "name": name}
+        ackfile = root / (name + ".verify-complete.json")
+        ackfile.write_bytes(canonical_bytes(actual_parent))
+        ackfile.chmod(0o600)
+        consumption = root / ("verify-consumed-" + consumed_id + ".json")
+        consumption.write_bytes(canonical_bytes(consumed))
+        consumption.chmod(0o600)
+        authority["set_identities"][name] = {
+            "worker_receipt_sha256": hashlib.sha256(worker).hexdigest(),
+            "parent_ack_sha256": hashlib.sha256(parent_ack).hexdigest(),
+            "source_replay_attestation_sha256": hashlib.sha256(att).hexdigest(),
+            "verifier_parent_ack_sha256": hashlib.sha256(
+                ackfile.read_bytes()
+            ).hexdigest(),
+        }
+
+    def saved(*_a: object, **_kw: object) -> tuple[dict[str, bytes], bytes, bytes]:
+        return blobs, worker, parent_ack
+
+    def decoded(raw: bytes) -> dict[str, object]:
+        if raw == b"oracle":
+            return {"actionable_5m_decision_ends": ["fictional"]}
+        assert raw == b"scenario"
+        return {
+            "manifest": {
+                "session_and_window": {
+                    "is_start": disclosure.IS_START.isoformat(),
+                    "oos_start": disclosure.IS_END.isoformat(),
+                    "measured_end": disclosure.OOS_END.isoformat(),
+                },
+            },
+            "result": {"execution_valid": False},
+        }
+
+    monkeypatch.setattr(disclosure.custody, "read_committed_set", saved)
+    monkeypatch.setattr(disclosure.custody, "verifier_attestation",
+                        lambda **_kw: {"disposition": "SOURCE_REPLAY_VERIFIED"})
+    monkeypatch.setattr(disclosure, "verify_v2_structure", lambda *_a, **_kw: "COMPLETE")
+    monkeypatch.setattr(disclosure, "_decode_canonical", decoded)
+    monkeypatch.setattr(disclosure, "_source_quality", lambda *_a, **_kw: None)
+    monkeypatch.setattr(disclosure, "_strict_reference", lambda *_a, **_kw: None)
+    # The source/strict helpers need decoded mapping but do not inspect these
+    # fictional bytes; the test does NOT weaken real production checks.
+    monkeypatch.setattr(disclosure, "_decode_canonical", lambda raw: decoded(raw)
+                        if raw in (b"scenario", b"oracle") else {})
+
+    manifests, results, oracles = disclosure._read_four(root, authority)
+    assert len(manifests) == len(results) == len(oracles) == 4
+
+    # Wrong owner-approved attestation digest cannot be replaced by an
+    # operator-supplied path, summary or newly created file.
+    authority["set_identities"][disclosure.NAMES[0]][
+        "source_replay_attestation_sha256"
+    ] = "f" * 64
+    with pytest.raises(VerificationDenied):
+        disclosure._read_four(root, authority)
+
+    # Even with hashes restored, a false consumed-permit kind is denied.
+    authority["set_identities"][disclosure.NAMES[0]][
+        "source_replay_attestation_sha256"
+    ] = hashlib.sha256(att).hexdigest()
+    consumption = root / ("verify-consumed-" + consumed_id + ".json")
+    consumption.write_bytes(canonical_bytes({**consumed, "kind": "execution"}))
+    with pytest.raises(VerificationDenied):
+        disclosure._read_four(root, authority)
