@@ -197,7 +197,7 @@ def _command(root: Path, policy: str, profile: str, scope: str) -> list[str]:
 
 def _verifier_worker(root: Path, policy: str, profile: str) -> None:
     os.umask(0o077)
-    root = guard._root(root)
+    root = custody.science_root(root)
     revision = _revision()
     _require(PROTECTED_VERIFY_DECISION is not None)
     marker = guard._record(root / MARKER, root=root)
@@ -286,7 +286,7 @@ def _parent(root: Path, policy: str, profile: str) -> None:
         and APPROVED_VERIFIER_REVISION is not None
         and APPROVED_MATRIX_SHA256 is not None
     )
-    root = guard._root(root)
+    root = custody.science_root(root)
     revision = _revision()
     _require(revision == APPROVED_VERIFIER_REVISION)
     name = _name(policy, profile)
@@ -438,7 +438,7 @@ def _read_attested(
 
 def _verify_four(root: Path) -> None:
     """Final all-four check reads ONLY authenticated saved bytes/attestations."""
-    root = guard._root(root)
+    root = custody.science_root(root)
     _require(not (root / MARKER).exists())
     from signalforge.research.scenario_reportability import _utc
     from signalforge.research.sf308_is_comparison import _population
