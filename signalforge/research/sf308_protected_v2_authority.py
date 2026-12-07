@@ -68,6 +68,7 @@ def _nonempty(value: object) -> bool:
 
 def _time(value: object) -> datetime:
     _require(type(value) is str)
+    assert isinstance(value, str)
     try:
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
@@ -126,8 +127,15 @@ def validate_permit(
         _require(_nonempty(value[key]))
     _require(value["policy"] in POLICIES and value["profile"] in PROFILES)
     _require(type(value["policy"]) is str and type(value["profile"]) is str)
-    _require(type(expected) is dict and bool(expected))
-    _require(set(expected).issubset(_FIELDS - {"schema", "action"}))
+    _require(type(expected) is dict)
+    _require(set(expected) == {
+        "source_audit_sha256", "source_report_sha256",
+        "source_dataset_sha256", "source_five_minute_sha256",
+        "source_object_id", "source_path", "matrix_sha256",
+        "study_id", "attempt_id", "set_id", "set_path",
+        "policy", "profile", "receipt_sha256", "ack_sha256",
+        "worker_nonce", "worker_scope", "verifier_nonce", "verifier_scope",
+    })
     _require(all(value[key] == wanted for key, wanted in expected.items()))
     _require(
         type(value["cpu_seconds"]) is int and 0 < value["cpu_seconds"] <= CPU_MAX
