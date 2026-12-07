@@ -17,11 +17,11 @@ from test_scenario_execution import _request, _runner, _source
 
 from scripts import sf308_is_private_disclosure as disclosure
 from scripts import sf308_protected_v2_custody as custody
-from signalforge.research.prospective_saved_verifier import verify_v2_structure
 from signalforge.research.historical_execution import (
     HistoricalBarExecutionRunner,
     HistoricalExecutionAssumptionProfile,
 )
+from signalforge.research.prospective_saved_verifier import verify_v2_structure
 from signalforge.research.scenario_execution import ScenarioAssumptionSet
 from signalforge.research.scenario_report_evidence import write_source_quality_evidence
 from signalforge.research.scenario_reportability import _decode_canonical
