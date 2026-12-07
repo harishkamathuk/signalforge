@@ -49,6 +49,8 @@ from signalforge.research.sf308_protected_v2_authority import (
 from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
 
 APPROVED_HISTORICAL_REVISION = "2f21d2d7995bf901ef184fa23f9be142f245ab5c"
+# Source-controlled production constant. Only fictional tests may monkeypatch.
+SAVED_SOURCE_KIND = custody.SOURCE_KIND
 OWNER_DECISION = (
     "https://github.com/harishkamathuk/signalforge/issues/308"
     "#issuecomment-7497074896"
@@ -228,6 +230,7 @@ def _read_four(
                 policy=policy, profile=profile,
                 source_identity=FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
                 matrix_sha256=approval["matrix_sha256"],
+                allow_fictional=(SAVED_SOURCE_KIND == custody.FICTIONAL_KIND),
             )
             producer = json.loads(worker)
             _deny(type(producer) is dict)
@@ -288,7 +291,10 @@ def _read_four(
             _deny(verify_v2_structure(
                 blobs["scenario-result.json"], blobs["source-quality.json"],
                 blobs["strict-reference.json"], science_scope="IS",
-                historical_audit_sha256=FROZEN_ORIGINAL_AUDIT_SHA256,
+                historical_audit_sha256=(
+                    None if SAVED_SOURCE_KIND == custody.FICTIONAL_KIND
+                    else FROZEN_ORIGINAL_AUDIT_SHA256
+                ),
             ) == "COMPLETE")
             saved = _decode_canonical(blobs["scenario-result.json"])
             manifests[(policy, profile)] = _map(saved["manifest"], "manifest")
