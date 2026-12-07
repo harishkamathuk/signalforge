@@ -155,6 +155,16 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
                 matrix_sha256=matrix, blobs=blobs,
             ))
             _write(set_dir / custody.RECEIPT, worker)
+            # The production reader requires a consumed execution identity
+            # even for fictional mode; never weaken that custody check.
+            execution = hashlib.sha256(worker).hexdigest()
+            _write(root / ("execution-consumed-" + execution + ".json"),
+                   canonical_bytes({
+                       "schema": "sf308-protected-permit-consumption-v1",
+                       "kind": "execution",
+                       "permit_sha256": execution,
+                       "verifier_nonce": "scenario-" + name,
+                   }))
             ack = canonical_bytes(custody.parent_ack(
                 name=name, worker=worker,
                 revision=disclosure.APPROVED_HISTORICAL_REVISION,
