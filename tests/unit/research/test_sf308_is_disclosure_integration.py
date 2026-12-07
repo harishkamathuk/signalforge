@@ -256,6 +256,10 @@ def _fictional_saved_study(
     approval: dict[str, Any] = {
         "matrix_sha256": MATRIX,
         "disclosure_revision": REV,
+        "fresh_release_decision": (
+            "https://github.com/harishkamathuk/signalforge/"
+            "issues/308#issuecomment-9999999999"
+        ),
         "review_accept_url": disclosure.REVIEW_ACCEPT,
         "review_evidence_sha256": disclosure.REVIEW_ACCEPT_BODY_SHA256,
         "set_identities": ids,
@@ -299,7 +303,8 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
     raw = (final / "report.json").read_bytes()
     report = json.loads(raw)
     assert set(report) == {
-        "schema", "study_id", "attempt_id", "is_start_inclusive",
+        "schema", "science_admission_contract", "study_id", "attempt_id",
+        "is_start_inclusive",
         "is_end_exclusive", "oos", "execution_valid", "t09b",
         "certainty", "economic_basis", "classification", "scenario_sets",
         "assumption_sensitivity", "provenance", "limitations",
@@ -349,6 +354,7 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
         "source_report_sha256", "source_five_minute_sha256",
         "matrix_sha256", "execution_revision", "verifier_revision",
         "disclosure_revision", "owner_decision", "metrics_decision",
+        "admission_cor_decision", "fresh_release_decision",
         "review_accept_url", "review_evidence_sha256",
     }
     for row in report["scenario_sets"].values():
