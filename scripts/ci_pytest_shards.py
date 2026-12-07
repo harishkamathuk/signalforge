@@ -16,7 +16,22 @@ from pathlib import Path
 import coverage
 import pytest
 
-SHARDS = ("A", "B")
+SHARDS = ("A", "B", "C", "D")
+RESEARCH = "tests/unit/research/"
+# Frozen whole-module allocation: recent CI #47874359413 identifies economic
+# reporting, guarded diagnostics and v2 custody/operator tests as hot spots.
+ECONOMIC = frozenset({
+    RESEARCH + "test_sf308_is_economic_report.py",
+    RESEARCH + "test_sf308_guarded_diagnostic.py",
+})
+V2 = frozenset({
+    RESEARCH + "test_sf308_external_revision_authority.py",
+    RESEARCH + "test_sf308_protected_v2_authority.py",
+    RESEARCH + "test_sf308_protected_v2_custody.py",
+    RESEARCH + "test_sf308_protected_v2_operator.py",
+    RESEARCH + "test_sf308_science_v2.py",
+    RESEARCH + "test_sf308_science_v2_custody.py",
+})
 HEAVY = "tests/unit/research/test_scenario_execution.py"
 PHASES = ("setup", "call", "teardown")
 
@@ -29,7 +44,13 @@ def require(condition, message):
 def partition(nodeid):
     path = nodeid.split("::", 1)[0]
     require(path.startswith("tests/") and path.endswith(".py"), "unexpected test path")
-    return "A" if path.startswith("tests/integration/") or path == HEAVY else "B"
+    if path.startswith("tests/integration/") or path == HEAVY:
+        return "A"
+    if path in ECONOMIC:
+        return "B"
+    if path in V2:
+        return "C"
+    return "D"
 
 
 def environment_identity():
@@ -124,13 +145,20 @@ def check_manifest(record, shard, expected_identity):
     return inventory, set(expected)
 
 
-def check_pair(records, expected_identity):
+def check_shards(records, expected_identity):
     require(set(records) == set(SHARDS), "missing or unexpected shard")
-    first, a = check_manifest(records["A"], "A", expected_identity)
-    second, b = check_manifest(records["B"], "B", expected_identity)
-    require(first == second, "collection inventories differ")
-    require(not a & b and a | b == set(first), "partition not exhaustive and disjoint")
-    return len(first)
+    canonical = None
+    executed = set()
+    for shard in SHARDS:
+        inventory, selected = check_manifest(records[shard], shard, expected_identity)
+        if canonical is None:
+            canonical = inventory
+        require(inventory == canonical, "collection inventories differ")
+        require(not executed & selected, "partition overlap")
+        executed.update(selected)
+    require(canonical is not None and executed == set(canonical),
+            "partition not exhaustive and disjoint")
+    return len(executed)
 
 
 def run(shard, output):
@@ -195,7 +223,7 @@ def verify(root, output):
                     "coverage source outside checkout")
             require(source.is_file(), "coverage source missing")
             union.setdefault(filename, set()).update(raw.arcs(filename) or [])
-    count = check_pair(records, stamp)
+    count = check_shards(records, stamp)
     output.mkdir(parents=True, exist_ok=False)
     combined = coverage.Coverage(data_file=str(output / "coverage.data"))
     combined.combine(data_paths=paths, strict=True, keep=True)
@@ -207,7 +235,7 @@ def verify(root, output):
         require(set(merged.arcs(filename) or []) == arcs, "combined coverage arcs differ")
     combined.report(show_missing=True)
     combined.json_report(outfile=str(output / "coverage.json"))
-    print(f"Verified {count} unique passing tests across both shards")
+    print(f"Verified {count} unique passing tests across {len(SHARDS)} shards")
 
 
 def main():
