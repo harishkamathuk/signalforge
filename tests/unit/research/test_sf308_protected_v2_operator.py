@@ -121,8 +121,9 @@ def test_s6_no_verifier_grant_cannot_trigger_source(
         verifier._parent(tmp_path, verifier.POLICIES[0], verifier.PROFILES[0])
 
 
+@pytest.mark.parametrize("failure", ["wall_timeout", "worker_crash", "resource_termination"])
 def test_s6_m1_verifier_timeout_consumes_permit_and_preserves_committed_bytes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str,
 ) -> None:
     """N07: durable worker output survives verifier timeout; no automatic retry."""
     import subprocess
@@ -161,10 +162,14 @@ def test_s6_m1_verifier_timeout_consumes_permit_and_preserves_committed_bytes(
     )
     monkeypatch.setattr(guard, "_stop", lambda _scope: True)
 
-    def timeout(_cmd: list[str], **_kw: object):
-        raise subprocess.TimeoutExpired(_cmd, timeout=1)
+    def failed_verifier(_cmd: list[str], **_kw: object):
+        if failure == "wall_timeout":
+            raise subprocess.TimeoutExpired(_cmd, timeout=1)
+        if failure == "worker_crash":
+            return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=137)
 
-    monkeypatch.setattr(verifier.subprocess, "run", timeout)
+    monkeypatch.setattr(verifier.subprocess, "run", failed_verifier)
     with pytest.raises(VerificationDenied):
         verifier._parent(
             tmp_path, verifier.POLICIES[0], verifier.PROFILES[0],
