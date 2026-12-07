@@ -7,6 +7,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
@@ -233,3 +234,57 @@ def test_execution_caller_requires_external_approval_and_matching_one_use_grant(
     path.parent.joinpath("sf308-protected-v2-authority.revoked").touch(mode=0o600)
     with pytest.raises(VerificationDenied):
         operator._protected_grant(root, REVISION, policy, profile)
+
+
+def test_revocation_after_worker_stops_blocks_parent_promotion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """The original protected source is never needed for a stop-boundary test."""
+    tmp_path.chmod(0o700)
+    policy, profile = operator.POLICIES[0], operator.PROFILES[0]
+    name = operator._name(policy, profile)
+    monkeypatch.setattr(guard, "_checkout", lambda: REVISION)
+    monkeypatch.setattr(operator, "_admit_study_order", lambda *_a: None)
+    monkeypatch.setattr(
+        operator, "_command", lambda *_a: ["fictional-controlled-worker"],
+    )
+    monkeypatch.setattr(guard, "_stop", lambda _scope: True)
+    monkeypatch.setattr(
+        operator, "_original_source_identity",
+        lambda: auth.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+    )
+    monkeypatch.setattr(custody := operator.custody,
+                        "check_staged_worker", lambda *_a, **_kw: b"")
+    calls = 0
+
+    def granted_then_revoked(*_args: object) -> str:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise VerificationDenied("OWNER_REVOKED")
+        return "a" * 64
+
+    monkeypatch.setattr(operator, "_protected_grant", granted_then_revoked)
+
+    def artificial_worker(_command: list[str], **_kwargs: object) -> SimpleNamespace:
+        marker = guard._record(tmp_path / operator.MARKER, root=tmp_path)
+        stage = tmp_path / (name + ".staging")
+        guard._json(stage / custody.RECEIPT, {
+            "schema": custody.RECEIPT_SCHEMA,
+            "revision": REVISION,
+            "policy": policy,
+            "profile": profile,
+            "nonce": marker["nonce"],
+            "scope": marker["scope"],
+            "source_kind": operator.SCIENCE_KIND,
+            "source_identity": auth.FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+        })
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(operator.subprocess, "run", artificial_worker)
+    with pytest.raises(VerificationDenied):
+        operator._parent(tmp_path, policy, profile, operator.SCIENCE_KIND)
+    assert calls == 2
+    assert not (tmp_path / name).exists()
+    assert (tmp_path / (name + ".staging")).is_dir()
+    assert (tmp_path / ("execution-consumed-" + "a" * 64 + ".json")).exists()
