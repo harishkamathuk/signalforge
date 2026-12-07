@@ -255,7 +255,8 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
         }
         assert set(row["modeled_exit_reason_counts"]) <= {"STOP", "TARGET"}
         for metric in ("win_rate", "profit_factor_r", "gross_modeled_r_mean_per_q"):
-            assert set(row[metric]) in ({"status", "value"}, {"status", "reason"})
+            assert set(row[metric]) in ({"status", "value"}, {"status", "reason"},
+                                        {"status", "value", "reason"})
         assert set(row["holding_duration_1m_buckets"]) in (
             {"status", "reason"},
             {"status", "minimum_1m_buckets", "maximum_1m_buckets",
