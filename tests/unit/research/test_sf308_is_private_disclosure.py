@@ -37,10 +37,8 @@ def fictional_owner(
     auth: dict[str, object] = {
         "schema": disclosure.SCHEMA,
         "owner_decision": disclosure.OWNER_DECISION,
-        "review_accept_url": (
-            "https://github.com/harishkamathuk/signalforge/issues/308"
-            "#issuecomment-1234567890"
-        ),
+        "metrics_decision": disclosure.METRICS_DECISION,
+        "review_accept_url": disclosure.REVIEW_ACCEPT,
         "review_evidence_sha256": "a" * 64,
         "owner_uid": os.getuid(),
         "recipient": "owner-uid-" + str(os.getuid()),
@@ -82,7 +80,7 @@ def test_separate_trusted_authority_accepts_only_disclosure_revision(
 
 
 @pytest.mark.parametrize("mutation", [
-    "decision", "review_url", "owner_uid", "original_revision",
+    "decision", "metrics_decision", "review_url", "owner_uid", "original_revision",
     "matrix", "missing_lane", "forged_attestation", "scope",
     "expiry", "future", "revoked", "extra", "noncanonical",
 ])
@@ -93,6 +91,8 @@ def test_owner_record_fails_closed(
     value = json.loads(canonical_bytes(original))
     if mutation == "decision":
         value["owner_decision"] = "operator-supplied"
+    elif mutation == "metrics_decision":
+        value["metrics_decision"] = "superseded"
     elif mutation == "review_url":
         value["review_accept_url"] = "https://example.org/fake"
     elif mutation == "owner_uid":
@@ -181,6 +181,24 @@ def test_projection_allowlist_and_existing_classification(
             "total_gross_modeled_r": "12",
             "average_r_expectancy": {"status": "DEFINED", "value": "0.109090909"},
             "win_rate": {"status": "DEFINED", "value": "0.5"},
+            "holding_duration_1m_buckets": {
+                "status": "DEFINED", "minimum_1m_buckets": 1,
+                "maximum_1m_buckets": 6, "average_1m_buckets": "2.5",
+            },
+            "profit_factor_r": {"status": "DEFINED", "value": "2.0"},
+            "maximum_cumulative_r_drawdown": {
+                "value": "1.5", "basis": "MODELED_CLOSE_BUCKET_ORDER",
+                "reason": None,
+            },
+            "frequency_per_1000_expected_5m_decisions": {
+                "status": "DEFINED", "value": "1.1",
+                "unit": "CLOSED_CONTAINED_PER_1000_EXPECTED_5M_DECISIONS",
+            },
+            "modeled_exit_reason_counts": {"STOP": 4, "TARGET": 106},
+            "cutoff_lifecycle": {
+                "CLOSED": 110, "EXPIRED": 5, "REJECTED": 5,
+                "right_censored_open": 0, "right_censored_armed": 0,
+            },
         }
 
     # The fixture's oracle is one decision; adapt the fictional cohort below
@@ -213,7 +231,7 @@ def test_projection_allowlist_and_existing_classification(
     actionable = sorted(f"fictional-{n}" for n in range(124))
     oracles = {key: {"actionable_5m_decision_ends": actionable} for key in manifests}
     approval = {"matrix_sha256": "c" * 64, "disclosure_revision": "b" * 40,
-                "review_accept_url": "fictional",
+                "review_accept_url": disclosure.REVIEW_ACCEPT,
                 "review_evidence_sha256": "d" * 64}
     report = disclosure._project(manifests, results, oracles, approval)
     assert report["classification"] == "POSITIVE"
@@ -222,7 +240,13 @@ def test_projection_allowlist_and_existing_classification(
     serialized = json.dumps(report)
     assert "DO_NOT_RELEASE" not in serialized
     assert "oos_trade_profit" not in serialized
-    assert "win_rate" not in serialized
+    assert report["scenario_sets"][disclosure.NAMES[0]]["win_rate"]["value"] == "0.5"
+    assert report["scenario_sets"][disclosure.NAMES[0]]["holding_duration_1m_buckets"][
+        "average_1m_buckets"
+    ] == "2.5"
+    assert report["assumption_sensitivity"]["basis"] == "INDEPENDENT_NON_POOLED_RESULTS"
+    assert "gross_r_sorted" not in serialized
+    assert "holding_span_1m_buckets_sorted" not in serialized
     assert report["oos"] == "SEALED"
     assert report["execution_valid"] is False
 
