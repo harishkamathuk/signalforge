@@ -235,9 +235,11 @@ def test_s6_four_new_fictional_worker_sets_source_free_combination(
     ) -> tuple[dict[str, object], dict[str, object]]:
         name = operator._name(policy, profile)
         saved = root / name
+        from signalforge.research.scenario_reportability import _decode_canonical
+
         return (
-            json.loads((saved / "scenario-result.json").read_bytes()),
-            json.loads((saved / "actionable-decisions.json").read_bytes()),
+            _decode_canonical((saved / "scenario-result.json").read_bytes()),
+            _decode_canonical((saved / "actionable-decisions.json").read_bytes()),
         )
 
     monkeypatch.setattr(verifier, "_read_attested", saved_only)
