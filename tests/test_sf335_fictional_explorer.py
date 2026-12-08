@@ -135,3 +135,51 @@ def test_real_streamlit_app_entry_path() -> None:
     assert len(app.radio) == 2
     app.radio[1].set_value("BTC_OLHC_PATH_V1 / REFERENCE_RAW").run(timeout=90)
     assert not app.exception
+
+
+def test_closed_missing_levels_or_out_of_order_lifecycle_denied() -> None:
+    evidence = fixture("S02")
+    lane = evidence.lanes[0]
+    with pytest.raises(EvidenceError, match="INCOMPLETE_CLOSED_LIFECYCLE"):
+        validate(replace(evidence, lanes=(replace(lane, target=None), *evidence.lanes[1:])))
+    with pytest.raises(EvidenceError, match="CONTRADICTORY_CLOSED_LEVELS"):
+        validate(replace(
+            evidence, lanes=(replace(lane, stop=Decimal("100000")), *evidence.lanes[1:]),
+        ))
+    with pytest.raises(EvidenceError, match="INVALID_ENTRY_TERMINAL_ORDER"):
+        validate(replace(
+            evidence,
+            lanes=(replace(lane, entry_bucket=lane.signal_end - timedelta(minutes=1)),
+                   *evidence.lanes[1:]),
+        ))
+
+
+def test_trace_price_and_causal_membership_denials() -> None:
+    evidence = fixture("S02")
+    lane = evidence.lanes[0]
+    assert lane.trace_available and lane.events
+    forged_event = {**lane.events[0], "modeled_base": None}
+    with pytest.raises(EvidenceError, match="INCOMPLETE_TRACE_PRICE"):
+        validate(replace(
+            evidence,
+            lanes=(replace(lane, events=(forged_event, *lane.events[1:])),
+                   *evidence.lanes[1:]),
+        ))
+    f1 = fixture("F1")
+    blocked = f1.lanes[2]
+    with pytest.raises(EvidenceError, match="INVALID_BLOCKED_LIFECYCLE"):
+        validate(replace(
+            f1,
+            lanes=(*f1.lanes[:2], replace(blocked, state="CLOSED"), f1.lanes[3]),
+        ))
+
+
+def test_full_source_hash_not_exposed_in_app() -> None:
+    from streamlit.testing.v1 import AppTest
+
+    example = fixture("S02")
+    app = AppTest.from_file(
+        Path(__file__).resolve().parents[1] / "signalforge/explorer/app.py"
+    ).run(timeout=90)
+    assert not app.exception
+    assert example.source_identity not in str(app)
