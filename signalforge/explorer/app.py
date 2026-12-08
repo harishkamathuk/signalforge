@@ -1,6 +1,7 @@
 """Local SF-335 fictional-only Streamlit explorer; no private-data reader."""
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from signalforge.explorer.fictional import (
@@ -37,23 +38,34 @@ def make_figure(example: Example, lane: Lane) -> Any:
         x=x, y=[bar.volume for bar in candles],
         name="Invented volume (arbitrary units)",
     ), row=2, col=1)
-    last_candle_end = x[-1]
+    last_candle_end = x[-1] + timedelta(minutes=1)
     if lane.signal_start is not None:
         figure.add_vrect(
             x0=lane.signal_start, x1=lane.signal_end,
             fillcolor="lightblue", opacity=0.10,
             line_width=0, row=1, col=1,
         )
-    if lane.raw_trigger is not None:
-        figure.add_shape(
-            type="line",
-            x0=lane.signal_end,
-            x1=min(lane.valid_until or last_candle_end, last_candle_end),
-            y0=float(lane.raw_trigger), y1=float(lane.raw_trigger),
-            line={"dash": "dot", "color": "orange"},
-            row=1, col=1,
-        )
-    # Draw levels only after the modeled entry, never for blocked/unfilled setups.
+    # The pending trigger and signal-owned stop exist while ARMED, including
+    # pre-entry invalidation/expiry. An unfilled state has NO modeled fill.
+    armed_end = min(
+        lane.terminal_bucket or lane.valid_until or last_candle_end,
+        last_candle_end,
+    )
+    for name, value, color in (
+        ("Raw trigger while ARMED", lane.raw_trigger, "orange"),
+        ("Signal stop while ARMED", lane.stop, "tomato"),
+    ):
+        if value is not None and armed_end > lane.signal_end:
+            figure.add_shape(
+                type="line", x0=lane.signal_end, x1=armed_end,
+                y0=float(value), y1=float(value),
+                line={"dash": "dot", "color": color}, row=1, col=1,
+            )
+            figure.add_annotation(
+                x=armed_end, y=float(value), text=name,
+                showarrow=False, row=1, col=1,
+            )
+    # Position levels start only with the modeled entry and cease on exit.
     if lane.entry is not None and lane.entry_bucket is not None:
         end = min(lane.terminal_bucket or last_candle_end, last_candle_end)
         for label, level, color in (
@@ -74,17 +86,31 @@ def make_figure(example: Example, lane: Lane) -> Any:
     if lane.trace_available:
         for event in lane.events:
             action = str(event["action"])
+            bucket = event["bucket_start"]
+            # Trace to_level and modeled_base are the assumed/observed
+            # crossing reference, NOT the profile-adjusted modeled fill.
             figure.add_trace(go.Scatter(
-                x=[event["bucket_start"]],
-                y=[float(event["to_level"])],
-                mode="markers+text",
-                text=[action + " (modeled minute bucket)"],
-                textposition="top center",
-                name=action + " · " + str(event["ordering"]),
+                x=[bucket], y=[float(event["modeled_base"])],
+                mode="markers", marker={"symbol": "circle-open", "size": 11},
+                name=action + " crossing/base · " + str(event["ordering"]),
                 hovertemplate=(
-                    action + ": modeled 1m bucket start"
+                    action + " crossing/base %{y}<br>1m bucket: %{x}"
                     + "<br>Ordering: " + str(event["ordering"])
-                    + "<extra></extra>"
+                    + "<br>NOT modeled execution fill<extra></extra>"
+                ),
+            ), row=1, col=1)
+    for name, bucket, value, color in (
+        ("ENTRY modeled fill", lane.entry_bucket, lane.entry, "deepskyblue"),
+        ("EXIT modeled fill", lane.terminal_bucket, lane.exit, "magenta"),
+    ):
+        if bucket is not None and value is not None:
+            figure.add_trace(go.Scatter(
+                x=[bucket], y=[float(value)], mode="markers",
+                marker={"symbol": "diamond", "size": 13, "color": color},
+                name=name + " (RAW profile adjusted)",
+                hovertemplate=(
+                    name + " %{y}<br>1m event bucket: %{x}"
+                    + "<br>Modeled, not observed fill<extra></extra>"
                 ),
             ), row=1, col=1)
     figure.add_shape(
@@ -138,10 +164,11 @@ def render(st: Any) -> None:
     )
     st.subheader("Why this scenario differs")
     st.write("Reason:", lane.reason)
+    st.write("Lifecycle boundary:", lane.terminal_bucket or "IS cutoff / not terminal")
     st.write("Raw strategy trigger:", _price(lane.raw_trigger))
     st.write(
         "Modeled entry:", _price(lane.entry),
-        "· Stop:", _price(lane.stop),
+        "· Signal stop:", _price(lane.stop),
         "· Target:", _price(lane.target),
         "· Modeled exit:", _price(lane.exit),
     )
@@ -175,7 +202,7 @@ def render(st: Any) -> None:
         for item in example.lanes
     ])
     st.caption("Synthetic source verified in-process; full-window identity not displayed.")
-    st.caption("Fictional strategy selection: " + example.configuration_identity)
+    st.caption("Fictional strategy configuration verified in-process.")
     st.caption("execution_valid=false · OOS SEALED · No historical qualification")
 
 
