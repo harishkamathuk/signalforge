@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 
 from signalforge.explorer.fictional import (
-    START,
-    SPLIT_OFFSET,
     DECISION_CASES,
     IS_END,
     SCENARIOS,
+    SPLIT_OFFSET,
+    START,
     EvidenceError,
     fixture,
     fictional_oos_noninterference,
