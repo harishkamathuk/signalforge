@@ -107,7 +107,12 @@ def validate(candles: tuple[Candle, ...], lanes: tuple[Lane, ...]) -> None:
                 raise EvidenceError("INVALID_CREATED_MEMBERSHIP")
             if any(v is None or not v.is_finite() for v in (lane.entry, lane.stop, lane.target)):
                 raise EvidenceError("MISSING_MODELED_LEVELS")
-            if not lane.stop < lane.entry < lane.target:
+            stop_level = lane.stop
+            entry_level = lane.entry
+            target_level = lane.target
+            if stop_level is None or entry_level is None or target_level is None:
+                raise EvidenceError("MISSING_MODELED_LEVELS")
+            if not stop_level < entry_level < target_level:
                 raise EvidenceError("INVALID_FICTIONAL_LEVELS")
         previous = boundary
         terminal = []
