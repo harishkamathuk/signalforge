@@ -48,9 +48,11 @@ def fictional_owner(
             "html_url": ("https://github.com/harishkamathuk/signalforge/"
                          "issues/308#issuecomment-9999999999"),
             "user": {"login": "harishkamathuk"}, "body": signed_body,
+            "created_at": "2026-12-09T12:00:00Z",
         } if "/issues/comments/" in url else {
             "merged": True, "merge_commit_sha": "b" * 40,
             "base": {"ref": "develop"},
+            "merged_at": "2026-12-09T11:00:00Z",
         }
     ))
     auth: dict[str, object] = {
@@ -160,7 +162,8 @@ def test_owner_record_fails_closed(
 @pytest.mark.parametrize("failure", [
     "known_review", "owner_stop", "unknown_comment", "wrong_author",
     "wrong_study", "wrong_scope", "wrong_revision", "wrong_body_digest",
-    "not_merged", "wrong_merge", "network_unavailable", "malformed_url",
+    "not_merged", "wrong_merge", "premature_comment",
+    "network_unavailable", "malformed_url",
 ])
 def test_fresh_release_requires_independent_real_owner_decision(
     fictional_owner: tuple[Path, dict[str, object]],
@@ -220,6 +223,8 @@ def test_fresh_release_requires_independent_real_owner_decision(
             result["merged"] = False
         elif failure == "wrong_merge":
             result["merge_commit_sha"] = "c" * 40
+        elif failure == "premature_comment":
+            result["merged_at"] = "2026-12-10T11:00:00Z"
         return result
 
     monkeypatch.setattr(disclosure, "_github_json", poisoned)
