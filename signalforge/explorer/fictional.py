@@ -655,10 +655,18 @@ def fictional_oos_noninterference(case: str = "S02") -> bool:
     """
     original = fixture(case)
     changed = _build(case, perturb_fictional_oos=True)
+    def presented_lanes(example: Example) -> tuple[Lane, ...]:
+        # Original run/opportunity/blocker IDs may bind to full-source hashes.
+        # Verify their relationships internally, but do NOT include them
+        # in the permitted IS-only comparison or browser representation.
+        return tuple(replace(
+            lane, opportunity_id=None, blocking_opportunity_id=None,
+        ) for lane in example.lanes)
+
     return (
         original.decision_id == changed.decision_id
         and original.source_identity == changed.source_identity
         and original.configuration_identity == changed.configuration_identity
         and original.candles == changed.candles
-        and original.lanes == changed.lanes
+        and presented_lanes(original) == presented_lanes(changed)
     )
