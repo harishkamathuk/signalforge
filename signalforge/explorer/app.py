@@ -172,10 +172,10 @@ def render(st: Any) -> None:
         "· Target:", _price(lane.target),
         "· Modeled exit:", _price(lane.exit),
     )
-    st.write("Lane-local opportunity:", lane.opportunity_id or "Not created")
+    st.write("Lane-local opportunity:", "Created" if lane.opportunity_id else "Not created")
     if lane.membership == "BLOCKED":
         st.write(
-            "Blocked by prior opportunity:", lane.blocking_opportunity_id,
+            "Blocked by prior opportunity:", "Verified prior active setup",
             "· state at decision:", lane.blocking_state,
         )
     if not lane.trace_available:
@@ -196,8 +196,8 @@ def render(st: Any) -> None:
             "State": item.state,
             "Terminal reason": item.reason,
             "Gross modeled R": _price(item.gross_r),
-            "Opportunity ID": item.opportunity_id or "—",
-            "Blocking ID": item.blocking_opportunity_id or "—",
+            "Opportunity": "Created" if item.opportunity_id else "—",
+            "Causal blocker": "Verified" if item.blocking_opportunity_id else "—",
         }
         for item in example.lanes
     ])
