@@ -558,6 +558,8 @@ def test_interrupted_private_commit_fails_closed_without_auto_retry(
     monkeypatch.setattr(disclosure.guard, "_checkout", lambda: "d" * 40)
     monkeypatch.setattr(disclosure, "_authority", lambda _sha: {
         "disclosure_revision": "d" * 40,
+        "fresh_release_decision": "fictional-only",
+        "fresh_release_body_sha256": "a" * 64,
     })
     monkeypatch.setattr(disclosure, "report_path", lambda: final)
     monkeypatch.setattr(disclosure, "_read_four", lambda *_a: ({}, {}, {}))
@@ -591,7 +593,9 @@ def test_post_promotion_fsync_failure_reconciliation_is_read_only(
     final = private / "sf308-is-disclosure"
     original = tmp_path / "preserved"
     original.mkdir(mode=0o700)
-    record = {"disclosure_revision": "d" * 40}
+    record = {"disclosure_revision": "d" * 40,
+              "fresh_release_decision": "fictional-only",
+              "fresh_release_body_sha256": "a" * 64}
     report = {
         "schema": disclosure.REPORT_SCHEMA,
         "science_admission_contract": disclosure.ADMISSION_CONTRACT,
