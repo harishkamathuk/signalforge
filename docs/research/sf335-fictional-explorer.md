@@ -21,21 +21,35 @@ To test:
 python -m pytest -q tests/test_sf335_fictional_explorer.py
 ```
 
-The fixture is hardcoded in `signalforge/explorer/fictional.py`, and the
-Streamlit entry point deliberately takes **no input paths or filenames**.
+The deterministic synthetic construction is defined in
+`signalforge/explorer/fictional.py` and uses only the committed public
+repository fixture plus existing synthetic runner contracts. The Streamlit
+entry point deliberately accepts **no input paths or filenames**.
 
 ## What this proves
 
-One invented five-minute actionable decision at 2025-11-03 10:00 UTC is joined
-across four registered OHLC/OLHC × reference/adverse lanes through
-`FICTIONAL-5M-20251103T100000Z`. The per-scenario opportunity IDs differ.
-Invented one-minute OHLCV is shared by all lanes; volume is *arbitrary units*,
-not actual exchange volume. In the reference cases, the candle at 10:02 reaches
-both stop and target: the *assumed* OHLC path yields modeled TARGET and the
-*assumed* OLHC path yields modeled STOP. The adverse OHLC lane is BLOCKED and
-has no trade. The adverse OLHC lane has an unfilled EXPIRED setup and no actual
-entry. These outcomes are invented to exercise the UI; they do **not** claim
-to reproduce the live strategy evaluator or a prior historical backtest.
+The explorer uses the repository's **existing synthetic-only S01/S02 and
+SF-308 F1 causal-blocking cases**, reconstructed in-memory through the
+registered scenario runner and the completed-five-minute actionable decision
+oracle. There are three selectable fictional cases, and each case shows the
+same verified completed-candle decision across four registered OHLC/OLHC ×
+REFERENCE_RAW/ADVERSE_RAW scenarios. An independent causal membership check
+distinguishes CREATED from BLOCKED without joining unrelated opportunity IDs.
+
+- **S02:** a preceding strategy-owned setup has an observed-format open-gap
+  modeled entry at 90,500; reference OHLC models TARGET 92,000 (+1.5R),
+  and reference OLHC models STOP 89,500 (-1R).
+- **S01:** reference OHLC models the raw-trigger entry at 90,490.4
+  then STOP 89,500 (-1R); reference OLHC produces PRE_ENTRY_INVALIDATION
+  and EXPIRED with null entry, target, exit and R.
+- **F1:** a second synthetic actionable decision is CREATED under reference
+  assumptions but BLOCKED by a verified earlier OPEN opportunity under
+  adverse assumptions. The blocker ID is retained; no blocked trade exists.
+
+All prices, candle volumes and outcomes are synthetic test evidence, never
+historical trading results. Volume is in invented arbitrary units. Scenario
+paths are hypothetical ordering assumptions and not observed tick sequences.
+The implementation does not introduce a second fill or signal engine.
 
 The chart draws the reported modeled levels and events only. It does **not**
 derive event prices from OHLC or invent fills. No indicator snapshot exists:
@@ -56,7 +70,10 @@ to be served locally on loopback and never starts another process.
 - The four lane populations must not be pooled or joined by local opportunity
   ID or approximately matching timestamps.
 - IS is `[2025-10-31, 2026-07-01) UTC`. The fixture validator fails closed
-  for any candle or modeled event outside IS; no OOS data is queried.
+  for any displayed candle or modeled event outside the allowed synthetic IS
+  projection. The registered fictional runner has additional synthetic
+  post-split bars to exercise science gates; no authentic OOS data is read,
+  and its mixed-window source digest is not exposed in the browser.
 - Strict UNKNOWN is not PASS; `execution_valid=false`. No Gate E, PAPER or
   live permission follows from a fictional chart.
 - This is not the completed #335 DoD: an authenticated IS one-opportunity
