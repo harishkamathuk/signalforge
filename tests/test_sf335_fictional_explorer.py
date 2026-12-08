@@ -153,9 +153,9 @@ def test_real_streamlit_app_all_four_lanes(case: str) -> None:
         assert len(app.table) == 1
         table = app.table[0].value
         assert len(table) == 4
-        assert selected.reason in str(table)
+        assert selected.reason in table["Terminal reason"].tolist()
         if selected.membership == "BLOCKED":
-            assert selected.blocking_opportunity_id in str(table)
+            assert "Verified" in table["Causal blocker"].tolist()
         if selected.state == "EXPIRED":
             assert "Unavailable / no fill" in str(table)
 
@@ -309,3 +309,45 @@ def test_exact_split_expiry_and_censored_states_are_distinct() -> None:
 
 def test_fictional_oos_change_cannot_affect_permitted_is_projection() -> None:
     assert fictional_oos_noninterference("S02")
+
+
+def test_adverse_crossing_is_distinct_from_profile_adjusted_fill() -> None:
+    from signalforge.explorer.app import make_figure
+
+    evidence = fixture("S02")
+    for lane in evidence.lanes[2:]:
+        assert lane.scenario[1] == "ADVERSE_RAW"
+        figure = make_figure(evidence, lane)
+        traces = list(figure.data)
+        fill_markers = [trace for trace in traces
+                        if "modeled fill" in (trace.name or "")]
+        if lane.entry is not None:
+            assert any("ENTRY modeled fill" in trace.name for trace in fill_markers)
+            assert float(lane.entry) in [
+                float(trace.y[0]) for trace in fill_markers
+            ]
+        crossings = [trace for trace in traces if "crossing/base" in (trace.name or "")]
+        if lane.trace_available:
+            assert crossings
+            if lane.entry is not None:
+                assert any(
+                    float(trace.y[0]) != float(lane.entry)
+                    for trace in crossings
+                )
+
+
+def test_armed_stop_visible_without_invented_expiry_fill() -> None:
+    from signalforge.explorer.app import make_figure
+
+    evidence = fixture("S01")
+    lane = evidence.lanes[1]
+    assert lane.state == "EXPIRED"
+    figure = make_figure(evidence, lane)
+    assert not any(
+        "modeled fill" in (trace.name or "")
+        for trace in figure.data
+    )
+    assert any(
+        shape.y0 == float(lane.stop)
+        for shape in figure.layout.shapes
+    )
