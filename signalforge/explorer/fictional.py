@@ -363,15 +363,62 @@ def validate(example: Example) -> None:
                 raise EvidenceError("FABRICATED_BLOCKED_OPPORTUNITY")
         elif lane.membership != "CREATED" or not lane.opportunity_id:
             raise EvidenceError("MISSING_LANE_LOCAL_OPPORTUNITY")
+        if lane.membership == "BLOCKED":
+            if (
+                lane.state != "BLOCKED" or lane.reason != "ACTIVE_SETUP_BLOCKED"
+                or lane.raw_trigger is not None or lane.signal_start is not None
+                or lane.valid_until is not None or lane.terminal_bucket is not None
+                or lane.trace_available
+            ):
+                raise EvidenceError("INVALID_BLOCKED_LIFECYCLE")
+        else:
+            if lane.blocking_opportunity_id is not None or lane.blocking_state is not None:
+                raise EvidenceError("CREATED_HAS_BLOCKER")
+            if lane.state not in ("CLOSED", "EXPIRED", "IS_RIGHT_CENSORED"):
+                raise EvidenceError("UNKNOWN_CREATED_LIFECYCLE")
+            if (
+                lane.signal_start is None
+                or lane.signal_end - lane.signal_start != timedelta(minutes=5)
+            ):
+                raise EvidenceError("INVALID_SIGNAL_INTERVAL")
         if lane.state == "EXPIRED" and any(value is not None for value in (
             lane.entry, lane.entry_bucket, lane.target, lane.exit, lane.gross_r,
         )):
             raise EvidenceError("FABRICATED_EXPIRED_FILL")
-        if lane.state == "CLOSED" and (
-            lane.entry is None or lane.stop is None or lane.target is None
-            or lane.exit is None or lane.gross_r is None
+        if lane.state == "EXPIRED" and (
+            lane.reason not in (
+                "PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END", "STRATEGY_CUTOFF",
+            )
+            or lane.terminal_bucket is None
         ):
-            raise EvidenceError("INCOMPLETE_CLOSED_LIFECYCLE")
+            raise EvidenceError("INVALID_EXPIRED_LIFECYCLE")
+        if lane.state == "CLOSED":
+            if (
+                lane.entry is None or lane.entry_bucket is None
+                or lane.stop is None or lane.target is None
+                or lane.exit is None or lane.gross_r is None
+                or lane.terminal_bucket is None
+                or lane.reason not in ("STOP", "TARGET")
+            ):
+                raise EvidenceError("INCOMPLETE_CLOSED_LIFECYCLE")
+            if not lane.stop < lane.entry < lane.target:
+                raise EvidenceError("CONTRADICTORY_CLOSED_LEVELS")
+            if not lane.signal_end <= lane.entry_bucket <= lane.terminal_bucket:
+                raise EvidenceError("INVALID_ENTRY_TERMINAL_ORDER")
+        if lane.state == "IS_RIGHT_CENSORED" and (
+            lane.reason != "TERMINAL_NOT_AVAILABLE_IN_IS"
+            or lane.terminal_bucket is not None
+            or lane.events or lane.trace_available
+            or any(value is not None for value in (
+                lane.entry, lane.entry_bucket, lane.stop, lane.target,
+                lane.exit, lane.gross_r,
+            ))
+        ):
+            raise EvidenceError("INVALID_IS_RIGHT_CENSOR")
+        if not lane.trace_available and lane.events:
+            raise EvidenceError("UNATTRIBUTABLE_TRACE_PRESENT")
+        previous_event: datetime | None = None
+        actions: list[str] = []
         for event in lane.events:
             bucket = event["bucket_start"]
             at = datetime.fromisoformat(bucket) if isinstance(bucket, str) else bucket
@@ -381,6 +428,28 @@ def validate(example: Example) -> None:
                 raise EvidenceError("UNSUPPORTED_TRACE")
             if event["ordering"] not in ("ASSUMED", "OBSERVED_OPEN"):
                 raise EvidenceError("INVALID_MODELED_ORDERING")
+            if previous_event is not None and at < previous_event:
+                raise EvidenceError("REORDERED_MODEL_TRACE")
+            previous_event = at
+            level = event.get("to_level")
+            base = event.get("modeled_base")
+            origin = event.get("from_level")
+            if (
+                not isinstance(level, Decimal) or not level.is_finite()
+                or not isinstance(origin, Decimal) or not origin.is_finite()
+                or not isinstance(base, Decimal) or base != level
+            ):
+                raise EvidenceError("INCOMPLETE_TRACE_PRICE")
+            if event["ordering"] == "OBSERVED_OPEN" and origin != level:
+                raise EvidenceError("FORGED_OBSERVED_OPEN")
+            actions.append(str(event["action"]))
+        if lane.trace_available and lane.state == "CLOSED" and (
+            actions.count("ENTRY") != 1 or actions.count(lane.reason) != 1
+            or actions[0] != "ENTRY" or actions[-1] != lane.reason
+        ):
+            raise EvidenceError("CONTRADICTORY_CLOSED_TRACE")
+        if lane.trace_available and lane.state == "EXPIRED" and "ENTRY" in actions:
+            raise EvidenceError("EXPIRED_HAS_ENTRY_TRACE")
 
 
 @lru_cache(maxsize=3)
