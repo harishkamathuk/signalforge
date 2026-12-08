@@ -244,6 +244,15 @@ def test_blocker_id_and_causal_membership_forgery_denied() -> None:
             validate(replace(
                 evidence, lanes=(*evidence.lanes[:2], forged, evidence.lanes[3]),
             ))
+    with pytest.raises(EvidenceError, match="FORGED_CAUSAL_MEMBERSHIP"):
+        validate(replace(
+            evidence,
+            lanes=(
+                *evidence.lanes[:2],
+                replace(blocked, blocking_state="ARMED"),
+                evidence.lanes[3],
+            ),
+        ))
     with pytest.raises(EvidenceError, match="MISSING_CAUSAL_ORACLE_MEMBERSHIP"):
         validate(replace(evidence, causal_memberships=()))
 
