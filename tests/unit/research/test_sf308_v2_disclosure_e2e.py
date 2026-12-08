@@ -231,8 +231,10 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
     assert all(v == "ELIGIBILITY_INDETERMINATE"
                for v in report["strict_reference"]["status_by_scenario"].values())
     assert report["provenance"]["original_saved_schema"] == disclosure.ORIGINAL_REPORT_SCHEMA
-    assert report["provenance"]["original_saved_report_contract"] == disclosure.ORIGINAL_REPORT_CONTRACT
-    assert report["provenance"]["original_historical_admission"] == disclosure.ORIGINAL_ADMISSION_IDENTITY
+    assert (report["provenance"]["original_saved_report_contract"]
+            == disclosure.ORIGINAL_REPORT_CONTRACT)
+    assert (report["provenance"]["original_historical_admission"]
+            == disclosure.ORIGINAL_ADMISSION_IDENTITY)
     assert report["provenance"]["new_scientific_admission"] == disclosure.ADMISSION_CONTRACT
     assert set(report["scenario_sets"]) == set(disclosure.NAMES)
     assert report["execution_valid"] is False
