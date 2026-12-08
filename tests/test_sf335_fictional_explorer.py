@@ -3,7 +3,6 @@
 No original source is opened, no protected adapter is invoked.
 """
 from dataclasses import replace
-from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
