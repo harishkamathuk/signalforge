@@ -185,7 +185,7 @@ def _source(case: str) -> RawDiagnosticSource:
         price_basis=HistoricalPriceBasis.TRADED,
         limitations=("UNQUALIFIED_HISTORICAL_METADATA", "SYNTHETIC_TEST_ONLY"),
         grid=HistoricalBarGrid(
-            "sf335-synthetic",
+            "scenario-synthetic",
             "1",
             (CandleInterval(START, START + timedelta(minutes=MINUTES)),),
         ),
