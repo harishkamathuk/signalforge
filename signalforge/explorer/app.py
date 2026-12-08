@@ -180,7 +180,7 @@ def render(st: Any) -> None:
 
 
 def main() -> None:
-    import streamlit as st  # type: ignore[import-not-found]
+    import streamlit as st
 
     render(st)
 
