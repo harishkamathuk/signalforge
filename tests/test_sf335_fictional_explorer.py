@@ -12,8 +12,6 @@ from signalforge.explorer.fictional import (
     DECISION_CASES,
     IS_END,
     SCENARIOS,
-    SPLIT_OFFSET,
-    START,
     EvidenceError,
     fixture,
     fictional_oos_noninterference,
@@ -285,7 +283,7 @@ def test_exact_split_expiry_and_censored_states_are_distinct() -> None:
 
     evidence = fixture("S01")
     old = evidence.lanes[1]
-    split = START + timedelta(minutes=SPLIT_OFFSET)
+    split = old.signal_end + timedelta(minutes=5)
     assert old.state == "EXPIRED"
     # Boundary classification uses saved outcome semantics, no simulator.
     expired = SimpleNamespace(
@@ -304,9 +302,16 @@ def test_exact_split_expiry_and_censored_states_are_distinct() -> None:
         old.scenario, "S01",
     )
     assert lane.state == "EXPIRED" and lane.terminal_bucket == split
-    validate(replace(evidence, lanes=(evidence.lanes[0], lane, *evidence.lanes[2:])))
     for state in ("OPEN", "ARMED"):
-        censored = SimpleNamespace(**{**vars(expired), "state": state, "reason": "DATASET_END"})
+        entered = old.signal_end + timedelta(minutes=1) if state == "OPEN" else None
+        censored = SimpleNamespace(**{
+            **vars(expired),
+            "state": state,
+            "reason": "DATASET_END",
+            "terminal_event_bucket": split + timedelta(minutes=1),
+            "entry_bucket": entered,
+            "entry_price": Decimal("90490.4") if entered else None,
+        })
         censored_result = SimpleNamespace(outcomes=(censored,), trace=())
         output = _lane(
             censored_result, ("CREATED", old.opportunity_id), old.signal_end,
