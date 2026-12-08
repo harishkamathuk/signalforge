@@ -375,6 +375,19 @@ def validate(example: Example) -> None:
         ):
             raise EvidenceError("INVALID_FICTIONAL_OHLCV")
         previous = candle.at
+    projected = {
+        "domain": "sf335-fictional-is-view-v1",
+        "decision": example.decision_id,
+        "candles": [
+            (bar.at.isoformat(), str(bar.open), str(bar.high), str(bar.low),
+             str(bar.close), bar.volume)
+            for bar in example.candles
+        ],
+    }
+    if sha256(canonical_config_json(projected).encode("utf-8")).hexdigest() != (
+        example.source_identity
+    ):
+        raise EvidenceError("CHANGED_IS_PROJECTION_IDENTITY")
     all_candles = {bar.at: bar for bar in example.candles}
     for lane, expected in zip(example.lanes, example.causal_memberships, strict=True):
         if (
@@ -391,6 +404,17 @@ def validate(example: Example) -> None:
             or (lane.signal_end - START) % timedelta(minutes=5)
         ):
             raise EvidenceError("UNVERIFIED_DECISION_JOIN")
+        for level in (
+            lane.raw_trigger, lane.entry, lane.stop, lane.target, lane.exit,
+        ):
+            if level is not None and (
+                not isinstance(level, Decimal) or not level.is_finite() or level <= 0
+            ):
+                raise EvidenceError("INVALID_POSITIVE_MODELED_LEVEL")
+        if lane.gross_r is not None and (
+            not isinstance(lane.gross_r, Decimal) or not lane.gross_r.is_finite()
+        ):
+            raise EvidenceError("NONFINITE_MODELED_R")
         if lane.membership == "BLOCKED":
             if (
                 not lane.blocking_opportunity_id
