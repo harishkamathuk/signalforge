@@ -51,9 +51,11 @@ def make_figure(candles: tuple[Candle, ...], lane: Lane) -> Any:
         if event.price is None:
             # Expiry is a timeline event with no traded price: annotate, do not
             # position an invented exit/fill on the price axis.
-            figure.add_vline(x=event.at, line_dash="dot",
-                             annotation_text=event.action + " (no fill)",
-                             row=1, col=1)
+            figure.add_shape(type="line", x0=event.at, x1=event.at,
+                             y0=0, y1=1, xref="x", yref="paper",
+                             line={"dash": "dot", "color": "#fbc02d"})
+            figure.add_annotation(x=event.at, y=0.95, xref="x", yref="paper",
+                                  text=event.action + " (no fill)", showarrow=False)
             continue
         figure.add_trace(go.Scatter(
             x=[event.at], y=[float(event.price)], mode="markers+text",
@@ -62,8 +64,11 @@ def make_figure(candles: tuple[Candle, ...], lane: Lane) -> Any:
             name=event.action + " — fictional modeled event",
             hovertemplate="%{text}<extra></extra>",
         ), row=1, col=1)
-    figure.add_vline(x=DECISION_END, line_dash="dot", line_color="#ffd54f",
-                     annotation_text="Actionable 5m decision (UTC)", row=1, col=1)
+    figure.add_shape(type="line", x0=DECISION_END, x1=DECISION_END,
+                     y0=0, y1=1, xref="x", yref="paper",
+                     line={"dash": "dot", "color": "#ffd54f"})
+    figure.add_annotation(x=DECISION_END, y=1.0, xref="x", yref="paper",
+                          text="Actionable 5m decision (UTC)", showarrow=False)
     figure.update_layout(
         template="plotly_dark", height=660, xaxis_rangeslider_visible=False,
         margin={"l": 20, "r": 20, "t": 35, "b": 10},
@@ -109,14 +114,14 @@ def render(st: Any) -> None:
     else:
         st.info("No modeled entry or exit: this actionable decision was BLOCKED.")
     st.markdown("#### All four scenarios — same completed-candle decision identity")
-    st.dataframe([
+    st.table([
         {"scenario": l.scenario, "decision": l.decision_id,
          "membership": l.membership, "state": l.state,
          "modeled_terminal": next((e.action for e in l.events
                                    if e.action in {"STOP", "TARGET", "EXPIRY", "INVALIDATION"}),
                                   "NONE")}
         for l in lanes
-    ], use_container_width=True, hide_index=True)
+    ])
     st.caption("All four scenarios share decision " + DECISION_ID +
                ". Individual opportunity IDs are NOT used to join lanes. " +
                "A blocked decision is not a trade.")
