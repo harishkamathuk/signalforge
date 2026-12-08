@@ -13,8 +13,8 @@ from signalforge.explorer.fictional import (
     IS_END,
     SCENARIOS,
     EvidenceError,
-    fixture,
     fictional_oos_noninterference,
+    fixture,
     validate,
 )
 
@@ -279,6 +279,7 @@ def test_wrong_entry_terminal_bucket_and_trace_crossing_denied() -> None:
 
 def test_exact_split_expiry_and_censored_states_are_distinct() -> None:
     from types import SimpleNamespace
+
     from signalforge.explorer.fictional import _lane
 
     evidence = fixture("S01")
