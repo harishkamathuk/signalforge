@@ -269,6 +269,9 @@ def _authenticated_fresh_release(value: dict[str, Any], revision: str) -> None:
         pr.get("merged") is True
         and pr.get("merge_commit_sha") == revision
         and pr.get("base", {}).get("ref") == "develop"
+        and type(comment.get("created_at")) is str
+        and type(pr.get("merged_at")) is str
+        and _time(comment["created_at"]) > _time(pr["merged_at"])
     )
 
 
