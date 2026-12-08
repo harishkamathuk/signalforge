@@ -32,10 +32,37 @@ def fictional_owner(
         disclosure.pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_dir=str(home)),
     )
     now = datetime.now(UTC)
+    marker = disclosure.FRESH_RELEASE_MARKER
+    signed_body = "\n".join((
+        "decision: " + marker,
+        "disclosure_revision: " + "b" * 40,
+        "study_id: " + disclosure.STUDY,
+        "attempt_id: " + disclosure.ATTEMPT,
+        "scope: " + disclosure.SCOPE,
+        "admission_contract: " + disclosure.ADMISSION_CONTRACT,
+    ))
+    # Only the synthetic fixture supplies a future-owner GitHub response.
+    # Production always checks real HTTPS GitHub comment and merged PR.
+    monkeypatch.setattr(disclosure, "_github_json", lambda url: (
+        {
+            "html_url": ("https://github.com/harishkamathuk/signalforge/"
+                         "issues/308#issuecomment-9999999999"),
+            "user": {"login": "harishkamathuk"}, "body": signed_body,
+            "created_at": "2026-12-09T12:00:00Z",
+        } if "/issues/comments/" in url else {
+            "merged": True, "merge_commit_sha": "b" * 40,
+            "base": {"ref": "develop"},
+            "merged_at": "2026-12-09T11:00:00Z",
+        }
+    ))
     auth: dict[str, object] = {
         "schema": disclosure.SCHEMA,
         "owner_decision": disclosure.OWNER_DECISION,
         "metrics_decision": disclosure.METRICS_DECISION,
+        "admission_cor_decision": disclosure.COR_DECISION,
+        "fresh_release_decision": ("https://github.com/harishkamathuk/signalforge/"
+                                   "issues/308#issuecomment-9999999999"),
+        "fresh_release_body_sha256": hashlib.sha256(signed_body.encode()).hexdigest(),
         "review_accept_url": disclosure.REVIEW_ACCEPT,
         "review_evidence_sha256": disclosure.REVIEW_ACCEPT_BODY_SHA256,
         "owner_uid": os.getuid(),
@@ -81,6 +108,7 @@ def test_separate_trusted_authority_accepts_only_disclosure_revision(
     "decision", "metrics_decision", "review_url", "review_digest", "owner_uid", "original_revision",
     "matrix", "missing_lane", "forged_attestation", "scope",
     "expiry", "future", "revoked", "extra", "noncanonical",
+    "fake_release_digest", "stale_release",
 ])
 def test_owner_record_fails_closed(
     fictional_owner: tuple[Path, dict[str, object]], mutation: str,
@@ -107,6 +135,10 @@ def test_owner_record_fails_closed(
         value["set_identities"][disclosure.NAMES[0]][
             "source_replay_attestation_sha256"
         ] = "a" * 64  # valid-looking substituted original digest
+    elif mutation == "fake_release_digest":
+        value["fresh_release_body_sha256"] = "a" * 64
+    elif mutation == "stale_release":
+        value["fresh_release_decision"] = disclosure.REVIEW_ACCEPT
     elif mutation == "scope":
         value["scope"] = "RELEASE_OOS"
     elif mutation == "expiry":
@@ -124,6 +156,91 @@ def test_owner_record_fails_closed(
     with pytest.raises(VerificationDenied):
         disclosure._authority("b" * 40)
 
+
+
+
+@pytest.mark.parametrize("failure", [
+    "known_review", "owner_stop", "unknown_comment", "wrong_author",
+    "wrong_study", "wrong_scope", "wrong_revision", "wrong_body_digest",
+    "not_merged", "wrong_merge", "premature_comment",
+    "network_unavailable", "malformed_url",
+])
+def test_fresh_release_requires_independent_real_owner_decision(
+    fictional_owner: tuple[Path, dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    """The release authority itself cannot assert that a URL is genuine."""
+    path, original = fictional_owner
+    value = json.loads(canonical_bytes(original))
+    original_fetch = disclosure._github_json
+
+    if failure == "known_review":
+        value["fresh_release_decision"] = disclosure.REVIEW_ACCEPT
+    elif failure == "owner_stop":
+        value["fresh_release_decision"] = (
+            "https://github.com/harishkamathuk/signalforge/"
+            "issues/308#issuecomment-7499364493"
+        )
+    elif failure == "malformed_url":
+        value["fresh_release_decision"] = (
+            "https://github.com/harishkamathuk/signalforge/"
+            "issues/308#issuecomment-not-a-number"
+        )
+    elif failure == "wrong_body_digest":
+        value["fresh_release_body_sha256"] = "e" * 64
+    path.write_bytes(canonical_bytes(value))
+
+    def poisoned(url: str) -> dict[str, object]:
+        if failure == "network_unavailable":
+            raise OSError("fictional public GitHub outage")
+        original_result = original_fetch(url)
+        result = json.loads(json.dumps(original_result))
+        if "/issues/comments/" in url:
+            if failure == "unknown_comment":
+                result["html_url"] = "https://github.com/other/project/issues/1"
+            elif failure == "wrong_author":
+                result["user"]["login"] = "unapproved-contributor"
+            elif failure in ("wrong_study", "wrong_scope", "wrong_revision"):
+                field = {
+                    "wrong_study": "study_id",
+                    "wrong_scope": "scope",
+                    "wrong_revision": "disclosure_revision",
+                }[failure]
+                body = result["body"]
+                lines = body.splitlines()
+                lines = [
+                    field + ": forged" if line.startswith(field + ": ") else line
+                    for line in lines
+                ]
+                result["body"] = "\n".join(lines)
+                # Even a self-adjusted digest cannot bypass the real semantic
+                # decision/revision check.
+                value["fresh_release_body_sha256"] = hashlib.sha256(
+                    result["body"].encode()
+                ).hexdigest()
+                path.write_bytes(canonical_bytes(value))
+        elif failure == "not_merged":
+            result["merged"] = False
+        elif failure == "wrong_merge":
+            result["merge_commit_sha"] = "c" * 40
+        elif failure == "premature_comment":
+            result["merged_at"] = "2026-12-10T11:00:00Z"
+        return result
+
+    monkeypatch.setattr(disclosure, "_github_json", poisoned)
+    with pytest.raises((VerificationDenied, OSError)):
+        disclosure._authority("b" * 40)
+
+
+def test_legacy_authority_path_never_activates_v3(
+    fictional_owner: tuple[Path, dict[str, object]],
+) -> None:
+    """A valid-looking old-path record is not silently reused."""
+    current, _ = fictional_owner
+    legacy = current.with_name("sf308-is-disclosure-authority.json")
+    current.rename(legacy)
+    with pytest.raises((OSError, VerificationDenied)):
+        disclosure._authority("b" * 40)
 
 
 def test_review_accepted_original_identities_are_not_self_supplied(
@@ -233,6 +350,7 @@ def test_projection_allowlist_and_existing_classification(
     monkeypatch.setattr(disclosure, "classify_four", lambda _pairs: "POSITIVE")
 
     base = {
+        "_strict_reference_status_is": "ELIGIBILITY_INDETERMINATE",
         "source": {"dataset": "fictional"},
         "strategy": {"id": "btc_momentum_baseline_v0", "version": "0.1.0-experimental"},
         "session_and_window": {"is_start": "fictional"},
@@ -246,6 +364,9 @@ def test_projection_allowlist_and_existing_classification(
     actionable = sorted(f"fictional-{n}" for n in range(124))
     oracles = {key: {"actionable_5m_decision_ends": actionable} for key in manifests}
     approval = {"matrix_sha256": "c" * 64, "disclosure_revision": "b" * 40,
+                "fresh_release_decision": ("https://github.com/harishkamathuk/"
+                                           "signalforge/issues/308#issuecomment-9999999999"),
+                "fresh_release_body_sha256": "a" * 64,
                 "review_accept_url": disclosure.REVIEW_ACCEPT,
                 "review_evidence_sha256": "d" * 64}
     report = disclosure._project(manifests, results, oracles, approval)
@@ -298,6 +419,7 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
         verification_id = hashlib.sha256(("verification-" + name).encode()).hexdigest()
         workers[name] = canonical_bytes({
             "scope": "execution-scope-" + name,
+            "science_contract": custody.SCIENCE_CONTRACT,
             "nonce": "execution-nonce-" + name,
             "execution_grant_sha256": execution_id,
         })
@@ -366,10 +488,12 @@ def test_custody_reader_checks_current_attestation_and_consumed_verifier(
                             "schema": custody.ATTESTATION_SCHEMA,
                             "disposition": "SOURCE_REPLAY_VERIFIED",
                         })
-    monkeypatch.setattr(disclosure, "verify_v2_structure", lambda *_a, **_kw: "COMPLETE")
+    monkeypatch.setattr(disclosure, "verify_scenario_v2_saved_structure",
+                        lambda *_a, **_kw: "COMPLETE")
     monkeypatch.setattr(disclosure, "_decode_canonical", decoded)
     monkeypatch.setattr(disclosure, "_source_quality", lambda *_a, **_kw: None)
-    monkeypatch.setattr(disclosure, "_strict_reference", lambda *_a, **_kw: None)
+    monkeypatch.setattr(disclosure, "_strict_reference",
+                        lambda *_a, **_kw: {"IS": {"assessment": "ELIGIBILITY_INDETERMINATE"}})
 
     manifests, results, oracles = disclosure._read_four(root, authority)
     assert len(manifests) == len(results) == len(oracles) == 4
@@ -431,6 +555,7 @@ def test_undefined_existing_is_metrics_are_not_fabricated(
     monkeypatch.setattr(disclosure, "cross_lane_decision_causes", lambda *_a, **_k: None)
     monkeypatch.setattr(disclosure, "classify_four", lambda _pairs: "INCONCLUSIVE")
     base = {
+        "_strict_reference_status_is": "ELIGIBILITY_INDETERMINATE",
         "source": {"dataset": "fictional"},
         "strategy": {"id": "btc_momentum_baseline_v0", "version": "0.1.0-experimental"},
         "session_and_window": {"is_start": "fictional"},
@@ -447,6 +572,9 @@ def test_undefined_existing_is_metrics_are_not_fabricated(
             "disclosure_revision": "b" * 40,
             "review_accept_url": disclosure.REVIEW_ACCEPT,
             "review_evidence_sha256": "c" * 64,
+            "fresh_release_decision": ("https://github.com/harishkamathuk/"
+                                       "signalforge/issues/308#issuecomment-9999999999"),
+            "fresh_release_body_sha256": "a" * 64,
         },
     )
     assert result["classification"] == "INCONCLUSIVE"
@@ -475,6 +603,8 @@ def test_atomic_owner_private_bundle_and_no_replace(
     accepted: dict[str, object] = {
         "disclosure_revision": "d" * 40,
         "owner_decision": disclosure.OWNER_DECISION,
+        "fresh_release_decision": "fictional-only",
+        "fresh_release_body_sha256": "a" * 64,
     }
     report: dict[str, object] = {
         "schema": "fictional-report", "oos": "SEALED",
@@ -497,6 +627,7 @@ def test_atomic_owner_private_bundle_and_no_replace(
     receipt = json.loads((final / "receipt.json").read_bytes())
     assert receipt["report_sha256"] == hashlib.sha256(raw).hexdigest()
     assert receipt["report_bytes"] == len(raw)
+    assert receipt["science_admission_contract"] == disclosure.ADMISSION_CONTRACT
     assert receipt["disclosure_revision"] == "d" * 40
     assert list(original.iterdir()) == []
     with pytest.raises(VerificationDenied):
@@ -514,6 +645,8 @@ def test_interrupted_private_commit_fails_closed_without_auto_retry(
     monkeypatch.setattr(disclosure.guard, "_checkout", lambda: "d" * 40)
     monkeypatch.setattr(disclosure, "_authority", lambda _sha: {
         "disclosure_revision": "d" * 40,
+        "fresh_release_decision": "fictional-only",
+        "fresh_release_body_sha256": "a" * 64,
     })
     monkeypatch.setattr(disclosure, "report_path", lambda: final)
     monkeypatch.setattr(disclosure, "_read_four", lambda *_a: ({}, {}, {}))
@@ -547,12 +680,28 @@ def test_post_promotion_fsync_failure_reconciliation_is_read_only(
     final = private / "sf308-is-disclosure"
     original = tmp_path / "preserved"
     original.mkdir(mode=0o700)
-    record = {"disclosure_revision": "d" * 40}
+    record = {"disclosure_revision": "d" * 40,
+              "fresh_release_decision": "fictional-only",
+              "fresh_release_body_sha256": "a" * 64}
     report = {
         "schema": disclosure.REPORT_SCHEMA,
+        "science_admission_contract": disclosure.ADMISSION_CONTRACT,
+        "strict_reference": {
+            "scope": "IS_ONLY", "execution_eligibility_proven": False,
+            "status_by_scenario": {name: "ELIGIBILITY_INDETERMINATE"
+                                   for name in disclosure.NAMES},
+        },
         "study_id": disclosure.STUDY,
         "attempt_id": disclosure.ATTEMPT,
-        "provenance": {"disclosure_revision": "d" * 40},
+        "provenance": {
+            "disclosure_revision": "d" * 40,
+            "fresh_release_decision": "fictional-only",
+            "fresh_release_body_sha256": "a" * 64,
+            "original_saved_schema": disclosure.ORIGINAL_REPORT_SCHEMA,
+            "original_saved_report_contract": disclosure.ORIGINAL_REPORT_CONTRACT,
+            "original_historical_admission": disclosure.ORIGINAL_ADMISSION_IDENTITY,
+            "new_scientific_admission": disclosure.ADMISSION_CONTRACT,
+        },
         "oos": "SEALED",
         "execution_valid": False,
     }

@@ -256,6 +256,11 @@ def _fictional_saved_study(
     approval: dict[str, Any] = {
         "matrix_sha256": MATRIX,
         "disclosure_revision": REV,
+        "fresh_release_decision": (
+            "https://github.com/harishkamathuk/signalforge/"
+            "issues/308#issuecomment-9999999999"
+        ),
+        "fresh_release_body_sha256": "a" * 64,
         "review_accept_url": disclosure.REVIEW_ACCEPT,
         "review_evidence_sha256": disclosure.REVIEW_ACCEPT_BODY_SHA256,
         "set_identities": ids,
@@ -299,7 +304,9 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
     raw = (final / "report.json").read_bytes()
     report = json.loads(raw)
     assert set(report) == {
-        "schema", "study_id", "attempt_id", "is_start_inclusive",
+        "schema", "science_admission_contract", "strict_reference",
+        "study_id", "attempt_id",
+        "is_start_inclusive",
         "is_end_exclusive", "oos", "execution_valid", "t09b",
         "certainty", "economic_basis", "classification", "scenario_sets",
         "assumption_sensitivity", "provenance", "limitations",
@@ -349,6 +356,10 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
         "source_report_sha256", "source_five_minute_sha256",
         "matrix_sha256", "execution_revision", "verifier_revision",
         "disclosure_revision", "owner_decision", "metrics_decision",
+        "admission_cor_decision", "fresh_release_decision",
+        "fresh_release_body_sha256", "original_saved_schema",
+        "original_saved_report_contract", "original_historical_admission",
+        "new_scientific_admission",
         "review_accept_url", "review_evidence_sha256",
     }
     for row in report["scenario_sets"].values():
@@ -373,6 +384,11 @@ def test_real_main_four_canonical_v2_sets_and_frozen_nested_allowlist(
              "average_1m_buckets"},
         )
     assert report["classification"] == "INCONCLUSIVE"
+    assert report["strict_reference"]["scope"] == "IS_ONLY"
+    assert report["strict_reference"]["execution_eligibility_proven"] is False
+    assert set(report["strict_reference"]["status_by_scenario"]) == set(disclosure.NAMES)
+    assert report["provenance"]["original_saved_schema"] == disclosure.ORIGINAL_REPORT_SCHEMA
+    assert report["provenance"]["new_scientific_admission"] == disclosure.ADMISSION_CONTRACT
     assert report["oos"] == "SEALED"
     assert report["execution_valid"] is False
     assert report["provenance"]["matrix_sha256"] == MATRIX
@@ -405,6 +421,28 @@ def test_real_main_rejects_forged_saved_byte_before_private_release(
     assert disclosure.main() == 2
     assert json.loads(capsys.readouterr().out)["status"] == "RELEASE_BLOCKED"
     assert not disclosure.report_path().exists()
+
+
+
+@pytest.mark.parametrize("component", [
+    "strict-reference.json", "source-quality.json",
+    "scenario-result.json", "actionable-decisions.json",
+])
+def test_real_disclosure_caller_rejects_changed_authenticated_component(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], component: str,
+) -> None:
+    """No forged saved scientific input bypasses original detached T2 custody."""
+    root, _ = _fictional_saved_study(tmp_path, monkeypatch)
+    target = root / disclosure.NAMES[0] / component
+    target.write_bytes(target.read_bytes() + b"FORGED")
+    assert disclosure.main() == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "RELEASE_BLOCKED", "oos": "SEALED",
+        "execution_valid": False,
+    }
+    assert not disclosure.report_path().exists()
+
 
 
 def _cutoff_is_evidence(root: Path, name: str) -> dict[str, object]:

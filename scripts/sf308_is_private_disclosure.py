@@ -11,6 +11,7 @@ import json
 import os
 import pwd
 import stat
+import urllib.request
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -24,7 +25,7 @@ from signalforge.research.btc_raw_diagnostic_input import (
     FROZEN_ORIGINAL_AUDIT_SHA256,
     FROZEN_PROVISIONAL_REPORT_SHA256,
 )
-from signalforge.research.prospective_saved_verifier import verify_v2_structure
+from signalforge.research.prospective_saved_verifier import verify_scenario_v2_saved_structure
 from signalforge.research.scenario_reportability import (
     _decode_canonical,
     _map,
@@ -41,6 +42,7 @@ from signalforge.research.sf308_is_economic_report import (
     classify_four,
 )
 from signalforge.research.sf308_protected_v2_authority import (
+    SCIENCE_CONTRACT,
     VerificationDenied,
     _hex,
     _time,
@@ -74,8 +76,18 @@ ACCEPTED_MATRIX_SHA256 = (
 )
 STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 ATTEMPT = "sf308-protected-v2-365d-20261207-a1"
-SCHEMA = "sf308-is-owner-disclosure-authority-v1"
-REPORT_SCHEMA = "sf308-private-owner-is-gross-r-v1"
+SCHEMA = "sf308-is-owner-disclosure-authority-v3"
+ADMISSION_CONTRACT = "sf308-v2-saved-evidence-admission-v1"
+COR_DECISION = ("https://github.com/harishkamathuk/signalforge/issues/308"
+                "#issuecomment-7499677953")
+RECEIPT_SCHEMA = "sf308-private-is-release-receipt-v3"
+REPORT_SCHEMA = "sf308-private-owner-is-gross-r-v3"
+FRESH_RELEASE_MARKER = "APPROVE_SF308_PRIVATE_IS_RELEASE_V3"
+FRESH_RELEASE_FIELDS = frozenset(("decision", "disclosure_revision", "study_id",
+                                  "attempt_id", "scope", "admission_contract"))
+ORIGINAL_REPORT_SCHEMA = "scenario-result-v2"
+ORIGINAL_REPORT_CONTRACT = "sf283-contained-gross-r-v1"
+ORIGINAL_ADMISSION_IDENTITY = "SF308_HISTORICAL_V1"
 SCOPE = "RELEASE_FOUR_SCENARIO_IS_GROSS_ONLY"
 IS_START = datetime(2025, 10, 31, tzinfo=UTC)
 IS_END = datetime(2026, 7, 1, tzinfo=UTC)
@@ -136,6 +148,8 @@ ACCEPTED_ORIGINAL_SET_IDENTITIES: dict[str, dict[str, str]] = {
 
 AUTH_FIELDS = frozenset((
     "schema", "owner_decision", "metrics_decision",
+    "admission_cor_decision", "fresh_release_decision",
+    "fresh_release_body_sha256",
     "review_accept_url", "review_evidence_sha256",
     "owner_uid", "recipient", "study_id", "attempt_id", "source_generation",
     "source_audit_sha256", "source_report_sha256", "source_dataset_sha256",
@@ -156,7 +170,7 @@ def _home() -> Path:
 
 def authority_path() -> Path:
     """Fixed independent T2 owner trust anchor, no caller-supplied location."""
-    return _home() / ".config" / "signalforge" / "sf308-is-disclosure-authority.json"
+    return _home() / ".config" / "signalforge" / "sf308-v3-is-disclosure-authority.json"
 
 
 def evidence_path() -> Path:
@@ -176,6 +190,88 @@ def _private_owner_dir(path: Path) -> None:
         stat.S_ISDIR(item.st_mode)
         and stat.S_IMODE(item.st_mode) == 0o700
         and item.st_uid == os.getuid()
+    )
+
+
+def _github_json(url: str) -> dict[str, Any]:
+    """Fetch fixed public GitHub authority, never protected market or economic data.
+
+    No supplied URL is fetched directly; hosts and endpoints are hard-coded.
+    Outage, incomplete response or network failure denies release.
+    """
+    req = urllib.request.Request(
+        url, headers={"Accept": "application/vnd.github+json",
+                      "User-Agent": "signalforge-sf308-owner-release"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as response:
+        raw = response.read(65537)
+    _deny(len(raw) <= 65536)
+    record = json.loads(raw)
+    _deny(type(record) is dict)
+    return record
+
+
+def _authenticated_fresh_release(value: dict[str, Any], revision: str) -> None:
+    """Require a *real* later owner comment and merged PR at exact revision.
+
+    Nothing can activate this prior to an independent post-FIN 00 decision.
+    All decision fields must appear once in an actual GitHub comment, not
+    merely in a caller-controlled local URL or fabricated authority file.
+    """
+    url = value["fresh_release_decision"]
+    prefix = "https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-"
+    _deny(type(url) is str and url.startswith(prefix))
+    digits = url[len(prefix):]
+    _deny(digits.isascii() and digits.isdecimal()
+          and str(int(digits)) == digits)
+    _deny(url not in (OWNER_DECISION, METRICS_DECISION, COR_DECISION, REVIEW_ACCEPT))
+    comment = _github_json(
+        "https://api.github.com/repos/harishkamathuk/signalforge/issues/comments/"
+        + digits
+    )
+    _deny(
+        comment.get("html_url") == url
+        and comment.get("user", {}).get("login") == "harishkamathuk"
+        and type(comment.get("body")) is str
+    )
+    body = comment["body"]
+    _deny(
+        _hex(value["fresh_release_body_sha256"], 64)
+        and hashlib.sha256(body.encode("utf-8")).hexdigest()
+            == value["fresh_release_body_sha256"]
+    )
+    # An unrelated earlier owner comment, STOP, reviewer ACCEPT, fabricated
+    # comment or vague GO is never a usable fresh disclosure decision.
+    lines = body.splitlines()
+    found: dict[str, str] = {}
+    for line in lines:
+        if ": " not in line:
+            continue
+        key, item = line.split(": ", 1)
+        if key in FRESH_RELEASE_FIELDS:
+            _deny(key not in found and bool(item) and item == item.strip())
+            found[key] = item
+    _deny(set(found) == FRESH_RELEASE_FIELDS)
+    _deny(found == {
+        "decision": FRESH_RELEASE_MARKER,
+        "disclosure_revision": revision,
+        "study_id": STUDY,
+        "attempt_id": ATTEMPT,
+        "scope": SCOPE,
+        "admission_contract": ADMISSION_CONTRACT,
+    })
+    # Future decision is valid only if the corresponding correction was
+    # merged. Merely running an unmerged feature checkout is not enough.
+    pr = _github_json(
+        "https://api.github.com/repos/harishkamathuk/signalforge/pulls/333"
+    )
+    _deny(
+        pr.get("merged") is True
+        and pr.get("merge_commit_sha") == revision
+        and pr.get("base", {}).get("ref") == "develop"
+        and type(comment.get("created_at")) is str
+        and type(pr.get("merged_at")) is str
+        and _time(comment["created_at"]) > _time(pr["merged_at"])
     )
 
 
@@ -208,11 +304,16 @@ def _authority(revision: str) -> dict[str, Any]:
     _deny(type(value) is dict and set(value) == AUTH_FIELDS)
     _deny(raw == canonical_bytes(value))
     _deny(value["schema"] == SCHEMA and value["owner_decision"] == OWNER_DECISION
-          and value["metrics_decision"] == METRICS_DECISION)
+          and value["metrics_decision"] == METRICS_DECISION
+          and value["admission_cor_decision"] == COR_DECISION)
     _deny(
         value["review_accept_url"] == REVIEW_ACCEPT
         and value["review_evidence_sha256"] == REVIEW_ACCEPT_BODY_SHA256
     )
+    # Unlike the former prefix-only check, this verifies the real public
+    # GitHub owner decision and merge at this exact code revision.
+    # No future release comment is supplied or created by this implementation.
+    _authenticated_fresh_release(value, revision)
     # The trusted owner must separately read back that actual 04 ACCEPT in
     # GitHub before creating this record. A URL string is not GitHub proof.
     _deny(
@@ -284,7 +385,7 @@ def _read_four(
                 allow_fictional=(SAVED_SOURCE_KIND == custody.FICTIONAL_KIND),
             )
             producer = json.loads(worker)
-            _deny(type(producer) is dict)
+            _deny(type(producer) is dict and producer.get("science_contract") == SCIENCE_CONTRACT)
             verified = guard._private(root / (name + ".verified"), 0o700, root=root)
             _deny({p.name for p in verified.iterdir()} == {custody.ATTESTATION})
             att = guard._read(verified / custody.ATTESTATION, root=root)
@@ -358,9 +459,13 @@ def _read_four(
                 "verifier_parent_ack_sha256": hashlib.sha256(verification_ack).hexdigest(),
             }
             _deny(identities == approval["set_identities"][name])
-            _deny(verify_v2_structure(
+            # The original detached Stage 6 attestation above independently
+            # verified exact source-bound scenario replay and full actionable
+            # ledger. Here we revalidate the immutable saved structure under
+            # a separately versioned hypothetical-science contract.
+            _deny(verify_scenario_v2_saved_structure(
                 blobs["scenario-result.json"], blobs["source-quality.json"],
-                blobs["strict-reference.json"], science_scope="IS",
+                blobs["strict-reference.json"],
                 historical_audit_sha256=(
                     None if SAVED_SOURCE_KIND == custody.FICTIONAL_KIND
                     else FROZEN_ORIGINAL_AUDIT_SHA256
@@ -381,11 +486,16 @@ def _read_four(
                 _decode_canonical(blobs["source-quality.json"]), bounds,
                 qualified_windows=frozenset({"IS"}),
             )
-            _strict_reference(
+            strict = _strict_reference(
                 _decode_canonical(blobs["strict-reference.json"]), bounds,
                 manifests[(policy, profile)],
-                qualified_windows=frozenset({"IS"}),
+                qualified_windows=frozenset(),
             )
+            status = strict["IS"]["assessment"]
+            _deny(status in ("COMPLETE", "ASSESSED_ZERO_ELIGIBLE",
+                             "ELIGIBLE_UNASSESSED", "ELIGIBILITY_INDETERMINATE"))
+            # Only annotate the in-memory working copy; original bytes stay frozen.
+            manifests[(policy, profile)]["_strict_reference_status_is"] = status
     _deny(len(used_scopes) == len(used_nonces) == len(used_permits) == 8)
     return manifests, results, oracles
 
@@ -402,10 +512,15 @@ def _project(
     lanes: dict[tuple[str, str], dict[str, Any]] = {}
     pairs: dict[tuple[str, str], dict[str, object]] = {}
     rows: dict[str, dict[str, object]] = {}
+    strict_statuses: dict[str, str] = {}
     for policy in POLICIES:
         for profile in PROFILES:
             key = (policy, profile)
             manifest, result, oracle = manifests[key], results[key], oracles[key]
+            status = manifest["_strict_reference_status_is"]
+            _deny(status in ("COMPLETE", "ASSESSED_ZERO_ELIGIBLE",
+                             "ELIGIBLE_UNASSESSED", "ELIGIBILITY_INDETERMINATE"))
+            strict_statuses[f"science-{policy.lower()}-{profile.lower()}"] = status
             invariant = {k: manifest[k] for k in (
                 "source", "strategy", "session_and_window", "resource_policy",
                 "resource_policy_semantic_hash",
@@ -483,6 +598,13 @@ def _project(
     _deny(base is not None)
     return {
         "schema": REPORT_SCHEMA,
+        "science_admission_contract": ADMISSION_CONTRACT,
+        "strict_reference": {
+            "scope": "IS_ONLY",
+            "basis": "INDEPENDENT_OBSERVATIONAL_REFERENCE_NOT_SCENARIO_EXECUTION",
+            "status_by_scenario": strict_statuses,
+            "execution_eligibility_proven": False,
+        },
         "study_id": STUDY,
         "attempt_id": ATTEMPT,
         "is_start_inclusive": "2025-10-31T00:00:00Z",
@@ -522,9 +644,16 @@ def _project(
             "matrix_sha256": approval["matrix_sha256"],
             "execution_revision": APPROVED_HISTORICAL_REVISION,
             "verifier_revision": APPROVED_HISTORICAL_REVISION,
+            "original_saved_schema": ORIGINAL_REPORT_SCHEMA,
+            "original_saved_report_contract": ORIGINAL_REPORT_CONTRACT,
+            "original_historical_admission": ORIGINAL_ADMISSION_IDENTITY,
+            "new_scientific_admission": ADMISSION_CONTRACT,
             "disclosure_revision": approval["disclosure_revision"],
             "owner_decision": OWNER_DECISION,
             "metrics_decision": METRICS_DECISION,
+            "admission_cor_decision": COR_DECISION,
+            "fresh_release_decision": approval["fresh_release_decision"],
+            "fresh_release_body_sha256": approval["fresh_release_body_sha256"],
             "review_accept_url": approval["review_accept_url"],
             "review_evidence_sha256": approval["review_evidence_sha256"],
         },
@@ -532,6 +661,7 @@ def _project(
             "MODEL_CONDITIONED_HYPOTHETICAL_PATHS_NOT_OBSERVED_FILLS",
             "NO_FEES_FUNDING_OR_NET_PROFITABILITY",
             "NOT_EXECUTION_VALID_NOT_PAPER_OR_LIVE",
+            "STRICT_REFERENCE_UNKNOWN_NOT_OBSERVATIONAL_PASS",
             "TRUSTED_OWNER_UID_T2_NOT_THIRD_PARTY_HOST_ATTESTATION",
         ],
     }
@@ -563,10 +693,11 @@ def reconcile_private_release() -> str:
         receipt = json.loads(receipt_raw)
         _deny(
             type(receipt) is dict
-            and receipt.get("schema") == "sf308-private-is-release-receipt-v1"
+            and receipt.get("schema") == RECEIPT_SCHEMA
             and receipt.get("report_sha256") == hashlib.sha256(raw).hexdigest()
             and receipt.get("report_bytes") == len(raw)
             and receipt.get("owner_uid") == os.getuid()
+            and receipt.get("science_admission_contract") == ADMISSION_CONTRACT
         )
         _deny(canonical_bytes(receipt) == receipt_raw)
         report = json.loads(raw)
@@ -574,12 +705,33 @@ def reconcile_private_release() -> str:
             type(report) is dict
             and canonical_bytes(report) == raw
             and report.get("schema") == REPORT_SCHEMA
+            and report.get("science_admission_contract") == ADMISSION_CONTRACT
+            and type(report.get("strict_reference")) is dict
+            and report["strict_reference"].get("scope") == "IS_ONLY"
+            and report["strict_reference"].get("execution_eligibility_proven") is False
+            and set(report["strict_reference"].get("status_by_scenario", {})) == set(NAMES)
+            and all(status in (
+                "COMPLETE", "ASSESSED_ZERO_ELIGIBLE",
+                "ELIGIBLE_UNASSESSED", "ELIGIBILITY_INDETERMINATE",
+            ) for status in report["strict_reference"]["status_by_scenario"].values())
             and report.get("oos") == "SEALED"
             and report.get("execution_valid") is False
             and receipt.get("study_id") == report.get("study_id") == STUDY
             and receipt.get("attempt_id") == report.get("attempt_id") == ATTEMPT
             and receipt.get("disclosure_revision")
                 == report.get("provenance", {}).get("disclosure_revision")
+            and receipt.get("fresh_release_decision")
+                == report.get("provenance", {}).get("fresh_release_decision")
+            and receipt.get("fresh_release_body_sha256")
+                == report.get("provenance", {}).get("fresh_release_body_sha256")
+            and report.get("provenance", {}).get("original_saved_schema")
+                == ORIGINAL_REPORT_SCHEMA
+            and report.get("provenance", {}).get("original_saved_report_contract")
+                == ORIGINAL_REPORT_CONTRACT
+            and report.get("provenance", {}).get("original_historical_admission")
+                == ORIGINAL_ADMISSION_IDENTITY
+            and report.get("provenance", {}).get("new_scientific_admission")
+                == ADMISSION_CONTRACT
         )
         # This proves only visible saved-byte consistency. It cannot attest
         # the crashed parent-directory fsync or retroactively approve release.
@@ -604,7 +756,7 @@ def _private_release() -> None:
     raw = canonical_bytes(report)
     digest = hashlib.sha256(raw).hexdigest()
     receipt: dict[str, Any] = {
-        "schema": "sf308-private-is-release-receipt-v1",
+        "schema": RECEIPT_SCHEMA,
         "report_sha256": digest,
         "report_bytes": len(raw),
         "study_id": STUDY,
@@ -612,6 +764,9 @@ def _private_release() -> None:
         "disclosure_revision": revision,
         "owner_uid": os.getuid(),
         "authority_sha256": hashlib.sha256(canonical_bytes(approval)).hexdigest(),
+        "science_admission_contract": ADMISSION_CONTRACT,
+        "fresh_release_decision": approval["fresh_release_decision"],
+        "fresh_release_body_sha256": approval["fresh_release_body_sha256"],
     }
     # Private staging is outside the immutable historical root. A failed
     # staged attempt stays quarantined and can never be retried automatically.

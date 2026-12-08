@@ -36,7 +36,40 @@ class EvidenceBlocked(ValueError):
     """Malformed, inconsistent or unauthenticated evidence; no partial result."""
 
 
+def verify_scenario_v2_saved_structure(
+    result_bytes: bytes, source_bytes: bytes, strict_bytes: bytes, *,
+    historical_audit_sha256: str | None = None,
+) -> EvidenceDisposition:
+    """Validate a stipulated-path saved result without observational strict veto.
+
+    This is ONLY T1 saved-byte structural/science-reference validation. It MUST
+    follow independently authenticated Stage 6 source-replay attestation and
+    T2 custody checks; it is not a standalone scenario science qualification
+    or disclosure authority. Existing FULL/IS v1 paths are untouched.
+    """
+    return _verify_v2_structure(
+        result_bytes, source_bytes, strict_bytes,
+        science_scope="SCENARIO_V2_IS",
+        historical_audit_sha256=historical_audit_sha256,
+    )
+
+
 def verify_v2_structure(
+    result_bytes: bytes, source_bytes: bytes, strict_bytes: bytes, *,
+    science_scope: str = "FULL",
+    historical_audit_sha256: str | None = None,
+) -> EvidenceDisposition:
+    """Legacy v1 scientific qualification; unchanged FULL/IS semantics."""
+    if science_scope not in ("FULL", "IS"):
+        raise EvidenceBlocked("INVALID_EVIDENCE")
+    return _verify_v2_structure(
+        result_bytes, source_bytes, strict_bytes,
+        science_scope=science_scope,
+        historical_audit_sha256=historical_audit_sha256,
+    )
+
+
+def _verify_v2_structure(
     result_bytes: bytes, source_bytes: bytes, strict_bytes: bytes, *,
     science_scope: str = "FULL",
     historical_audit_sha256: str | None = None,
@@ -169,12 +202,20 @@ def verify_v2_structure(
         )
         # Strict/source checks are shared with the saved report but return no
         # public data here. They may fail closed on authentic incomplete source.
-        _require(science_scope in ("FULL", "IS"), "INVALID_SCIENCE_SCOPE")
+        _require(
+            science_scope in ("FULL", "IS", "SCENARIO_V2_IS"),
+            "INVALID_SCIENCE_SCOPE",
+        )
         selected = frozenset(bounds) if science_scope == "FULL" else frozenset({"IS"})
         # Structural provenance, all-window proof masks and lifecycle remain
         # mandatory; OOS scientific incompleteness must not affect IS output.
         _source_quality(source, bounds, qualified_windows=selected)
-        _strict_reference(strict, bounds, manifest, qualified_windows=selected)
+        # V2 verifies the strict companion as an independent E/I/? reference,
+        # without promoting strict UNKNOWN to observational eligibility.
+        strict_required = (
+            frozenset() if science_scope == "SCENARIO_V2_IS" else selected
+        )
+        _strict_reference(strict, bounds, manifest, qualified_windows=strict_required)
         _require(
             _count(result.get("attempted_outcome_count")) == len(future),
             "OUTCOME_COUNT_MISMATCH",

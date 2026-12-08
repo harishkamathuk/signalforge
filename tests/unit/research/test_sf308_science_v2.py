@@ -23,6 +23,11 @@ from signalforge.research.historical_execution import (
     HistoricalBarExecutionRunner,
     HistoricalExecutionAssumptionProfile,
 )
+from signalforge.research.prospective_saved_verifier import (
+    EvidenceBlocked,
+    verify_scenario_v2_saved_structure,
+    verify_v2_structure,
+)
 from signalforge.research.scenario_execution import ScenarioAssumptionSet
 from signalforge.research.scenario_report_evidence import (
     write_source_quality_evidence,
@@ -82,6 +87,41 @@ def test_independently_reconstructed_actionable_decisions_and_modeled_events(
     assert len(record["actionable_5m_decision_ends"]) == 1
     assert len(record["visited_5m_decision_ends"]) == 1
     verify_fictional_science_sources(request, registry=registry, **evidence)
+
+
+
+@pytest.mark.parametrize("mutation", [
+    "missing_strict", "contradictory_strict", "unqualified_source",
+    "incomplete_saved_ledger",
+])
+def test_scenario_v2_saved_gate_preserves_all_non_strict_science_checks(
+    tmp_path: Path, mutation: str,
+) -> None:
+    """A relaxed strict completeness gate is not a general evidence bypass."""
+    _request_value, evidence, _registry = _fictional_bytes(tmp_path)
+    if mutation == "missing_strict":
+        evidence["strict_reference"] = b""
+    elif mutation == "contradictory_strict":
+        evidence["strict_reference"] = b"{}\\n"
+    elif mutation == "unqualified_source":
+        evidence["source_quality"] = b"{}\\n"
+    else:
+        envelope = _decode_canonical(evidence["saved_result"])
+        result = envelope["result"]
+        assert isinstance(result, dict)
+        result["outcomes"] = []
+        result["event_count"] = 0
+        envelope["scenario_result_id"] = config_hash({
+            "domain": "scenario-result-v2", "result": result,
+        })
+        evidence["saved_result"] = (canonical_config_json(envelope) + "\n").encode()
+    with pytest.raises(EvidenceBlocked):
+        verify_scenario_v2_saved_structure(
+            evidence["saved_result"],
+            evidence["source_quality"],
+            evidence["strict_reference"],
+        )
+
 
 
 def test_altered_actionable_oracle_fails_closed(tmp_path: Path) -> None:
@@ -198,6 +238,23 @@ def test_authenticated_strict_early_stop_remains_observational_unknown(
     result.write_reportable_new(
         saved, source_companion=quality, strict_companion=strict,
     )
+    # The legacy v1 gate remains WITHHELD on genuine independently produced
+    # entry-versus-invalidation uncertainty. The separately versioned v2
+    # saved structural gate must instead accept the complete modeled trace.
+    assert verify_v2_structure(
+        saved.read_bytes(), quality.read_bytes(), strict.read_bytes(),
+        science_scope="IS",
+    ) == "WITHHELD"
+    assert verify_scenario_v2_saved_structure(
+        saved.read_bytes(), quality.read_bytes(), strict.read_bytes(),
+    ) == "COMPLETE"
+    # Calling the legacy public API with an unapproved alternative scope
+    # must still fail closed; the separate v2 validator is explicit.
+    with pytest.raises(EvidenceBlocked):
+        verify_v2_structure(
+            saved.read_bytes(), quality.read_bytes(), strict.read_bytes(),
+            science_scope="SCENARIO_V2_IS",
+        )
     # A present, independently authenticated strict UNKNOWN is not a PASS;
     # but it is not itself a veto of fully verified hypothetical model science.
     verify_fictional_science_sources(
