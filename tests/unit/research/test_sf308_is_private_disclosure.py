@@ -156,6 +156,88 @@ def test_owner_record_fails_closed(
 
 
 
+
+@pytest.mark.parametrize("failure", [
+    "known_review", "owner_stop", "unknown_comment", "wrong_author",
+    "wrong_study", "wrong_scope", "wrong_revision", "wrong_body_digest",
+    "not_merged", "wrong_merge", "network_unavailable", "malformed_url",
+])
+def test_fresh_release_requires_independent_real_owner_decision(
+    fictional_owner: tuple[Path, dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    """The release authority itself cannot assert that a URL is genuine."""
+    path, original = fictional_owner
+    value = json.loads(canonical_bytes(original))
+    original_fetch = disclosure._github_json
+
+    if failure == "known_review":
+        value["fresh_release_decision"] = disclosure.REVIEW_ACCEPT
+    elif failure == "owner_stop":
+        value["fresh_release_decision"] = (
+            "https://github.com/harishkamathuk/signalforge/"
+            "issues/308#issuecomment-7499364493"
+        )
+    elif failure == "malformed_url":
+        value["fresh_release_decision"] = (
+            "https://github.com/harishkamathuk/signalforge/"
+            "issues/308#issuecomment-not-a-number"
+        )
+    elif failure == "wrong_body_digest":
+        value["fresh_release_body_sha256"] = "e" * 64
+    path.write_bytes(canonical_bytes(value))
+
+    def poisoned(url: str) -> dict[str, object]:
+        if failure == "network_unavailable":
+            raise OSError("fictional public GitHub outage")
+        original_result = original_fetch(url)
+        result = json.loads(json.dumps(original_result))
+        if "/issues/comments/" in url:
+            if failure == "unknown_comment":
+                result["html_url"] = "https://github.com/other/project/issues/1"
+            elif failure == "wrong_author":
+                result["user"]["login"] = "unapproved-contributor"
+            elif failure in ("wrong_study", "wrong_scope", "wrong_revision"):
+                field = {
+                    "wrong_study": "study_id",
+                    "wrong_scope": "scope",
+                    "wrong_revision": "disclosure_revision",
+                }[failure]
+                body = result["body"]
+                lines = body.splitlines()
+                lines = [
+                    field + ": forged" if line.startswith(field + ": ") else line
+                    for line in lines
+                ]
+                result["body"] = "\\n".join(lines)
+                # Even a self-adjusted digest cannot bypass the real semantic
+                # decision/revision check.
+                value["fresh_release_body_sha256"] = hashlib.sha256(
+                    result["body"].encode()
+                ).hexdigest()
+                path.write_bytes(canonical_bytes(value))
+        elif failure == "not_merged":
+            result["merged"] = False
+        elif failure == "wrong_merge":
+            result["merge_commit_sha"] = "c" * 40
+        return result
+
+    monkeypatch.setattr(disclosure, "_github_json", poisoned)
+    with pytest.raises((VerificationDenied, OSError)):
+        disclosure._authority("b" * 40)
+
+
+def test_legacy_authority_path_never_activates_v3(
+    fictional_owner: tuple[Path, dict[str, object]],
+) -> None:
+    """A valid-looking old-path record is not silently reused."""
+    current, _ = fictional_owner
+    legacy = current.with_name("sf308-is-disclosure-authority.json")
+    current.rename(legacy)
+    with pytest.raises((OSError, VerificationDenied)):
+        disclosure._authority("b" * 40)
+
+
 def test_review_accepted_original_identities_are_not_self_supplied(
     fictional_owner: tuple[Path, dict[str, object]],
 ) -> None:
