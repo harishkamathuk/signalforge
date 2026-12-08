@@ -3,7 +3,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from signalforge.explorer.fictional import DECISION_CASES, SCENARIOS, Example, Lane, fixture, validate
+from signalforge.explorer.fictional import (
+    DECISION_CASES,
+    SCENARIOS,
+    Example,
+    Lane,
+    fixture,
+    validate,
+)
 
 
 def make_figure(example: Example, lane: Lane) -> Any:
