@@ -1,148 +1,180 @@
-"""SF-335 fictional-only Streamlit/Plotly opportunity explorer.
-
-Launch with: streamlit run signalforge/explorer/app.py --server.address 127.0.0.1
-Never accepts a real-data path, uploads, query parameters, or network sources.
-"""
+"""Local SF-335 fictional-only Streamlit explorer; no private-data reader."""
 from __future__ import annotations
 
 from typing import Any
 
-from signalforge.explorer.fictional import (
-    DECISION_END,
-    DECISION_ID,
-    SCENARIOS,
-    SOURCE_ID,
-    Candle,
-    Lane,
-    fixture,
-)
+from signalforge.explorer.fictional import DECISION_CASES, SCENARIOS, Example, Lane, fixture, validate
 
 
-def make_figure(candles: tuple[Candle, ...], lane: Lane) -> Any:
-    """Construct a chart from *validated fictional* inputs only."""
+def make_figure(example: Example, lane: Lane) -> Any:
+    """Plot synthetic OHLCV and clearly separate modeled events."""
     import plotly.graph_objects as go  # type: ignore[import-untyped]
     from plotly.subplots import make_subplots  # type: ignore[import-untyped]
 
-    # Validate all four lane records at the source fixture boundary in main().
+    validate(example)
     figure = make_subplots(
-        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04,
-        row_heights=[0.76, 0.24],
+        rows=2, cols=1, shared_xaxes=True,
+        vertical_spacing=0.04, row_heights=[0.78, 0.22],
     )
-    x = [c.at for c in candles]
+    candles = example.candles
+    x = [bar.at for bar in candles]
     figure.add_trace(go.Candlestick(
-        x=x, open=[float(c.open) for c in candles],
-        high=[float(c.high) for c in candles],
-        low=[float(c.low) for c in candles],
-        close=[float(c.close) for c in candles],
-        name="Invented 1m candles", increasing_line_color="#27a69a",
-        decreasing_line_color="#e57373",
+        x=x,
+        open=[float(bar.open) for bar in candles],
+        high=[float(bar.high) for bar in candles],
+        low=[float(bar.low) for bar in candles],
+        close=[float(bar.close) for bar in candles],
+        name="Synthetic observed-format candles",
     ), row=1, col=1)
     figure.add_trace(go.Bar(
-        x=x, y=[float(c.volume) for c in candles],
-        name="Invented volume (arbitrary units)", marker_color="#7294bc",
+        x=x, y=[bar.volume for bar in candles],
+        name="Invented volume (arbitrary units)",
     ), row=2, col=1)
-    for label, value, color in (
-        ("Modeled entry", lane.entry, "#64b5f6"),
-        ("Modeled stop", lane.stop, "#ef5350"),
-        ("Modeled target", lane.target, "#66bb6a"),
-    ):
-        if value is not None:
-            figure.add_hline(
-                y=float(value), line_color=color, line_dash="dash",
-                annotation_text=label + " (fictional)", row=1, col=1,
-            )
-    symbols = {"ENTRY": "triangle-up", "TARGET": "star", "STOP": "x",
-               "INVALIDATION": "diamond", "EXPIRY": "circle"}
-    for event in lane.events:
-        if event.price is None:
-            # Expiry is a timeline event with no traded price: annotate, do not
-            # position an invented exit/fill on the price axis.
-            figure.add_shape(type="line", x0=event.at, x1=event.at,
-                             y0=0, y1=1, xref="x", yref="paper",
-                             line={"dash": "dot", "color": "#fbc02d"})
-            figure.add_annotation(x=event.at, y=0.95, xref="x", yref="paper",
-                                  text=event.action + " (no fill)", showarrow=False)
-            continue
-        figure.add_trace(go.Scatter(
-            x=[event.at], y=[float(event.price)], mode="markers+text",
-            marker={"symbol": symbols[event.action], "size": 14},
-            text=[event.action + " (modeled)"], textposition="top center",
-            name=event.action + " — fictional modeled event",
-            hovertemplate="%{text}<extra></extra>",
-        ), row=1, col=1)
-    figure.add_shape(type="line", x0=DECISION_END, x1=DECISION_END,
-                     y0=0, y1=1, xref="x", yref="paper",
-                     line={"dash": "dot", "color": "#ffd54f"})
-    figure.add_annotation(x=DECISION_END, y=1.0, xref="x", yref="paper",
-                          text="Actionable 5m decision (UTC)", showarrow=False)
+    last_candle_end = x[-1]
+    if lane.signal_start is not None:
+        figure.add_vrect(
+            x0=lane.signal_start, x1=lane.signal_end,
+            fillcolor="lightblue", opacity=0.10,
+            line_width=0, row=1, col=1,
+        )
+    if lane.raw_trigger is not None:
+        figure.add_shape(
+            type="line",
+            x0=lane.signal_end,
+            x1=min(lane.valid_until or last_candle_end, last_candle_end),
+            y0=float(lane.raw_trigger), y1=float(lane.raw_trigger),
+            line={"dash": "dot", "color": "orange"},
+            row=1, col=1,
+        )
+    # Draw levels only after the modeled entry, never for blocked/unfilled setups.
+    if lane.entry is not None and lane.entry_bucket is not None:
+        end = min(lane.terminal_bucket or last_candle_end, last_candle_end)
+        for label, level, color in (
+            ("Modeled entry", lane.entry, "deepskyblue"),
+            ("Modeled stop", lane.stop, "tomato"),
+            ("Modeled target", lane.target, "limegreen"),
+        ):
+            if level is not None:
+                figure.add_shape(
+                    type="line", x0=lane.entry_bucket, x1=end,
+                    y0=float(level), y1=float(level),
+                    line={"color": color, "dash": "dash"}, row=1, col=1,
+                )
+                figure.add_annotation(
+                    x=end, y=float(level),
+                    text=label, showarrow=False, row=1, col=1,
+                )
+    if lane.trace_available:
+        for event in lane.events:
+            action = str(event["action"])
+            figure.add_trace(go.Scatter(
+                x=[event["bucket_start"]],
+                y=[float(event["to_level"])],
+                mode="markers+text",
+                text=[action + " (modeled minute bucket)"],
+                textposition="top center",
+                name=action + " · " + str(event["ordering"]),
+                hovertemplate=(
+                    action + ": modeled 1m bucket start"
+                    + "<br>Ordering: " + str(event["ordering"])
+                    + "<extra></extra>"
+                ),
+            ), row=1, col=1)
+    figure.add_shape(
+        type="line", x0=lane.signal_end, x1=lane.signal_end,
+        y0=0, y1=1, xref="x", yref="paper",
+        line={"dash": "dot", "color": "gold"},
+    )
     figure.update_layout(
-        template="plotly_dark", height=660, xaxis_rangeslider_visible=False,
-        margin={"item": 20, "r": 20, "t": 35, "b": 10},
-        legend={"orientation": "h", "y": 1.13},
-        title="Invented candle values; modeled events are NOT observed fills",
+        template="plotly_dark", height=660,
+        xaxis_rangeslider_visible=False,
+        margin={"l": 35, "r": 40, "t": 35, "b": 30},
+        title="Fictional OHLCV · scenario-modeled paths and fills (not observed)",
+        legend={"orientation": "h", "y": 1.14},
     )
     figure.update_yaxes(title_text="Fictional BTCUSD price", row=1, col=1)
-    figure.update_yaxes(title_text="Arbitrary units", row=2, col=1)
-    figure.update_xaxes(title_text="UTC minute start", row=2, col=1)
+    figure.update_yaxes(title_text="Arbitrary volume units", row=2, col=1)
+    figure.update_xaxes(title_text="UTC one-minute bucket start", row=2, col=1)
     return figure
 
 
+def _price(value: object) -> str:
+    """Display true null as unavailable, never as zero economics."""
+    return "Unavailable / no fill" if value is None else str(value)
+
+
 def render(st: Any) -> None:
-    """Real application entry path, constrained to the code-owned fictional fixture."""
-    candles, lanes = fixture()  # validates whole four-lane fixture before UI
-    st.set_page_config(page_title="SignalForge — Fictional Explorer",
-                       layout="wide", initial_sidebar_state="expanded")
-    st.title("SignalForge · Backtest Explorer")
-    st.warning(
-        "FICTIONAL TEST DATA ONLY · Modeled scenarios, not observed intraminute "
-        "paths or executable trades."
+    """Run the real loopback-only user experience from code-owned fictional input."""
+    st.set_page_config(
+        page_title="SignalForge — Fictional Explorer", layout="wide",
     )
-    st.caption(
-        "No historical source access, indicator reconstruction, OOS queries, "
-        "exports or external services."
+    st.title("SignalForge · Fictional Backtest Explorer")
+    st.warning("FICTIONAL DATA ONLY · no observed tick ordering or real fills")
+    st.caption("No historical access, historical replay, OOS, indicators or exports.")
+    case = st.sidebar.radio("Existing test case", DECISION_CASES, index=0)
+    example = fixture(case)
+    st.sidebar.caption("Verified synthetic decision: " + example.decision_id)
+    choices = [f"{path} / {profile}" for path, profile in SCENARIOS]
+    selected = st.sidebar.radio("Path / RAW assumptions", choices, index=0)
+    lane = example.lanes[choices.index(selected)]
+    first, second, third = st.columns(3)
+    first.metric("Actionable membership", lane.membership)
+    second.metric("Modeled state", lane.state)
+    third.metric("Gross modeled R", _price(lane.gross_r))
+    st.plotly_chart(
+        make_figure(example, lane),
+        use_container_width=True,
+        config={
+            "displaylogo": False,
+            "modeBarButtonsToRemove": ["toImage", "sendDataToCloud"],
+        },
     )
-    st.sidebar.header("One verified fictional decision")
-    st.sidebar.text("Decision: " + DECISION_ID)
-    st.sidebar.text("Completed candle: " + DECISION_END)
-    selected = st.sidebar.radio("Scenario", SCENARIOS, index=0)
-    lane = next(item for item in lanes if item.scenario == selected)
-    st.subheader(selected)
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Decision membership", lane.membership)
-    col2.metric("Modeled state", lane.state)
-    col3.metric("Scenario opportunity ID", lane.opportunity_id or "Not created")
-    st.plotly_chart(make_figure(candles, lane), use_container_width=True,
-                    config={"displaylogo": False, "modeBarButtonsToRemove":
-                            ["toImage", "sendDataToCloud"]})
-    st.markdown("#### Why did this happen?")
-    st.write(lane.explanation)
-    st.caption("Indicators: unavailable — no fictional indicator snapshot is supplied.")
-    st.caption("Volume: invented arbitrary units, not authenticated traded exchange volume.")
-    if lane.events:
-        st.markdown("#### Modeled event timeline")
-        for event in lane.events:
-            price = "no fill / no price" if event.price is None else str(event.price)
-            st.write(event.at + " · " + event.action + " · " + price + " · " + event.reason)
+    st.subheader("Why this scenario differs")
+    st.write("Reason:", lane.reason)
+    st.write("Raw strategy trigger:", _price(lane.raw_trigger))
+    st.write(
+        "Modeled entry:", _price(lane.entry),
+        "· Stop:", _price(lane.stop),
+        "· Target:", _price(lane.target),
+        "· Modeled exit:", _price(lane.exit),
+    )
+    st.write("Lane-local opportunity:", lane.opportunity_id or "Not created")
+    if lane.membership == "BLOCKED":
+        st.write(
+            "Blocked by prior opportunity:", lane.blocking_opportunity_id,
+            "· state at decision:", lane.blocking_state,
+        )
+    if not lane.trace_available:
+        st.info("Event trace attribution unavailable for this selected opportunity.")
     else:
-        st.info("No modeled entry or exit: this actionable decision was BLOCKED.")
-    st.markdown("#### All four scenarios — same completed-candle decision identity")
+        st.caption("Events identify modeled minute buckets, not intraminute timestamps.")
+        for event in lane.events:
+            st.write(
+                event["bucket_start"], event["action"],
+                "modeled", event["ordering"],
+            )
+    st.caption("Indicators unavailable; none have been reconstructed.")
+    st.subheader("Same verified fictional decision — four independent lanes")
     st.table([
-        {"scenario": item.scenario, "decision": item.decision_id,
-         "membership": item.membership, "state": item.state,
-         "modeled_terminal": next((e.action for e in item.events
-                                   if e.action in {"STOP", "TARGET", "EXPIRY", "INVALIDATION"}),
-                                  "NONE")}
-        for item in lanes
+        {
+            "Scenario": f"{item.scenario[0]} / {item.scenario[1]}",
+            "Membership": item.membership,
+            "State": item.state,
+            "Terminal reason": item.reason,
+            "Gross modeled R": _price(item.gross_r),
+            "Opportunity ID": item.opportunity_id or "—",
+            "Blocking ID": item.blocking_opportunity_id or "—",
+        }
+        for item in example.lanes
     ])
-    st.caption("All four scenarios share decision " + DECISION_ID +
-               ". Individual opportunity IDs are NOT used to join lanes. " +
-               "A blocked decision is not a trade.")
-    st.caption("Source: " + SOURCE_ID +
-               " · OHLC/OLHC order is hypothetical · execution_valid=false · OOS SEALED.")
+    st.caption("Synthetic source identity: " + example.source_identity)
+    st.caption("Fictional strategy selection: " + example.configuration_identity)
+    st.caption("execution_valid=false · OOS SEALED · No historical qualification")
 
 
 def main() -> None:
-    import streamlit as st
+    import streamlit as st  # type: ignore[import-not-found]
+
     render(st)
 
 
