@@ -168,6 +168,41 @@ G6 aggregate release immutable. Denied paths return fixed non-economic,
 non-identifying errors. Fixture tests must mutate fictional OOS candles and
 prove byte-identical IS projections, then deny any mixed-window response.
 
+### R04 — explicit split semantics and restricted presentation binding
+
+For fictional tests, the candidate uses a *separate synthetic IS split*
+(`START + SPLIT_OFFSET minutes`) to exercise cutoff states. That split is
+not an assertion that the real SF-308 IS/OOS cutoff differs from the
+approved **2026-07-01 00:00:00 UTC** boundary. A
+`VALIDITY_WINDOW_END` expiry exactly at the split remains an EXPIRED
+unfilled setup; it must not be rewritten as a right-censored active trade.
+When a saved setup remains OPEN or ARMED at split, the presentation must
+retain the distinct `IS_CUTOFF_OPEN` / `IS_CUTOFF_ARMED` state with
+null, undisclosed terminal economics. The fictional cutoff proof runs
+without accessing authentic original evidence.
+
+The local Streamlit application currently displays neither the fictional
+mixed-window source hash nor the full-source-dependent actionable-oracle ID,
+configuration hash or lane-run identity. Its verification stays in process.
+A viewer-visible decision ID is only an approved completed-candle timestamp
+namespace; it must not include the full mixed-window oracle hash. If a future
+approved authentic adapter needs provenance display, it must issue a new
+owner-authorised **IS-only view binding** over individually authenticated
+IS records, with a domain-separated digest of the selected rows. Such a
+digest never substitutes for internal verification of original mixed-window
+source/receipt/attestation identity. No full-input-dependent hashes or
+source-derived OOS proxies may appear in the browser, error, telemetry or
+export layer.
+
+Tests mutate *fictional-only* post-split candles and require unchanged
+permitted IS decisions, four-lane memberships, modeled IS outcomes,
+presented candle values and IS view identity. The internal full-source
+oracle may legitimately change when a fictional post-split row changes,
+but that must not affect the permitted IS projection. Any mixed-window
+records must be authenticated and projected **inside a separately
+owner-approved trusted boundary** before being supplied to UI code.
+The current code implements no such authentic adapter or permission.
+
 **Authority status:** reserved for a separate 00 owner decision. This
 prototype does not implement the authentic adapter or access protected
 source/report files.
