@@ -201,7 +201,7 @@ def _source(case: str) -> RawDiagnosticSource:
     )
     return RawDiagnosticSource(
         HistoricalBarDataset(manifest, tuple(bars)),
-        "sf335-synthetic-only-" + case.lower(),
+        "synthetic-sf335-" + case.lower(),
     )
 
 
