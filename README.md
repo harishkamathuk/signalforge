@@ -1,130 +1,91 @@
 # SignalForge
 
-SignalForge is a strategy-driven intraday trading research and execution framework focused initially on NSE equities.
+SignalForge is a Python framework for reproducible trading strategy research, backtesting and paper trading. It began with intraday NSE equities and also contains experimental BTCUSD research components.
 
-It is designed to keep strategy semantics consistent across:
+## What can I do today?
 
-- deterministic historical replay;
-- backtesting and validation;
-- paper trading;
-- eventual live execution.
+- Replay historical market events for one configured security.
+- Run independent backtests across an explicitly selected set of instruments.
+- Inspect simulated trades, gross performance metrics and reproducible run identities.
+- Use versioned strategies and deterministic completed-candle indicators.
+- Prepare and operate a restricted NSE paper-trading session using live market data, PostgreSQL and OpenAlgo.
 
-## Current MVP
+The [capability reference](docs/capabilities.md) separates implemented features, experimental strategies, research-only interfaces and planned work. None of these features constitutes approval to trade real capital.
 
-The initial MVP is deliberately narrow:
+## Quick start: first example backtest
 
-- one NSE equity;
-- 5-minute completed candles;
-- `intraday_momentum_v1 / 1.0.0`;
-- deterministic indicator calculations;
-- explicit signal and trade state machines;
-- paper execution;
-- persistence and restart recovery.
+Start from a checkout of the default `develop` branch. The package requires Python 3.12 or later; CI uses Python 3.12 on Ubuntu. The existing developer installation used by CI includes the development, documentation and research extras:
 
-## Architecture
+```bash
+git clone https://github.com/harishkamathuk/signalforge.git
+cd signalforge
+git switch develop
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev,docs,research]'
+signalforge research run --experiment examples/research/golden-experiment.json
+```
 
-SignalForge is initially implemented as a Python modular monolith.
+This is a candidate Linux/WSL setup based on the repository and CI configuration, not an independently verified clean-room installation tutorial. The minimal dependency set, environment requirements and onboarding time remain to be verified in [#339](https://github.com/harishkamathuk/signalforge/issues/339). The supplied example uses repository fixtures rather than private data or live market input. Do not configure broker credentials for this example.
 
-External market-data and broker infrastructure such as OpenAlgo remains behind adapters. SignalForge owns:
+See the [Research CLI guide](docs/research-cli.md) for the experiment format, output and error handling.
 
-- deterministic candle construction;
-- canonical indicator calculations;
-- strategy evaluation;
-- signal and ARMED lifecycle;
-- trade and position state;
-- paper execution semantics;
-- persistence, recovery and auditability.
+## Understanding the results
 
-Replay, paper and future live modes should share the same authoritative domain and strategy logic wherever practical.
+The golden experiment uses two fictional NSE-style instruments with identical synthetic inputs (302 events each over four sessions). Existing automated tests assert these results:
 
-## Strategy V1
+| Metric | Expected fixture result |
+| --- | --- |
+| Completed simulated trades | 2 |
+| Winning simulated trades | 2 |
+| Aggregate gross P&L | 4 |
+| Average realised R | Approximately 0.667 |
+| Profit factor | Undefined (no losing trades) |
 
-The current frozen MVP strategy is long-only and uses completed 5-minute candles:
+R expresses a trade's realised outcome relative to its initial risk. Gross P&L excludes brokerage, taxes and other trading costs. The JSON result includes experiment, dataset, run and trade identities so equivalent inputs can be compared reproducibly.
 
-- Trend: `EMA20 > EMA50`
-- Momentum: `58 <= RSI14 <= 65` and `ADX14 > 22`
-- Setup: `Close > EMA9`
-- MACD: calculated and persisted, but not a qualification filter
-- Entry trigger: signal close `× 1.001`, rounded upward to a valid exchange tick
-- Stop: signal-candle low
-- Risk: actual fill minus stop
-- Target: actual fill plus `1.5R`
+These are synthetic test expectations, not observed market returns, independent instrument performance, portfolio diversification or evidence of profitability. See [metric definitions](docs/api/research-orchestration.md) and the [golden reproducibility test](tests/integration/research/test_research_cli_golden.py).
 
-Exact strategy semantics are version-controlled and must not change silently.
+## Supported strategies
 
-## Development Model
+| Strategy | Status |
+| --- | --- |
+| `intraday_momentum_v1 / 1.0.0` | Versioned NSE MVP strategy; completed five-minute candles |
+| `rsi_mean_reversion_v1 / 1.0.0` | [Experimental reference](docs/strategies/rsi-mean-reversion-v1.md) |
+| `btc_momentum_baseline_v0 / 0.1.0-experimental` | [Experimental BTCUSD research](docs/strategies/btc-momentum-baseline-v0.md); no live-capital or Delta PAPER approval |
 
-SignalForge uses a lightweight GitFlow-style branch model:
+Strategy rules remain version-controlled. See the [strategy runtime boundary](docs/architecture/decisions/ADR-008-strategy-runtime-boundary.md) and [replay configuration](docs/replay-cli.md). Registration does not imply support in every execution mode.
 
-- `main` — stable/released code
-- `develop` — default integration branch
-- `feature/*` — implementation work
-- `release/*` — release stabilization
-- `hotfix/*` — urgent fixes to released code
+## How SignalForge works
 
-Normal feature work should enter `develop` through pull requests.
+SignalForge is a Python modular monolith: market-data adapters provide inputs, the engine constructs completed candles and indicators, registered strategy code evaluates opportunities, and the runtime manages lifecycle, simulated execution and recovery. Research and PAPER share authoritative strategy logic where practical, while historical OHLCV modelling has a separate evidence boundary.
 
-For the SF-247 local TUI workflow (OpenCode/Freebuff output staged under `/tmp`,
-Codex-uploaded sanitized evidence, and ChatGPT/GitHub review), see
-[SF-247 local output handoff](docs/operations/local-execution-handoff.md).
-No agent launcher, background service, or remote execution authority is introduced.
+See [architecture decisions](docs/architecture/decisions/) and [historical execution semantics](docs/architecture/decisions/ADR-011-historical-execution-and-ambiguity-semantics.md). ADR-001 through ADR-007 are reconstructed historical references; ADR-008 onward is the formal Git-native ADR series. Historical references do not override later accepted specifications or contracts.
 
-Every implementation work item must satisfy the repository [Engineering Definition of Done](docs/engineering-definition-of-done.md) in addition to its issue-specific acceptance criteria. Pull requests must retain adversarial findings, validation evidence and any durable architectural clarification rather than leaving material rationale only in chat.
+## Documentation
 
-Python source documentation follows the repository [Python Documentation Standard](docs/python-documentation-standard.md): Google-style docstrings for public APIs and mandatory rationale comments for non-obvious ordering, invariants, safety boundaries and persistence/recovery behaviour.
+- [Documentation home](docs/index.md): choose a guide by task.
+- [Capability reference](docs/capabilities.md): availability, evidence and limitations.
+- [Replay CLI](docs/replay-cli.md) and [Research CLI](docs/research-cli.md): historical inputs and outputs.
+- [Live PAPER operator](docs/live-paper-operations.md): prerequisites and operational restrictions.
+- [Engineering Definition of Done](docs/engineering-definition-of-done.md) and [Python documentation standard](docs/python-documentation-standard.md): development requirements.
 
-Generated documentation uses MkDocs + mkdocstrings. Install `.[docs]` and run `mkdocs build --strict` to build the site locally.
+Build documentation locally in the development environment with `mkdocs build --strict` or browse with `mkdocs serve`.
 
-## Current Status
+## Contributing
 
-Architecture discovery is complete for the MVP. The following ADRs are accepted:
+Use feature branches and pull requests into `develop`. The repository convention reserves `main` for stable/released code, with `release/*` and `hotfix/*` for their respective purposes; this convention is not proof that a stable release exists.
 
-- [ADR-001 — Single-Security MVP Runtime Architecture](docs/architecture/decisions/ADR-001-single-security-mvp-runtime-architecture.md)
-- [ADR-002 — Core Domain Models & State Machines](docs/architecture/decisions/ADR-002-core-domain-models-state-machines.md)
-- [ADR-003 — Persistence, Recovery & Idempotency Contract](docs/architecture/decisions/ADR-003-persistence-recovery-idempotency-contract.md)
-- [ADR-004 — Runtime Interfaces & Component Contracts](docs/architecture/decisions/ADR-004-runtime-interfaces-component-contracts.md)
-- [ADR-005 — Market Data & Candle Contract](docs/architecture/decisions/ADR-005-market-data-candle-contract.md)
-- [ADR-006 — Indicator Engine Contract](docs/architecture/decisions/ADR-006-indicator-engine-contract.md)
-- [ADR-007 — Paper Execution & Fill Model](docs/architecture/decisions/ADR-007-paper-execution-fill-model.md)
-- [ADR-008 — Strategy Runtime Boundary](docs/architecture/decisions/ADR-008-strategy-runtime-boundary.md)
-- [ADR-009 — Live Market-Data Continuity & Reconciliation Boundary](docs/architecture/decisions/ADR-009-live-market-data-continuity-reconciliation-boundary.md)
+Follow the engineering Definition of Done, including tests, adversarial review and durable evidence. See [persistence development](docs/persistence-development.md) and [local agent output handoff](docs/operations/local-execution-handoff.md) where applicable.
 
-### ADR source of truth
+Never commit credentials, tokens, private keys, secret environment files, account-specific configuration or large raw market datasets. Keep small deterministic test fixtures version-controlled. Private research results and protected evidence do not belong in public documentation or CI artifacts.
 
-Git is canonical for SignalForge architecture decision records from ADR-008 onward.
+## Project status and limitations
 
-ADR-001 through ADR-007 predate the standalone ADR-file convention. Their accepted decisions have now been retrospectively reconstructed from the contemporaneous 02.01 Strategy Framework & Architecture conversation and are retained in Git as clearly marked historical-reference ADRs. They do not become part of the Git-native ADR series and must not override later accepted ADRs, current strategy specifications, implementation contracts or tested system behaviour.
+The current development package version is `0.0.0`. Treat `develop` as a developer preview, not a production-ready release. The multi-instrument research harness runs independent backtests, not a portfolio-capital simulation. Historical bar models are hypothetical and do not establish observed fills. Live PAPER is restricted to one configured NSE cash equity and the accepted NSE strategy; it does not place broker orders. The [Backtest Explorer](https://github.com/harishkamathuk/signalforge/issues/335) is planned.
 
-ADR-008 and later remain the formal Git-native ADR series.
+Strategy semantics, completed-candle ordering, reproducibility, recovery and auditability are first-class requirements. Successful software tests do not establish scientific qualification or trading readiness.
 
-GitHub issues and pull requests retain discussion, implementation scope and evidence. External governance or architecture documents may summarize or point to ADRs, but should not maintain a competing copy of the canonical ADR text.
+## Licensing status
 
-Current implementation milestone:
-
-**M0 + M1 — deterministic foundation, domain models and state machines.**
-
-The immediate engineering objective is to prove one deterministic in-memory Strategy V1 lifecycle from qualification through `CLOSED` before introducing live OpenAlgo connectivity.
-
-## Project Principles
-
-- Strategy first.
-- No silent strategy changes.
-- Configuration over hard-coding.
-- No custom trading-rule DSL for the MVP.
-- Completed candles drive indicator decisions.
-- Backtest, replay, paper and live semantics should remain aligned.
-- Auditability and deterministic recovery are first-class requirements.
-- Build incrementally and avoid premature distributed infrastructure.
-
-## Repository Hygiene
-
-Do not commit:
-
-- broker/API credentials;
-- access tokens or secrets;
-- `.env` files containing credentials;
-- private keys;
-- account-specific configuration;
-- large raw market datasets.
-
-Small deterministic fixtures and golden datasets used by automated tests should remain version-controlled under `tests/fixtures/`.
+The repository is publicly accessible. No root LICENSE file was found at the audited revision; do not assume an open-source licence or permission to redistribute. Licence selection remains an owner decision.
