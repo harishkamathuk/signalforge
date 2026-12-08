@@ -6,10 +6,10 @@ is read. The existing scenario engine and completed-candle oracle own outcomes.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from hashlib import sha256
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
