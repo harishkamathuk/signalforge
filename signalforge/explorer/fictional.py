@@ -7,12 +7,12 @@ never by scenario-specific opportunity ID or nearest timestamp.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
 
-IS_START = datetime(2025, 10, 31, tzinfo=timezone.utc)
-IS_END = datetime(2026, 7, 1, tzinfo=timezone.utc)
+IS_START = datetime(2025, 10, 31, tzinfo=UTC)
+IS_END = datetime(2026, 7, 1, tzinfo=UTC)
 DECISION_END = "2025-11-03T10:00:00Z"
 DECISION_ID = "FICTIONAL-5M-20251103T100000Z"
 SOURCE_ID = "SF335-FICTIONAL-OHLCV-V1"
@@ -66,9 +66,9 @@ def utc(text: str) -> datetime:
         instant = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except (ValueError, TypeError) as exc:
         raise EvidenceError("INVALID_UTC_TIMESTAMP") from exc
-    if instant.tzinfo is None or instant.utcoffset() != timezone.utc.utcoffset(instant):
+    if instant.tzinfo is None or instant.utcoffset() != UTC.utcoffset(instant):
         raise EvidenceError("TIMESTAMP_NOT_UTC")
-    return instant.astimezone(timezone.utc)
+    return instant.astimezone(UTC)
 
 
 def validate(candles: tuple[Candle, ...], lanes: tuple[Lane, ...]) -> None:
@@ -77,9 +77,9 @@ def validate(candles: tuple[Candle, ...], lanes: tuple[Lane, ...]) -> None:
     These guards apply to fictional input only; not an admission contract for
     authentic SF-308 evidence. OOS rows are rejected, not filtered after display.
     """
-    if not candles or len(lanes) != 4 or tuple(l.scenario for l in lanes) != SCENARIOS:
+    if not candles or len(lanes) != 4 or tuple(item.scenario for item in lanes) != SCENARIOS:
         raise EvidenceError("MISSING_OR_DUPLICATE_SCENARIO")
-    if any(l.decision_id != DECISION_ID or l.decision_end != DECISION_END for l in lanes):
+    if any(item.decision_id != DECISION_ID or item.decision_end != DECISION_END for item in lanes):
         raise EvidenceError("UNVERIFIED_DECISION_JOIN")
     boundary = utc(DECISION_END)
     if not IS_START <= boundary < IS_END:
