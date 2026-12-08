@@ -1,189 +1,460 @@
-"""SF-335 fictional-only Backtest Explorer model. No filesystem readers or historical adapters.
+"""SF-335 fictional-only explorer backed by existing synthetic scenario contracts.
 
-All numbers and events in this module are invented solely to test visualization.
-An opportunity is joined by canonical completed-five-minute *decision* identity,
-never by scenario-specific opportunity ID or nearest timestamp.
+S01/S02/F1 are synthetic fixtures. No protected source or historical replay
+is read. The existing scenario engine and completed-candle oracle own outcomes.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Literal
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from signalforge.config.btc_momentum_baseline_v0 import BtcMomentumBaselineV0Config
+from signalforge.config.strategy_registry import (
+    StrategyRegistration,
+    StrategyRegistry,
+    StrategySelection,
+)
+from signalforge.domain.ids import InstrumentId
+from signalforge.domain.money import Price
+from signalforge.domain.time import CandleInterval
+from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+from signalforge.research.historical_bars import (
+    HistoricalBarDataset,
+    HistoricalPriceBasis,
+    load_historical_bar_fixture,
+)
+from signalforge.research.historical_execution import HistoricalExecutionAssumptionProfile
+from signalforge.research.historical_grid import HistoricalBarGrid
+from signalforge.research.scenario_execution import (
+    ScenarioAssumptionSet,
+    ScenarioMode,
+    ScenarioResearchRequest,
+    ScenarioResearchRunner,
+    ScenarioResourcePolicy,
+)
+from signalforge.research.scenario_reportability import _decode_canonical
+from signalforge.research.sf308_science_v2 import (
+    actionable_decision_oracle,
+    cross_lane_decision_causes,
+)
+from signalforge.runtime.btc_momentum_baseline_v0 import (
+    BtcMomentumBaselineDecision,
+    BtcMomentumBaselineV0Strategy,
+)
+from signalforge.runtime.strategy import CompletedCandleStrategyContext
 
 IS_START = datetime(2025, 10, 31, tzinfo=UTC)
 IS_END = datetime(2026, 7, 1, tzinfo=UTC)
-DECISION_END = "2025-11-03T10:00:00Z"
-DECISION_ID = "FICTIONAL-5M-20251103T100000Z"
-SOURCE_ID = "SF335-FICTIONAL-OHLCV-V1"
-SCENARIOS = (
-    "OHLC / REFERENCE_RAW", "OLHC / REFERENCE_RAW",
-    "OHLC / ADVERSE_RAW", "OLHC / ADVERSE_RAW",
+START = datetime(2025, 11, 3, 2, 55, tzinfo=UTC)
+MINUTES = 1300
+SPLIT_OFFSET = 1270
+SOURCE_FILE = (
+    Path(__file__).resolve().parents[2]
+    / "examples/research/historical-bars-one-session.json"
 )
-STATES = frozenset({"CLOSED", "EXPIRED", "REJECTED", "ARMED", "OPEN", "BLOCKED"})
-ACTIONS = frozenset({"ENTRY", "STOP", "TARGET", "INVALIDATION", "EXPIRY"})
+DECISION_CASES = ("S02", "S01", "F1")
+SCENARIOS = (
+    ("BTC_OHLC_PATH_V1", "REFERENCE_RAW"),
+    ("BTC_OLHC_PATH_V1", "REFERENCE_RAW"),
+    ("BTC_OHLC_PATH_V1", "ADVERSE_RAW"),
+    ("BTC_OLHC_PATH_V1", "ADVERSE_RAW"),
+)
+SELECTION = StrategySelection("btc_momentum_baseline_v0", "0.1.0-experimental", {})
 
 
 class EvidenceError(ValueError):
-    """Malformed or inconsistent *fictional* visualization evidence."""
+    """Reject contradictory or unauthorised fictional visualization evidence."""
+
+
+class _SyntheticSignal(BtcMomentumBaselineV0Strategy):
+    """The same explicit synthetic signal override used by repository tests."""
+
+    def __init__(self, counts: tuple[int, ...]) -> None:
+        super().__init__(BtcMomentumBaselineV0Config())
+        self.counts = counts
+
+    def evaluate_completed_candle(
+        self, context: CompletedCandleStrategyContext,
+    ) -> BtcMomentumBaselineDecision:
+        actionable = context.completed_regular_session_candles in self.counts
+        return BtcMomentumBaselineDecision(
+            context.candle.instrument_id,
+            context.candle.interval,
+            actionable,
+            actionable,
+            ("synthetic_signal",) if actionable else ("synthetic_no_signal",),
+            None,
+        )
 
 
 @dataclass(frozen=True)
 class Candle:
-    at: str  # UTC minute opening timestamp
+    at: datetime
     open: Decimal
     high: Decimal
     low: Decimal
     close: Decimal
-    volume: Decimal
-
-
-@dataclass(frozen=True)
-class Event:
-    at: str
-    action: str
-    price: Decimal | None
-    reason: str
+    volume: int
 
 
 @dataclass(frozen=True)
 class Lane:
-    scenario: str
-    decision_id: str
-    decision_end: str
-    membership: Literal["CREATED", "BLOCKED"]
+    scenario: tuple[str, str]
+    membership: str
     opportunity_id: str | None
+    blocking_opportunity_id: str | None
+    blocking_state: str | None
     state: str
+    reason: str
+    raw_trigger: Decimal | None
     entry: Decimal | None
+    entry_bucket: datetime | None
     stop: Decimal | None
     target: Decimal | None
-    events: tuple[Event, ...]
-    explanation: str
+    exit: Decimal | None
+    gross_r: Decimal | None
+    signal_start: datetime | None
+    signal_end: datetime
+    valid_until: datetime | None
+    terminal_bucket: datetime | None
+    events: tuple[dict[str, Any], ...]
+    trace_available: bool
 
 
-def utc(text: str) -> datetime:
-    try:
-        instant = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except (ValueError, TypeError) as exc:
-        raise EvidenceError("INVALID_UTC_TIMESTAMP") from exc
-    if instant.tzinfo is None or instant.utcoffset() != UTC.utcoffset(instant):
-        raise EvidenceError("TIMESTAMP_NOT_UTC")
-    return instant.astimezone(UTC)
+@dataclass(frozen=True)
+class Example:
+    case: str
+    decision_id: str
+    source_identity: str
+    configuration_identity: str
+    candles: tuple[Candle, ...]
+    lanes: tuple[Lane, ...]
 
 
-def validate(candles: tuple[Candle, ...], lanes: tuple[Lane, ...]) -> None:
-    """Validate the whole fixture before allowing anything to render.
-
-    These guards apply to fictional input only; not an admission contract for
-    authentic SF-308 evidence. OOS rows are rejected, not filtered after display.
-    """
-    if not candles or len(lanes) != 4 or tuple(item.scenario for item in lanes) != SCENARIOS:
-        raise EvidenceError("MISSING_OR_DUPLICATE_SCENARIO")
-    if any(item.decision_id != DECISION_ID or item.decision_end != DECISION_END for item in lanes):
-        raise EvidenceError("UNVERIFIED_DECISION_JOIN")
-    boundary = utc(DECISION_END)
-    if not IS_START <= boundary < IS_END:
-        raise EvidenceError("DECISION_OUTSIDE_IS")
-    times = [utc(c.at) for c in candles]
-    if times != sorted(set(times)) or any(not IS_START <= t < IS_END for t in times):
-        raise EvidenceError("INVALID_CANDLE_CHRONOLOGY_OR_WINDOW")
-    if any((t.second or t.microsecond) for t in times):
-        raise EvidenceError("NON_MINUTE_CANDLE")
-    for c in candles:
-        if not all(x.is_finite() for x in (c.open, c.high, c.low, c.close, c.volume)):
-            raise EvidenceError("NONFINITE_CANDLE")
-        if (c.low > min(c.open, c.close) or c.high < max(c.open, c.close)
-                or c.low > c.high or c.volume < 0):
-            raise EvidenceError("INVALID_OHLCV")
-    for lane in lanes:
-        if lane.state not in STATES:
-            raise EvidenceError("UNKNOWN_LIFECYCLE")
-        if lane.membership == "BLOCKED":
-            if (lane.opportunity_id is not None or lane.events or lane.state != "BLOCKED"
-                    or any(v is not None for v in (lane.entry, lane.stop, lane.target))):
-                raise EvidenceError("FABRICATED_BLOCKED_TRADE")
+def _source(case: str) -> RawDiagnosticSource:
+    """Build only in-memory synthetic candles from a public repository fixture."""
+    if case not in DECISION_CASES:
+        raise EvidenceError("UNKNOWN_FICTIONAL_CASE")
+    if case in ("S01", "S02"):
+        prices = {1250: ("90400", "90410", "89500", "90400")}
+        prices.update({
+            offset: ("90400", "90410", "90400", "90400")
+            for offset in range(1251, 1255)
+        })
+        if case == "S01":
+            prices[1255] = ("90000", "91000", "89000", "90200")
         else:
-            if not lane.opportunity_id or lane.state == "BLOCKED":
-                raise EvidenceError("INVALID_CREATED_MEMBERSHIP")
-            if any(v is None or not v.is_finite() for v in (lane.entry, lane.stop, lane.target)):
-                raise EvidenceError("MISSING_MODELED_LEVELS")
-            stop_level = lane.stop
-            entry_level = lane.entry
-            target_level = lane.target
-            if stop_level is None or entry_level is None or target_level is None:
-                raise EvidenceError("MISSING_MODELED_LEVELS")
-            if not stop_level < entry_level < target_level:
-                raise EvidenceError("INVALID_FICTIONAL_LEVELS")
-        previous = boundary
-        terminal = []
-        for event in lane.events:
-            at = utc(event.at)
-            if not boundary <= at < IS_END or at < previous:
-                raise EvidenceError("EVENT_OUTSIDE_WINDOW_OR_ORDER")
-            if event.action not in ACTIONS or not event.reason:
-                raise EvidenceError("UNSUPPORTED_EVENT")
-            if event.price is not None and not event.price.is_finite():
-                raise EvidenceError("INVALID_EVENT_PRICE")
-            if event.action in {"STOP", "TARGET", "INVALIDATION", "EXPIRY"}:
-                terminal.append(event.action)
-            previous = at
-        if len(terminal) > 1:
-            raise EvidenceError("CONTRADICTORY_TERMINAL_EVENTS")
+            prices[1255] = ("90500", "90510", "90495", "90500")
+            prices[1256] = ("90000", "92500", "89000", "90500")
+    else:
+        # The approved F1 four-lane causal blocking example.
+        prices = {1255: ("100.1", "100.4", "100.05", "100.2")}
+        prices.update({
+            offset: ("100.2", "100.3", "100.15", "100.2")
+            for offset in range(1256, 1266)
+        })
+    public = load_historical_bar_fixture(SOURCE_FILE)
+    template = public.bars[0]
+    instrument = InstrumentId("DELTA:BTCUSD")
+    bars = []
+    for offset in range(MINUTES):
+        at = START + timedelta(minutes=offset)
+        o, high, low, close = prices.get(offset, ("100", "100.05", "99.95", "100"))
+        bars.append(replace(
+            template,
+            instrument_id=instrument,
+            interval=CandleInterval(at, at + timedelta(minutes=1)),
+            open=Price(Decimal(o)),
+            high=Price(Decimal(high)),
+            low=Price(Decimal(low)),
+            close=Price(Decimal(close)),
+            volume=(offset % 23) + 1,
+            provider_timestamp_raw=at.isoformat(),
+            provider_timestamp_interpreted=at,
+        ))
+    manifest = replace(
+        public.manifest,
+        instrument_id=instrument,
+        requested_instrument="BTCUSD",
+        resolved_provider_instrument="BTCUSD",
+        expected_session_dates=(),
+        price_basis=HistoricalPriceBasis.TRADED,
+        limitations=("UNQUALIFIED_HISTORICAL_METADATA", "SYNTHETIC_TEST_ONLY"),
+        grid=HistoricalBarGrid(
+            "sf335-synthetic",
+            "1",
+            (CandleInterval(START, START + timedelta(minutes=MINUTES)),),
+        ),
+        requested_start=START,
+        requested_end=START + timedelta(minutes=MINUTES),
+        returned_start=START,
+        returned_end=START + timedelta(minutes=MINUTES),
+        raw_row_count=MINUTES,
+        canonical_row_count=MINUTES,
+        missing_interval_count=0,
+        duplicate_observation_count=0,
+        corrupt_rejected_count=0,
+    )
+    return RawDiagnosticSource(
+        HistoricalBarDataset(manifest, tuple(bars)),
+        "sf335-synthetic-only-" + case.lower(),
+    )
+
+
+def _request(source: RawDiagnosticSource, case: str) -> ScenarioResearchRequest:
+    return ScenarioResearchRequest(
+        mode=ScenarioMode.SCENARIO_RESEARCH,
+        source=source,
+        strategy_selection=SELECTION,
+        engine_calculation_version="synthetic-engine-v1",
+        assumptions=ScenarioAssumptionSet.btc_ohlc_path_v1(),
+        profile=HistoricalExecutionAssumptionProfile.reference_raw(),
+        resources=ScenarioResourcePolicy(
+            "FINITE_FAIL_CLOSED", "1.0.0", 100, 1000, 1000, 1000, 1,
+        ),
+        is_start=START + timedelta(minutes=1250),
+        oos_start=START + timedelta(minutes=SPLIT_OFFSET),
+        measured_end=START + timedelta(minutes=MINUTES),
+        repository_revision="sf335-fictional-no-historical-replay",
+        synthetic_fixture_identity="sf335-existing-" + case.lower(),
+    )
+
+
+def _lane(
+    result: Any,
+    membership: tuple[str, str | None],
+    decision: datetime,
+    split: datetime,
+    scenario: tuple[str, str],
+    case: str,
+) -> Lane:
+    status, local_id = membership
+    if status == "BLOCKED":
+        blockers = [
+            blocker for blocker in result.blocked_decisions
+            if blocker.interval_end == decision
+            and blocker.blocking_opportunity_id == local_id
+        ]
+        if len(blockers) != 1 or blockers[0].blocking_state not in ("ARMED", "OPEN"):
+            raise EvidenceError("UNVERIFIED_CAUSAL_BLOCKER")
+        return Lane(
+            scenario, "BLOCKED", None, local_id, blockers[0].blocking_state,
+            "BLOCKED", "ACTIVE_SETUP_BLOCKED",
+            None, None, None, None, None, None, None, None,
+            decision, None, None, (), False,
+        )
+    outcomes = [
+        outcome for outcome in result.outcomes
+        if outcome.signal_interval_end == decision
+        and outcome.opportunity_id == local_id
+    ]
+    if status != "CREATED" or len(outcomes) != 1:
+        raise EvidenceError("INVALID_CREATED_IDENTITY")
+    outcome = outcomes[0]
+    if (
+        outcome.terminal_event_bucket is None
+        or outcome.terminal_event_bucket >= split
+    ):
+        return Lane(
+            scenario, "CREATED", local_id, None, None, "IS_RIGHT_CENSORED",
+            "TERMINAL_NOT_AVAILABLE_IN_IS",
+            Decimal("90490.4") if case in ("S01", "S02") else None,
+            None, None, None, None, None, None,
+            outcome.signal_interval_start, decision,
+            outcome.valid_until_boundary, None, (), False,
+        )
+    if outcome.state == "EXPIRED" and outcome.entry_price is not None:
+        raise EvidenceError("EXPIRED_HAS_ENTRY")
+    if outcome.state == "CLOSED" and (
+        outcome.entry_price is None
+        or outcome.exit_price is None
+        or outcome.r is None
+    ):
+        raise EvidenceError("INCOMPLETE_CLOSED_OUTCOME")
+    events: tuple[dict[str, Any], ...] = ()
+    trace_available = False
+    if len(result.outcomes) == 1:
+        chosen = [
+            trace.mapping() for trace in result.trace
+            if decision <= trace.bucket_start <= outcome.terminal_event_bucket
+            and trace.bucket_start < split
+            and trace.action != "ASSUMED_SEGMENT"
+        ]
+        actions = [event["action"] for event in chosen]
+        if (
+            outcome.state == "CLOSED"
+            and actions.count("ENTRY") == 1
+            and actions.count(outcome.reason) == 1
+        ):
+            events = tuple(chosen)
+            trace_available = True
+        elif outcome.state == "EXPIRED" and "ENTRY" not in actions:
+            events = tuple(chosen)
+            trace_available = True
+    return Lane(
+        scenario, "CREATED", local_id, None, None,
+        outcome.state, outcome.reason,
+        Decimal("90490.4") if case in ("S01", "S02") else None,
+        outcome.entry_price, outcome.entry_bucket,
+        outcome.modeled_stop_price,
+        outcome.modeled_target_price if outcome.entry_price is not None else None,
+        outcome.exit_price, outcome.r,
+        outcome.signal_interval_start, decision,
+        outcome.valid_until_boundary, outcome.terminal_event_bucket,
+        events, trace_available,
+    )
+
+
+def validate(example: Example) -> None:
+    """Fail closed for mixed windows, identities, candles and lifecycle contradictions."""
+    if len(example.lanes) != 4 or tuple(x.scenario for x in example.lanes) != SCENARIOS:
+        raise EvidenceError("INVALID_FOUR_LANE_SET")
+    if not example.source_identity or not example.configuration_identity:
+        raise EvidenceError("UNAUTHENTICATED_FICTIONAL_SOURCE")
+    if not example.decision_id or not example.candles:
+        raise EvidenceError("MISSING_DECISION_OR_CANDLES")
+    split = START + timedelta(minutes=SPLIT_OFFSET)
+    previous: datetime | None = None
+    for candle in example.candles:
+        if (
+            candle.at.tzinfo is None
+            or candle.at.utcoffset() != timedelta(0)
+            or not IS_START <= candle.at < IS_END
+            or candle.at >= split
+            or (
+                previous is not None
+                and candle.at != previous + timedelta(minutes=1)
+            )
+        ):
+            raise EvidenceError("INCOMPLETE_CANDLE_SEQUENCE_OR_OOS")
+        if (
+            candle.volume < 0
+            or not all(
+                value.is_finite()
+                for value in (candle.open, candle.high, candle.low, candle.close)
+            )
+            or candle.low > min(candle.open, candle.close)
+            or candle.high < max(candle.open, candle.close)
+        ):
+            raise EvidenceError("INVALID_FICTIONAL_OHLCV")
+        previous = candle.at
+    for lane in example.lanes:
+        if (
+            lane.signal_end.isoformat() != example.decision_id
+            or lane.signal_end > split
+            or lane.signal_end < IS_START
+        ):
+            raise EvidenceError("UNVERIFIED_DECISION_JOIN")
+        if lane.membership == "BLOCKED":
+            if (
+                not lane.blocking_opportunity_id
+                or lane.blocking_state not in ("ARMED", "OPEN")
+                or lane.opportunity_id is not None
+                or lane.events
+                or any(value is not None for value in (
+                    lane.entry, lane.entry_bucket, lane.target, lane.stop,
+                    lane.exit, lane.gross_r,
+                ))
+            ):
+                raise EvidenceError("FABRICATED_BLOCKED_OPPORTUNITY")
+        elif lane.membership != "CREATED" or not lane.opportunity_id:
+            raise EvidenceError("MISSING_LANE_LOCAL_OPPORTUNITY")
+        if lane.state == "EXPIRED" and any(value is not None for value in (
+            lane.entry, lane.entry_bucket, lane.target, lane.exit, lane.gross_r,
+        )):
+            raise EvidenceError("FABRICATED_EXPIRED_FILL")
         if lane.state == "CLOSED" and (
-            len(terminal) != 1 or terminal[0] not in {"STOP", "TARGET"}
-            or not any(e.action == "ENTRY" for e in lane.events)
+            lane.entry is None or lane.stop is None or lane.target is None
+            or lane.exit is None or lane.gross_r is None
         ):
-            raise EvidenceError("INVALID_CLOSED_LIFECYCLE")
-        if lane.state == "EXPIRED" and (
-            terminal != ["EXPIRY"] or any(e.action == "ENTRY" for e in lane.events)
+            raise EvidenceError("INCOMPLETE_CLOSED_LIFECYCLE")
+        for event in lane.events:
+            bucket = event["bucket_start"]
+            at = datetime.fromisoformat(bucket) if isinstance(bucket, str) else bucket
+            if at < lane.signal_end or at >= split or at >= IS_END:
+                raise EvidenceError("EVENT_OUTSIDE_IS")
+            if event["action"] not in ("ENTRY", "STOP", "TARGET", "INVALIDATION"):
+                raise EvidenceError("UNSUPPORTED_TRACE")
+            if event["ordering"] not in ("ASSUMED", "OBSERVED_OPEN"):
+                raise EvidenceError("INVALID_MODELED_ORDERING")
+
+
+@lru_cache(maxsize=3)
+def fixture(case: str = "S02") -> Example:
+    """Build and verify fictional source/decision through existing runner and oracle."""
+    if case not in DECISION_CASES:
+        raise EvidenceError("UNKNOWN_FICTIONAL_CASE")
+    source = _source(case)
+    request = _request(source, case)
+    signals = (251, 252) if case == "F1" else (251,)
+    registry = StrategyRegistry((
+        StrategyRegistration(
+            SELECTION.strategy_id,
+            SELECTION.strategy_version,
+            lambda params: _SyntheticSignal(signals),
+        ),
+    ))
+    oracle = _decode_canonical(actionable_decision_oracle(request, registry=registry))
+    decisions = oracle["actionable_5m_decision_ends"]
+    if len(decisions) != (2 if case == "F1" else 1):
+        raise EvidenceError("INCOMPLETE_ACTIONABLE_ORACLE")
+    identity = decisions[-1]
+    decision = datetime.fromisoformat(identity)
+    results: dict[tuple[str, str], Any] = {}
+    mappings: dict[tuple[str, str], dict[str, object]] = {}
+    for scenario in SCENARIOS:
+        path, profile = scenario
+        variation = replace(
+            request,
+            assumptions=(
+                ScenarioAssumptionSet.btc_ohlc_path_v1()
+                if path == "BTC_OHLC_PATH_V1"
+                else ScenarioAssumptionSet.btc_olhc_path_v1()
+            ),
+            profile=(
+                HistoricalExecutionAssumptionProfile.reference_raw()
+                if profile == "REFERENCE_RAW"
+                else HistoricalExecutionAssumptionProfile.adverse_raw()
+            ),
+        )
+        result = ScenarioResearchRunner(registry=registry).run_verified(variation)
+        if (
+            result.failure is not None
+            or result.unsupported
+            or not result.replay_verified
         ):
-            raise EvidenceError("INVALID_EXPIRY")
-        if lane.state == "BLOCKED" and terminal:
-            raise EvidenceError("BLOCKED_HAS_EVENTS")
-
-
-def fixture() -> tuple[tuple[Candle, ...], tuple[Lane, ...]]:
-    """Single invented five-minute decision and explicitly scenario-conditioned outcomes.
-
-    The 10:02 candle crosses both a stop and target. OHLC/OLHC ordering is
-    *assumed*, not observed. ADVERSE lanes deliberately test blocked/expired.
-    No indicator snapshot, actual fill, or historical candle is available.
-    """
-    D = Decimal
-    candles = (
-        Candle("2025-11-03T09:58:00Z", D("100"), D("101"), D("99"), D("100"), D("12")),
-        Candle("2025-11-03T09:59:00Z", D("100"), D("102"), D("100"), D("101"), D("15")),
-        Candle("2025-11-03T10:00:00Z", D("101"), D("102"), D("100"), D("101.5"), D("17")),
-        Candle("2025-11-03T10:01:00Z", D("101.5"), D("103"), D("100.5"), D("102.5"), D("21")),
-        Candle("2025-11-03T10:02:00Z", D("102.5"), D("106"), D("98"), D("103"), D("29")),
-        Candle("2025-11-03T10:03:00Z", D("103"), D("104"), D("102"), D("103.5"), D("11")),
-        Candle("2025-11-03T10:04:00Z", D("103.5"), D("104"), D("102"), D("103"), D("10")),
+            raise EvidenceError("UNQUALIFIED_FICTIONAL_RESULT")
+        results[scenario] = result
+        mappings[scenario] = result.reportable_mapping()
+    ledger = cross_lane_decision_causes(
+        mappings, set(decisions),
+        is_start=request.is_start, oos_start=request.oos_start,
     )
-    entry = Event(
-        "2025-11-03T10:01:00Z", "ENTRY", D("102"),
-        "Fictional modeled stop-entry crossing",
+    if set(ledger[identity]) != set(SCENARIOS):
+        raise EvidenceError("INCOMPLETE_CAUSAL_JOIN")
+    lanes = tuple(
+        _lane(results[key], ledger[identity][key], decision, request.oos_start, key, case)
+        for key in SCENARIOS
     )
-    lanes = (
-        Lane(SCENARIOS[0], DECISION_ID, DECISION_END, "CREATED", "fictional-ohlc-ref-1",
-             "CLOSED", D("102"), D("99"), D("105"),
-             (entry, Event("2025-11-03T10:02:00Z", "TARGET", D("105"),
-                           "OHLC assumed high-before-low: target first")),
-             ("Modeled target under the assumed OHLC path; the candle does not reveal "
-              "actual intraminute ordering.")),
-        Lane(SCENARIOS[1], DECISION_ID, DECISION_END, "CREATED", "fictional-olhc-ref-1",
-             "CLOSED", D("102"), D("99"), D("105"),
-             (entry, Event("2025-11-03T10:02:00Z", "STOP", D("99"),
-                           "OLHC assumed low-before-high: stop first")),
-             "Modeled stop under the assumed OLHC path; this is not an observed fill."),
-        Lane(SCENARIOS[2], DECISION_ID, DECISION_END, "BLOCKED", None, "BLOCKED",
-             None, None, None, (),
-             ("Actionable fictional decision blocked by a pre-existing modeled active "
-              "state; no new trade was created.")),
-        Lane(SCENARIOS[3], DECISION_ID, DECISION_END, "CREATED", "fictional-olhc-adv-1",
-             "EXPIRED", D("107"), D("104"), D("110"),
-             (Event("2025-11-03T10:04:00Z", "EXPIRY", None,
-                    "Fictional setup validity window ended without entry"),),
-             "Modeled setup expired unfilled; no entry or exit fill exists."),
+    begin = decision - timedelta(minutes=6)
+    end = min(decision + timedelta(minutes=8), request.oos_start)
+    candles = tuple(
+        Candle(
+            bar.interval.start,
+            bar.open.value, bar.high.value, bar.low.value, bar.close.value,
+            bar.volume,
+        )
+        for bar in source.dataset.bars
+        if begin <= bar.interval.start < end
+        and IS_START <= bar.interval.start < IS_END
     )
-    validate(candles, lanes)
-    return candles, lanes
+    evidence = Example(
+        case, identity, str(oracle["source_content_hash"]),
+        str(oracle["strategy_config_hash"]), candles, lanes,
+    )
+    validate(evidence)
+    return evidence
