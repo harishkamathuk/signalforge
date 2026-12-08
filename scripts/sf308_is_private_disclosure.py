@@ -483,11 +483,16 @@ def _read_four(
                 _decode_canonical(blobs["source-quality.json"]), bounds,
                 qualified_windows=frozenset({"IS"}),
             )
-            _strict_reference(
+            strict = _strict_reference(
                 _decode_canonical(blobs["strict-reference.json"]), bounds,
                 manifests[(policy, profile)],
                 qualified_windows=frozenset(),
             )
+            status = strict["IS"]["assessment"]
+            _deny(status in ("COMPLETE", "ASSESSED_ZERO_ELIGIBLE",
+                             "ELIGIBLE_UNASSESSED", "ELIGIBILITY_INDETERMINATE"))
+            # Only annotate the in-memory working copy; original bytes stay frozen.
+            manifests[(policy, profile)]["_strict_reference_status_is"] = status
     _deny(len(used_scopes) == len(used_nonces) == len(used_permits) == 8)
     return manifests, results, oracles
 
@@ -504,10 +509,15 @@ def _project(
     lanes: dict[tuple[str, str], dict[str, Any]] = {}
     pairs: dict[tuple[str, str], dict[str, object]] = {}
     rows: dict[str, dict[str, object]] = {}
+    strict_statuses: dict[str, str] = {}
     for policy in POLICIES:
         for profile in PROFILES:
             key = (policy, profile)
             manifest, result, oracle = manifests[key], results[key], oracles[key]
+            status = manifest["_strict_reference_status_is"]
+            _deny(status in ("COMPLETE", "ASSESSED_ZERO_ELIGIBLE",
+                             "ELIGIBLE_UNASSESSED", "ELIGIBILITY_INDETERMINATE"))
+            strict_statuses[f"science-{policy.lower()}-{profile.lower()}"] = status
             invariant = {k: manifest[k] for k in (
                 "source", "strategy", "session_and_window", "resource_policy",
                 "resource_policy_semantic_hash",
@@ -586,6 +596,12 @@ def _project(
     return {
         "schema": REPORT_SCHEMA,
         "science_admission_contract": ADMISSION_CONTRACT,
+        "strict_reference": {
+            "scope": "IS_ONLY",
+            "basis": "INDEPENDENT_OBSERVATIONAL_REFERENCE_NOT_SCENARIO_EXECUTION",
+            "status_by_scenario": strict_statuses,
+            "execution_eligibility_proven": False,
+        },
         "study_id": STUDY,
         "attempt_id": ATTEMPT,
         "is_start_inclusive": "2025-10-31T00:00:00Z",
@@ -625,6 +641,10 @@ def _project(
             "matrix_sha256": approval["matrix_sha256"],
             "execution_revision": APPROVED_HISTORICAL_REVISION,
             "verifier_revision": APPROVED_HISTORICAL_REVISION,
+            "original_saved_schema": ORIGINAL_REPORT_SCHEMA,
+            "original_saved_report_contract": ORIGINAL_REPORT_CONTRACT,
+            "original_historical_admission": ORIGINAL_ADMISSION_IDENTITY,
+            "new_scientific_admission": ADMISSION_CONTRACT,
             "disclosure_revision": approval["disclosure_revision"],
             "owner_decision": OWNER_DECISION,
             "metrics_decision": METRICS_DECISION,
@@ -638,6 +658,7 @@ def _project(
             "MODEL_CONDITIONED_HYPOTHETICAL_PATHS_NOT_OBSERVED_FILLS",
             "NO_FEES_FUNDING_OR_NET_PROFITABILITY",
             "NOT_EXECUTION_VALID_NOT_PAPER_OR_LIVE",
+            "STRICT_REFERENCE_UNKNOWN_NOT_OBSERVATIONAL_PASS",
             "TRUSTED_OWNER_UID_T2_NOT_THIRD_PARTY_HOST_ATTESTATION",
         ],
     }
@@ -673,6 +694,7 @@ def reconcile_private_release() -> str:
             and receipt.get("report_sha256") == hashlib.sha256(raw).hexdigest()
             and receipt.get("report_bytes") == len(raw)
             and receipt.get("owner_uid") == os.getuid()
+            and receipt.get("science_admission_contract") == ADMISSION_CONTRACT
         )
         _deny(canonical_bytes(receipt) == receipt_raw)
         report = json.loads(raw)
@@ -680,12 +702,33 @@ def reconcile_private_release() -> str:
             type(report) is dict
             and canonical_bytes(report) == raw
             and report.get("schema") == REPORT_SCHEMA
+            and report.get("science_admission_contract") == ADMISSION_CONTRACT
+            and type(report.get("strict_reference")) is dict
+            and report["strict_reference"].get("scope") == "IS_ONLY"
+            and report["strict_reference"].get("execution_eligibility_proven") is False
+            and set(report["strict_reference"].get("status_by_scenario", {})) == set(NAMES)
+            and all(status in (
+                "COMPLETE", "ASSESSED_ZERO_ELIGIBLE",
+                "ELIGIBLE_UNASSESSED", "ELIGIBILITY_INDETERMINATE",
+            ) for status in report["strict_reference"]["status_by_scenario"].values())
             and report.get("oos") == "SEALED"
             and report.get("execution_valid") is False
             and receipt.get("study_id") == report.get("study_id") == STUDY
             and receipt.get("attempt_id") == report.get("attempt_id") == ATTEMPT
             and receipt.get("disclosure_revision")
                 == report.get("provenance", {}).get("disclosure_revision")
+            and receipt.get("fresh_release_decision")
+                == report.get("provenance", {}).get("fresh_release_decision")
+            and receipt.get("fresh_release_body_sha256")
+                == report.get("provenance", {}).get("fresh_release_body_sha256")
+            and report.get("provenance", {}).get("original_saved_schema")
+                == ORIGINAL_REPORT_SCHEMA
+            and report.get("provenance", {}).get("original_saved_report_contract")
+                == ORIGINAL_REPORT_CONTRACT
+            and report.get("provenance", {}).get("original_historical_admission")
+                == ORIGINAL_ADMISSION_IDENTITY
+            and report.get("provenance", {}).get("new_scientific_admission")
+                == ADMISSION_CONTRACT
         )
         # This proves only visible saved-byte consistency. It cannot attest
         # the crashed parent-directory fsync or retroactively approve release.
