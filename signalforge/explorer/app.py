@@ -166,7 +166,7 @@ def render(st: Any) -> None:
     third.metric("Gross modeled R", _price(lane.gross_r))
     st.plotly_chart(
         make_figure(example, lane),
-        use_container_width=True,
+        width="stretch",
         config={
             "displaylogo": False,
             "modeBarButtonsToRemove": ["toImage", "sendDataToCloud"],
