@@ -9,11 +9,14 @@ from pathlib import Path
 import pytest
 
 from signalforge.explorer.fictional import (
+    START,
+    SPLIT_OFFSET,
     DECISION_CASES,
     IS_END,
     SCENARIOS,
     EvidenceError,
     fixture,
+    fictional_oos_noninterference,
     validate,
 )
 
@@ -124,17 +127,37 @@ def test_plotly_each_lane_including_unfilled_and_blocked(case: str) -> None:
         assert len(figure.data[0].x) == len(evidence.candles)
 
 
-def test_real_streamlit_app_entry_path() -> None:
+@pytest.mark.parametrize("case", DECISION_CASES)
+def test_real_streamlit_app_all_four_lanes(case: str) -> None:
     from streamlit.testing.v1 import AppTest
 
-    app = AppTest.from_file(
-        Path(__file__).resolve().parents[1] / "signalforge/explorer/app.py"
-    ).run(timeout=90)
+    entrypoint = Path(__file__).resolve().parents[1] / "signalforge/explorer/app.py"
+    app = AppTest.from_file(entrypoint).run(timeout=90)
     assert not app.exception
     assert "Fictional Backtest Explorer" in app.title[0].value
     assert len(app.radio) == 2
-    app.radio[1].set_value("BTC_OLHC_PATH_V1 / REFERENCE_RAW").run(timeout=90)
-    assert not app.exception
+    app.radio[0].set_value(case).run(timeout=90)
+    evidence = fixture(case)
+    for path, profile in SCENARIOS:
+        app.radio[1].set_value(f"{path} / {profile}").run(timeout=90)
+        assert not app.exception
+        selected = next(lane for lane in evidence.lanes
+                        if lane.scenario == (path, profile))
+        assert app.metric[0].value == selected.membership
+        assert app.metric[1].value == selected.state
+        expected_r = (
+            "Unavailable / no fill" if selected.gross_r is None
+            else str(selected.gross_r)
+        )
+        assert app.metric[2].value == expected_r
+        assert len(app.table) == 1
+        table = app.table[0].value
+        assert len(table) == 4
+        assert selected.reason in str(table)
+        if selected.membership == "BLOCKED":
+            assert selected.blocking_opportunity_id in str(table)
+        if selected.state == "EXPIRED":
+            assert "Unavailable / no fill" in str(table)
 
 
 def test_closed_missing_levels_or_out_of_order_lifecycle_denied() -> None:
@@ -183,3 +206,106 @@ def test_full_source_hash_not_exposed_in_app() -> None:
     ).run(timeout=90)
     assert not app.exception
     assert example.source_identity not in str(app)
+
+
+def test_positive_aligned_candles_and_complete_signal_denials() -> None:
+    evidence = fixture("S02")
+    bar = evidence.candles[2]
+    cases = (
+        replace(bar, open=Decimal("0")),
+        replace(bar, low=Decimal("-1")),
+        replace(bar, at=bar.at + timedelta(seconds=1)),
+    )
+    for invalid in cases:
+        modified = replace(
+            evidence,
+            candles=(*evidence.candles[:2], invalid, *evidence.candles[3:]),
+        )
+        with pytest.raises(EvidenceError):
+            validate(modified)
+    signal_bucket = evidence.lanes[0].signal_end - timedelta(minutes=2)
+    incomplete = replace(
+        evidence,
+        candles=tuple(bar for bar in evidence.candles if bar.at != signal_bucket),
+    )
+    with pytest.raises(EvidenceError):
+        validate(incomplete)
+
+
+def test_blocker_id_and_causal_membership_forgery_denied() -> None:
+    evidence = fixture("F1")
+    blocked = evidence.lanes[2]
+    assert blocked.blocking_opportunity_id is not None
+    for forged in (
+        replace(blocked, blocking_opportunity_id="synthetic-fake-blocker"),
+        replace(blocked, membership="CREATED", opportunity_id="synthetic-fake"),
+    ):
+        with pytest.raises(EvidenceError, match="FORGED_CAUSAL_MEMBERSHIP"):
+            validate(replace(
+                evidence, lanes=(*evidence.lanes[:2], forged, evidence.lanes[3]),
+            ))
+    with pytest.raises(EvidenceError, match="MISSING_CAUSAL_ORACLE_MEMBERSHIP"):
+        validate(replace(evidence, causal_memberships=()))
+
+
+def test_wrong_entry_terminal_bucket_and_trace_crossing_denied() -> None:
+    evidence = fixture("S02")
+    original = evidence.lanes[0]
+    with pytest.raises(EvidenceError, match="INVALID_TERMINAL_BUCKET"):
+        validate(replace(
+            evidence,
+            lanes=(replace(original, terminal_bucket=IS_END), *evidence.lanes[1:]),
+        ))
+    assert original.trace_available and original.events
+    changed_event = {
+        **original.events[0],
+        "to_level": Decimal("999999"),
+        "modeled_base": Decimal("999999"),
+    }
+    with pytest.raises(EvidenceError, match="TRACE_CROSSING_OUTSIDE_CANDLE"):
+        validate(replace(
+            evidence,
+            lanes=(replace(original, events=(changed_event, *original.events[1:])),
+                   *evidence.lanes[1:]),
+        ))
+
+
+def test_exact_split_expiry_and_censored_states_are_distinct() -> None:
+    from types import SimpleNamespace
+    from signalforge.explorer.fictional import _lane
+
+    evidence = fixture("S01")
+    old = evidence.lanes[1]
+    split = START + timedelta(minutes=SPLIT_OFFSET)
+    assert old.state == "EXPIRED"
+    # Boundary classification uses saved outcome semantics, no simulator.
+    expired = SimpleNamespace(
+        signal_interval_end=old.signal_end,
+        signal_interval_start=old.signal_start,
+        opportunity_id=old.opportunity_id,
+        terminal_event_bucket=split,
+        state="EXPIRED", reason="VALIDITY_WINDOW_END",
+        entry_price=None, entry_bucket=None, exit_price=None, r=None,
+        modeled_stop_price=old.stop, modeled_target_price=None,
+        valid_until_boundary=split,
+    )
+    result = SimpleNamespace(outcomes=(expired,), trace=())
+    lane = _lane(
+        result, ("CREATED", old.opportunity_id), old.signal_end, split,
+        old.scenario, "S01",
+    )
+    assert lane.state == "EXPIRED" and lane.terminal_bucket == split
+    validate(replace(evidence, lanes=(evidence.lanes[0], lane, *evidence.lanes[2:])))
+    for state in ("OPEN", "ARMED"):
+        censored = replace(expired, state=state, reason="DATASET_END")
+        censored_result = SimpleNamespace(outcomes=(censored,), trace=())
+        output = _lane(
+            censored_result, ("CREATED", old.opportunity_id), old.signal_end,
+            split, old.scenario, "S01",
+        )
+        assert output.state == "IS_CUTOFF_" + state
+        assert output.entry is output.exit is output.gross_r is None
+
+
+def test_fictional_oos_change_cannot_affect_permitted_is_projection() -> None:
+    assert fictional_oos_noninterference("S02")
