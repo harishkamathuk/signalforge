@@ -297,7 +297,7 @@ def test_exact_split_expiry_and_censored_states_are_distinct() -> None:
     assert lane.state == "EXPIRED" and lane.terminal_bucket == split
     validate(replace(evidence, lanes=(evidence.lanes[0], lane, *evidence.lanes[2:])))
     for state in ("OPEN", "ARMED"):
-        censored = replace(expired, state=state, reason="DATASET_END")
+        censored = SimpleNamespace(**{**vars(expired), "state": state, "reason": "DATASET_END"})
         censored_result = SimpleNamespace(outcomes=(censored,), trace=())
         output = _lane(
             censored_result, ("CREATED", old.opportunity_id), old.signal_end,
