@@ -33,7 +33,7 @@ def fictional_owner(
     )
     now = datetime.now(UTC)
     marker = disclosure.FRESH_RELEASE_MARKER
-    signed_body = "\\n".join((
+    signed_body = "\n".join((
         "decision: " + marker,
         "disclosure_revision: " + "b" * 40,
         "study_id: " + disclosure.STUDY,
