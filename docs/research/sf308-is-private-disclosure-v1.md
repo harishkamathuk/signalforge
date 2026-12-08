@@ -3,6 +3,27 @@
 **Status:** conditional v2 COR candidate only; private release remains prohibited.
 
 
+## Independent 04 M01/M02 COR — controlling v3 release contract (8 December 2026)
+
+Review authority: https://github.com/harishkamathuk/signalforge/pull/333#pullrequestreview-6235687061 . The accepted original G1–G5 saved evidence is reusable under the T2 trusted-owner model; this is NOT actual G6 release approval. M01/M02 change authority and privacy-facing contract ONLY. Earlier v1/v2 authority and report descriptions below remain historical and are superseded where conflicting.
+
+**M01 — require independently authenticated fresh decision.** The fixed new owner-private 0600 authority file is `~/.config/signalforge/sf308-v3-is-disclosure-authority.json` with `sf308-is-owner-disclosure-authority-v3` schema. It includes `fresh_release_decision` and `fresh_release_body_sha256` independently checked against the real HTTPS GitHub issue-comment endpoint at release time; the comment author must be `harishkamathuk`. The *future* issue #308 comment body must contain exactly one each of these plain lines (with actual, verified values, not placeholders):
+
+```text
+decision: APPROVE_SF308_PRIVATE_IS_RELEASE_V3
+disclosure_revision: <exact merged PR333 revision>
+study_id: SF308_HISTORICAL_IS_GROSS_R_V1
+attempt_id: sf308-protected-v2-365d-20261207-a1
+scope: RELEASE_FOUR_SCENARIO_IS_GROSS_ONLY
+admission_contract: sf308-v2-saved-evidence-admission-v1
+```
+
+The runtime also retrieves GitHub PR #333 metadata, requiring merged=true, base=develop and exact merge_commit_sha equal the clean checkout revision. Missing GitHub connectivity, malformed/nonexistent owner comment, old STOP/review decision, inconsistent body digest, scope/study/revision or unmerged PR **fail closed** before original custody access. It does **not** generate or request the reserved future owner decision. The current correction is not that authority; no real v3 authority exists or should be created before independent 04 closure, FIN and explicit 00 G6 release approval.
+
+**M02 — explicit, confidentiality-safe report.** Versioned private report schema `sf308-private-owner-is-gross-r-v3`, receipt schema `sf308-private-is-release-receipt-v3`. The report carries four per-lane IS-only coarse independently validated strict reference status values (ELIGIBILITY_INDETERMINATE, ELIGIBLE_UNASSESSED, ASSESSED_ZERO_ELIGIBLE or COMPLETE), marked `execution_eligibility_proven=false` regardless of value. Neither strict source masks, numeric coverage details nor OOS status/rows are emitted. Original immutable saved schema `scenario-result-v2`, original saved report contract `sf283-contained-gross-r-v1`, original historical admission `SF308_HISTORICAL_V1`, and separately versioned *new* `sf308-v2-saved-evidence-admission-v1` are kept distinct in provenance. Receipt and post-commit read-only recovery require the same new admission, revision and future owner decision identities, not only file hashes.
+
+**Evidence:** Only synthetic/fictitious test data, actual source-derived strict early-stop and canonical four-lane replay; no original protected source read, historical rerun or private release. Original scientific math, A+B=D, A=Q+X, R/Q, thresholds, selection, causal masks and immutability remain unchanged. Pre-FIN: PR333 DRAFT, IS WITHHELD, OOS SEALED, strict UNKNOWN != PASS, `execution_valid=false`, T09b UNPROVEN_NOT_PASS, #308 OPEN.
+
 ## Binding v2 COR amendment — supersedes conflicting v1 operating text below
 
 Owner [#7499677953](https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7499677953) authorises **engineering COR only**. Actual IS release remains STOP/WITHHELD until a fresh 00 post-FIN private-release decision. Never reuse or renew the failed v1 authority; never retry the original release.
