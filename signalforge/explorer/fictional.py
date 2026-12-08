@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from signalforge.config.btc_momentum_baseline_v0 import BtcMomentumBaselineV0Config
+from signalforge.config.identity import canonical_config_json
 from signalforge.config.strategy_registry import (
     StrategyRegistration,
     StrategyRegistry,
@@ -614,8 +615,6 @@ def _build(case: str, *, perturb_fictional_oos: bool = False) -> Example:
         if begin <= bar.interval.start < end
         and IS_START <= bar.interval.start < IS_END
     )
-    from signalforge.config.canonical import canonical_config_json
-
     # A digest of permitted IS-only presentation rows, not the underlying
     # mixed-window source dataset identity (which depends on fictional OOS).
     projection_digest = sha256(canonical_config_json({
@@ -632,8 +631,11 @@ def _build(case: str, *, perturb_fictional_oos: bool = False) -> Example:
         str(oracle["strategy_config_hash"]), candles, lanes,
         str(oracle["oracle_id"]),
         tuple(
-            (lane.membership, lane.opportunity_id, lane.blocking_opportunity_id)
-            for lane in lanes
+            (status, local_id if status == "CREATED" else None,
+             local_id if status == "BLOCKED" else None)
+            for status, local_id in (
+                ledger[identity][scenario] for scenario in SCENARIOS
+            )
         ),
     )
     validate(evidence)
