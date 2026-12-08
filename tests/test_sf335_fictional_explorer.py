@@ -268,6 +268,7 @@ def test_wrong_entry_terminal_bucket_and_trace_crossing_denied() -> None:
         **original.events[0],
         "to_level": Decimal("999999"),
         "modeled_base": Decimal("999999"),
+        "ordering": "ASSUMED",
     }
     with pytest.raises(EvidenceError, match="TRACE_CROSSING_OUTSIDE_CANDLE"):
         validate(replace(
