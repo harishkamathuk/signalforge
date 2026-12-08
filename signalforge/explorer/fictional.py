@@ -220,7 +220,7 @@ def _request(source: RawDiagnosticSource, case: str) -> ScenarioResearchRequest:
         oos_start=START + timedelta(minutes=SPLIT_OFFSET),
         measured_end=START + timedelta(minutes=MINUTES),
         repository_revision="sf335-fictional-no-historical-replay",
-        synthetic_fixture_identity="sf335-existing-" + case.lower(),
+        synthetic_fixture_identity="synthetic-sf335-existing-" + case.lower(),
     )
 
 
