@@ -45,6 +45,7 @@ def _write(path: Path, raw: bytes) -> None:
 
 def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """V1 WITHHELD, but authenticated conditional v2 admission reaches report."""
     source = _source(overrides={1255: ("100", "105", "98", "100")})
@@ -80,6 +81,7 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
             "https://github.com/harishkamathuk/signalforge/"
             "issues/308#issuecomment-9999999999"
         ),
+        "fresh_release_body_sha256": "a" * 64,
         "review_accept_url": disclosure.REVIEW_ACCEPT,
         "review_evidence_sha256": disclosure.REVIEW_ACCEPT_BODY_SHA256,
         "set_identities": {},
@@ -129,6 +131,7 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
                 proof["strict_terminated_early"] is True
                 and proof["windows"]["IS"]["eligibility_indeterminate"] > 0
             )
+            assert proof["stop"]["reasons"] == ["entry_vs_invalidation"]
             strict_unknown.append(unknown)
             blobs = {key: (set_dir / key).read_bytes() for key in custody.FILES}
             # The independent fictional source-bound verifier must actually
@@ -214,9 +217,23 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
     # strict companion, source quality, canonical evidence, receipts, attestations,
     # decision oracles, real cohort calculation and private commit are not mocked.
     monkeypatch.setattr(disclosure, "_authority", lambda _rev: authority)
-    disclosure._private_release()
+    assert disclosure.main() == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "PRIVATE_IS_RELEASE_RECORDED",
+        "oos": "SEALED", "execution_valid": False,
+    }
     report = json.loads((final / "report.json").read_bytes())
+    assert report["schema"] == disclosure.REPORT_SCHEMA
     assert report["science_admission_contract"] == disclosure.ADMISSION_CONTRACT
+    assert report["strict_reference"]["scope"] == "IS_ONLY"
+    assert report["strict_reference"]["execution_eligibility_proven"] is False
+    assert set(report["strict_reference"]["status_by_scenario"]) == set(disclosure.NAMES)
+    assert all(v == "ELIGIBILITY_INDETERMINATE"
+               for v in report["strict_reference"]["status_by_scenario"].values())
+    assert report["provenance"]["original_saved_schema"] == disclosure.ORIGINAL_REPORT_SCHEMA
+    assert report["provenance"]["original_saved_report_contract"] == disclosure.ORIGINAL_REPORT_CONTRACT
+    assert report["provenance"]["original_historical_admission"] == disclosure.ORIGINAL_ADMISSION_IDENTITY
+    assert report["provenance"]["new_scientific_admission"] == disclosure.ADMISSION_CONTRACT
     assert set(report["scenario_sets"]) == set(disclosure.NAMES)
     assert report["execution_valid"] is False
     assert report["oos"] == "SEALED"
@@ -226,6 +243,13 @@ def test_four_lane_genuine_strict_ambiguity_enters_fictional_disclosure(
                for row in report["scenario_sets"].values())
     assert list(root.iterdir())  # immutable fixture artifacts still present
     assert (final / "receipt.json").is_file()
+    raw = (final / "report.json").read_bytes()
+    receipt = json.loads((final / "receipt.json").read_bytes())
+    assert receipt["schema"] == disclosure.RECEIPT_SCHEMA
+    assert receipt["science_admission_contract"] == disclosure.ADMISSION_CONTRACT
+    assert receipt["report_bytes"] == len(raw)
+    assert receipt["report_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert receipt["fresh_release_body_sha256"] == "a" * 64
     # A second attempt is disallowed, including for a fictional owner.
     with pytest.raises(VerificationDenied):
         disclosure._private_release()
