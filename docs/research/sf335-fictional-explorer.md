@@ -102,5 +102,58 @@ snapshot exists. A grant should then name:
    Reconcile the selected IS decision against independently verified
    saved original evidence and keep all scenario provenance visible.
 
+## COR M07 — one-decision access boundary (proposal only)
+
+The existing original study is persisted in **mixed IS/OOS lane files**, so a
+future authenticated adapter may inspect permitted custody metadata only as
+explicitly authorised. It MUST reject any output that contains an OOS row,
+source URI, filename, count, identifier, timing, metric, exception or derived
+proxy. A late UI-side filter is insufficient. The original IS signal decision
+uses a completed-five-minute **interval end** (not a minute opening), and
+historical candle/chart context must remain strictly within
+`[2025-10-31T00:00:00Z, 2026-07-01T00:00:00Z)` except for a separately
+specified, reviewed warm-up window. Context is not a free source-access grant.
+
+The proposed `SF335_IS_SINGLE_DECISION_READ_ONLY_V1` request must bind:
+the exact owner-approved completed 5m decision end; the authentic
+`sf308-actionable-decisions-v1` oracle and source/config identifiers;
+four independent scenario result IDs and lane-local opportunity/blocker IDs;
+original receipt, parent ACK, source replay attestation and verifier-parent
+acknowledgement hashes; original immutable scientific admission identity and
+the separately versioned saved-evidence admission contract. Existing
+`cross_lane_decision_causes` must verify CREATED/BLOCKED identity and
+causal blocking state. A timestamp-nearest join is never admissible.
+
+**Separate candle-source grant required.** 04 must first name the trusted
+original candle dataset and verified storage layout, plus byte-addressable
+chunks or exact interval partitions that can expose the one selected
+decision without reading unrelated or OOS market rows. The default approved
+field allowlist is UTC interval start/end, OHLC, volume and explicit
+source-quality/unit metadata, but only if each field is authenticated and
+scientifically supported. Indicator snapshot fields are excluded unless
+independently proven persisted. Authorized context must specify exact
+minute counts before and after the completed decision and permitted
+inclusive/exclusive boundaries; no implicit entire-run context.
+
+The trusted-owner adapter must fail closed before constructing UI state,
+cache, logs, browser response or export when it encounters conflicting
+source identities, duplicate decisions, non-causal blocker, malformed
+minute gaps, unauthorised context, data exceeding requested limits or
+unavailable exact source chunks. Proposed hard maxima for owner review:
+**one decision, four lanes, 120 observed-format 1m candles, 50 modeled
+events per lane, 5 MiB total decoded payload and 64 MiB process-level
+cache budget**. These are suggested limits, not approved science or
+permission. No raw source path can be supplied through a browser parameter;
+there is no upload mode, query, public listener, Tailscale proxy,
+plot export, PNG, JSON download or browser telemetry until separately
+approved. The real adapter must be read-only and keep originals and the
+G6 aggregate release immutable. Denied paths return fixed non-economic,
+non-identifying errors. Fixture tests must mutate fictional OOS candles and
+prove byte-identical IS projections, then deny any mixed-window response.
+
+**Authority status:** reserved for a separate 00 owner decision. This
+prototype does not implement the authentic adapter or access protected
+source/report files.
+
 **Status:** This contract is not a permission and is subject to 04 scientific
 mapping, independent review, and a separate 00 owner decision.
