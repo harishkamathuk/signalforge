@@ -174,7 +174,7 @@ def render(st: Any) -> None:
         }
         for item in example.lanes
     ])
-    st.caption("Synthetic source identity: " + example.source_identity)
+    st.caption("Synthetic source verified in-process; full-window identity not displayed.")
     st.caption("Fictional strategy selection: " + example.configuration_identity)
     st.caption("execution_valid=false · OOS SEALED · No historical qualification")
 
