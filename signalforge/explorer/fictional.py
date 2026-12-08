@@ -154,13 +154,17 @@ def fixture() -> tuple[tuple[Candle, ...], tuple[Lane, ...]]:
         Candle("2025-11-03T10:03:00Z", D("103"), D("104"), D("102"), D("103.5"), D("11")),
         Candle("2025-11-03T10:04:00Z", D("103.5"), D("104"), D("102"), D("103"), D("10")),
     )
-    entry = Event("2025-11-03T10:01:00Z", "ENTRY", D("102"), "Fictional modeled stop-entry crossing")
+    entry = Event(
+        "2025-11-03T10:01:00Z", "ENTRY", D("102"),
+        "Fictional modeled stop-entry crossing",
+    )
     lanes = (
         Lane(SCENARIOS[0], DECISION_ID, DECISION_END, "CREATED", "fictional-ohlc-ref-1",
              "CLOSED", D("102"), D("99"), D("105"),
              (entry, Event("2025-11-03T10:02:00Z", "TARGET", D("105"),
                            "OHLC assumed high-before-low: target first")),
-             "Modeled target under the assumed OHLC path; the candle does not reveal actual intraminute ordering."),
+             ("Modeled target under the assumed OHLC path; the candle does not reveal "
+              "actual intraminute ordering.")),
         Lane(SCENARIOS[1], DECISION_ID, DECISION_END, "CREATED", "fictional-olhc-ref-1",
              "CLOSED", D("102"), D("99"), D("105"),
              (entry, Event("2025-11-03T10:02:00Z", "STOP", D("99"),
@@ -168,7 +172,8 @@ def fixture() -> tuple[tuple[Candle, ...], tuple[Lane, ...]]:
              "Modeled stop under the assumed OLHC path; this is not an observed fill."),
         Lane(SCENARIOS[2], DECISION_ID, DECISION_END, "BLOCKED", None, "BLOCKED",
              None, None, None, (),
-             "Actionable fictional decision blocked by a pre-existing modeled active state; no new trade was created."),
+             ("Actionable fictional decision blocked by a pre-existing modeled active "
+              "state; no new trade was created.")),
         Lane(SCENARIOS[3], DECISION_ID, DECISION_END, "CREATED", "fictional-olhc-adv-1",
              "EXPIRED", D("107"), D("104"), D("110"),
              (Event("2025-11-03T10:04:00Z", "EXPIRY", None,
