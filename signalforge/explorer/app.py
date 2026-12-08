@@ -47,8 +47,18 @@ def make_figure(example: Example, lane: Lane) -> Any:
         )
     # The pending trigger and signal-owned stop exist while ARMED, including
     # pre-entry invalidation/expiry. An unfilled state has NO modeled fill.
+    # Terminal event buckets are one-minute STARTS, not event instants.
+    # Extend modeled level visibility through the event's minute bucket,
+    # except exact validity-boundary expiry where no event candle exists.
+    bucket_end = (
+        lane.terminal_bucket + timedelta(minutes=1)
+        if lane.terminal_bucket is not None
+        and lane.terminal_bucket < last_candle_end
+        and lane.reason != "VALIDITY_WINDOW_END"
+        else lane.terminal_bucket
+    )
     armed_end = min(
-        lane.terminal_bucket or lane.valid_until or last_candle_end,
+        bucket_end or lane.valid_until or last_candle_end,
         last_candle_end,
     )
     for name, value, color in (
@@ -67,7 +77,7 @@ def make_figure(example: Example, lane: Lane) -> Any:
             )
     # Position levels start only with the modeled entry and cease on exit.
     if lane.entry is not None and lane.entry_bucket is not None:
-        end = min(lane.terminal_bucket or last_candle_end, last_candle_end)
+        end = min(bucket_end or last_candle_end, last_candle_end)
         for label, level, color in (
             ("Modeled entry", lane.entry, "deepskyblue"),
             ("Modeled stop", lane.stop, "tomato"),
