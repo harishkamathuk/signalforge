@@ -89,6 +89,41 @@ def test_independently_reconstructed_actionable_decisions_and_modeled_events(
     verify_fictional_science_sources(request, registry=registry, **evidence)
 
 
+
+@pytest.mark.parametrize("mutation", [
+    "missing_strict", "contradictory_strict", "unqualified_source",
+    "incomplete_saved_ledger",
+])
+def test_scenario_v2_saved_gate_preserves_all_non_strict_science_checks(
+    tmp_path: Path, mutation: str,
+) -> None:
+    """A relaxed strict completeness gate is not a general evidence bypass."""
+    _request_value, evidence, _registry = _fictional_bytes(tmp_path)
+    if mutation == "missing_strict":
+        evidence["strict_reference"] = b""
+    elif mutation == "contradictory_strict":
+        evidence["strict_reference"] = b"{}\\n"
+    elif mutation == "unqualified_source":
+        evidence["source_quality"] = b"{}\\n"
+    else:
+        envelope = _decode_canonical(evidence["saved_result"])
+        result = envelope["result"]
+        assert isinstance(result, dict)
+        result["outcomes"] = []
+        result["event_count"] = 0
+        envelope["scenario_result_id"] = config_hash({
+            "domain": "scenario-result-v2", "result": result,
+        })
+        evidence["saved_result"] = (canonical_config_json(envelope) + "\\n").encode()
+    with pytest.raises(EvidenceBlocked):
+        verify_scenario_v2_saved_structure(
+            evidence["saved_result"],
+            evidence["source_quality"],
+            evidence["strict_reference"],
+        )
+
+
+
 def test_altered_actionable_oracle_fails_closed(tmp_path: Path) -> None:
     request, evidence, registry = _fictional_bytes(tmp_path)
     record = _decode_canonical(evidence["oracle"])
