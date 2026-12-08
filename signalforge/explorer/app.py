@@ -8,7 +8,13 @@ from __future__ import annotations
 from typing import Any
 
 from signalforge.explorer.fictional import (
-    DECISION_END, DECISION_ID, SCENARIOS, SOURCE_ID, Candle, Lane, fixture,
+    DECISION_END,
+    DECISION_ID,
+    SCENARIOS,
+    SOURCE_ID,
+    Candle,
+    Lane,
+    fixture,
 )
 
 
@@ -71,7 +77,7 @@ def make_figure(candles: tuple[Candle, ...], lane: Lane) -> Any:
                           text="Actionable 5m decision (UTC)", showarrow=False)
     figure.update_layout(
         template="plotly_dark", height=660, xaxis_rangeslider_visible=False,
-        margin={"l": 20, "r": 20, "t": 35, "b": 10},
+        margin={"item": 20, "r": 20, "t": 35, "b": 10},
         legend={"orientation": "h", "y": 1.13},
         title="Invented candle values; modeled events are NOT observed fills",
     )
@@ -99,7 +105,7 @@ def render(st: Any) -> None:
     st.sidebar.text("Decision: " + DECISION_ID)
     st.sidebar.text("Completed candle: " + DECISION_END)
     selected = st.sidebar.radio("Scenario", SCENARIOS, index=0)
-    lane = next(l for l in lanes if l.scenario == selected)
+    lane = next(item for item in lanes if item.scenario == selected)
     st.subheader(selected)
     col1, col2, col3 = st.columns(3)
     col1.metric("Decision membership", lane.membership)
@@ -121,12 +127,12 @@ def render(st: Any) -> None:
         st.info("No modeled entry or exit: this actionable decision was BLOCKED.")
     st.markdown("#### All four scenarios — same completed-candle decision identity")
     st.table([
-        {"scenario": l.scenario, "decision": l.decision_id,
-         "membership": l.membership, "state": l.state,
-         "modeled_terminal": next((e.action for e in l.events
+        {"scenario": item.scenario, "decision": item.decision_id,
+         "membership": item.membership, "state": item.state,
+         "modeled_terminal": next((e.action for e in item.events
                                    if e.action in {"STOP", "TARGET", "EXPIRY", "INVALIDATION"}),
                                   "NONE")}
-        for l in lanes
+        for item in lanes
     ])
     st.caption("All four scenarios share decision " + DECISION_ID +
                ". Individual opportunity IDs are NOT used to join lanes. " +
