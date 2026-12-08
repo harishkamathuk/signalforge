@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -126,7 +127,9 @@ def test_plotly_each_lane_including_unfilled_and_blocked(case: str) -> None:
 def test_real_streamlit_app_entry_path() -> None:
     from streamlit.testing.v1 import AppTest
 
-    app = AppTest.from_file("signalforge/explorer/app.py").run(timeout=90)
+    app = AppTest.from_file(
+        Path(__file__).resolve().parents[1] / "signalforge/explorer/app.py"
+    ).run(timeout=90)
     assert not app.exception
     assert "Fictional Backtest Explorer" in app.title[0].value
     assert len(app.radio) == 2
