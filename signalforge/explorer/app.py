@@ -87,8 +87,14 @@ def render(st: Any) -> None:
     st.set_page_config(page_title="SignalForge — Fictional Explorer",
                        layout="wide", initial_sidebar_state="expanded")
     st.title("SignalForge · Backtest Explorer")
-    st.warning("FICTIONAL TEST DATA ONLY · Modeled scenarios, not observed intraminute paths or executable trades.")
-    st.caption("No historical source access, indicator reconstruction, OOS queries, exports or external services.")
+    st.warning(
+        "FICTIONAL TEST DATA ONLY · Modeled scenarios, not observed intraminute "
+        "paths or executable trades."
+    )
+    st.caption(
+        "No historical source access, indicator reconstruction, OOS queries, "
+        "exports or external services."
+    )
     st.sidebar.header("One verified fictional decision")
     st.sidebar.text("Decision: " + DECISION_ID)
     st.sidebar.text("Completed candle: " + DECISION_END)
