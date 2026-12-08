@@ -155,7 +155,10 @@ def test_real_streamlit_app_all_four_lanes(case: str) -> None:
         if selected.membership == "BLOCKED":
             assert "Verified" in table["Causal blocker"].tolist()
         if selected.state == "EXPIRED":
-            assert "Unavailable / no fill" in str(table)
+            value = table.loc[
+                table["Scenario"] == f"{path} / {profile}", "Gross modeled R"
+            ].iloc[0]
+            assert value == "Unavailable / no fill"
 
 
 def test_closed_missing_levels_or_out_of_order_lifecycle_denied() -> None:
