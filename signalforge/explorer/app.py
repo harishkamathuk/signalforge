@@ -20,8 +20,8 @@ from signalforge.explorer.fictional import (
 
 def make_figure(candles: tuple[Candle, ...], lane: Lane) -> Any:
     """Construct a chart from *validated fictional* inputs only."""
-    import plotly.graph_objects as go  # type: ignore[import-not-found]
-    from plotly.subplots import make_subplots  # type: ignore[import-not-found]
+    import plotly.graph_objects as go  # type: ignore[import-untyped]
+    from plotly.subplots import make_subplots  # type: ignore[import-untyped]
 
     # Validate all four lane records at the source fixture boundary in main().
     figure = make_subplots(
@@ -142,7 +142,7 @@ def render(st: Any) -> None:
 
 
 def main() -> None:
-    import streamlit as st  # type: ignore[import-not-found]
+    import streamlit as st
     render(st)
 
 
