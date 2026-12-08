@@ -20,6 +20,10 @@ dependencies = [
 signalforge = "signalforge.cli:main"
 
 [project.optional-dependencies]
+explorer = [
+  "streamlit>=1.40,<2",
+  "plotly>=5.24,<7",
+]
 research = [
   "pyarrow>=18,<23",
 ]
