@@ -423,6 +423,28 @@ def test_real_main_rejects_forged_saved_byte_before_private_release(
     assert not disclosure.report_path().exists()
 
 
+
+@pytest.mark.parametrize("component", [
+    "strict-reference.json", "source-quality.json",
+    "scenario-result.json", "actionable-decisions.json",
+])
+def test_real_disclosure_caller_rejects_changed_authenticated_component(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], component: str,
+) -> None:
+    """No forged saved scientific input bypasses original detached T2 custody."""
+    root, _ = _fictional_saved_study(tmp_path, monkeypatch)
+    target = root / disclosure.NAMES[0] / component
+    target.write_bytes(target.read_bytes() + b"FORGED")
+    assert disclosure.main() == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "RELEASE_BLOCKED", "oos": "SEALED",
+        "execution_valid": False,
+    }
+    assert not disclosure.report_path().exists()
+
+
+
 def _cutoff_is_evidence(root: Path, name: str) -> dict[str, object]:
     """Independent saved-file read; do not substitute disclosure projection."""
     saved = _decode_canonical((root / name / "scenario-result.json").read_bytes())
