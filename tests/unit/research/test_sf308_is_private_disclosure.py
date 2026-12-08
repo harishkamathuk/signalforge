@@ -209,7 +209,7 @@ def test_fresh_release_requires_independent_real_owner_decision(
                     field + ": forged" if line.startswith(field + ": ") else line
                     for line in lines
                 ]
-                result["body"] = "\\n".join(lines)
+                result["body"] = "\n".join(lines)
                 # Even a self-adjusted digest cannot bypass the real semantic
                 # decision/revision check.
                 value["fresh_release_body_sha256"] = hashlib.sha256(
