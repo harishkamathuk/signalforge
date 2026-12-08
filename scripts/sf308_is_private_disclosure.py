@@ -11,6 +11,7 @@ import json
 import os
 import pwd
 import stat
+import urllib.request
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -75,12 +76,18 @@ ACCEPTED_MATRIX_SHA256 = (
 )
 STUDY = "SF308_HISTORICAL_IS_GROSS_R_V1"
 ATTEMPT = "sf308-protected-v2-365d-20261207-a1"
-SCHEMA = "sf308-is-owner-disclosure-authority-v2"
+SCHEMA = "sf308-is-owner-disclosure-authority-v3"
 ADMISSION_CONTRACT = "sf308-v2-saved-evidence-admission-v1"
 COR_DECISION = ("https://github.com/harishkamathuk/signalforge/issues/308"
                 "#issuecomment-7499677953")
-RECEIPT_SCHEMA = "sf308-private-is-release-receipt-v2"
-REPORT_SCHEMA = "sf308-private-owner-is-gross-r-v2"
+RECEIPT_SCHEMA = "sf308-private-is-release-receipt-v3"
+REPORT_SCHEMA = "sf308-private-owner-is-gross-r-v3"
+FRESH_RELEASE_MARKER = "APPROVE_SF308_PRIVATE_IS_RELEASE_V3"
+FRESH_RELEASE_FIELDS = frozenset(("decision", "disclosure_revision", "study_id",
+                                  "attempt_id", "scope", "admission_contract"))
+ORIGINAL_REPORT_SCHEMA = "scenario-result-v2"
+ORIGINAL_REPORT_CONTRACT = "sf283-contained-gross-r-v1"
+ORIGINAL_ADMISSION_IDENTITY = "SF308_HISTORICAL_V1"
 SCOPE = "RELEASE_FOUR_SCENARIO_IS_GROSS_ONLY"
 IS_START = datetime(2025, 10, 31, tzinfo=UTC)
 IS_END = datetime(2026, 7, 1, tzinfo=UTC)
@@ -142,6 +149,7 @@ ACCEPTED_ORIGINAL_SET_IDENTITIES: dict[str, dict[str, str]] = {
 AUTH_FIELDS = frozenset((
     "schema", "owner_decision", "metrics_decision",
     "admission_cor_decision", "fresh_release_decision",
+    "fresh_release_body_sha256",
     "review_accept_url", "review_evidence_sha256",
     "owner_uid", "recipient", "study_id", "attempt_id", "source_generation",
     "source_audit_sha256", "source_report_sha256", "source_dataset_sha256",
@@ -162,7 +170,7 @@ def _home() -> Path:
 
 def authority_path() -> Path:
     """Fixed independent T2 owner trust anchor, no caller-supplied location."""
-    return _home() / ".config" / "signalforge" / "sf308-v2-is-disclosure-authority.json"
+    return _home() / ".config" / "signalforge" / "sf308-v3-is-disclosure-authority.json"
 
 
 def evidence_path() -> Path:
@@ -182,6 +190,85 @@ def _private_owner_dir(path: Path) -> None:
         stat.S_ISDIR(item.st_mode)
         and stat.S_IMODE(item.st_mode) == 0o700
         and item.st_uid == os.getuid()
+    )
+
+
+def _github_json(url: str) -> dict[str, Any]:
+    """Fetch fixed public GitHub authority, never protected market or economic data.
+
+    No supplied URL is fetched directly; hosts and endpoints are hard-coded.
+    Outage, incomplete response or network failure denies release.
+    """
+    req = urllib.request.Request(
+        url, headers={"Accept": "application/vnd.github+json",
+                      "User-Agent": "signalforge-sf308-owner-release"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as response:
+        raw = response.read(65537)
+    _deny(len(raw) <= 65536)
+    record = json.loads(raw)
+    _deny(type(record) is dict)
+    return record
+
+
+def _authenticated_fresh_release(value: dict[str, Any], revision: str) -> None:
+    """Require a *real* later owner comment and merged PR at exact revision.
+
+    Nothing can activate this prior to an independent post-FIN 00 decision.
+    All decision fields must appear once in an actual GitHub comment, not
+    merely in a caller-controlled local URL or fabricated authority file.
+    """
+    url = value["fresh_release_decision"]
+    prefix = "https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-"
+    _deny(type(url) is str and url.startswith(prefix))
+    digits = url[len(prefix):]
+    _deny(digits.isascii() and digits.isdecimal()
+          and str(int(digits)) == digits)
+    _deny(url not in (OWNER_DECISION, METRICS_DECISION, COR_DECISION, REVIEW_ACCEPT))
+    comment = _github_json(
+        "https://api.github.com/repos/harishkamathuk/signalforge/issues/comments/"
+        + digits
+    )
+    _deny(
+        comment.get("html_url") == url
+        and comment.get("user", {}).get("login") == "harishkamathuk"
+        and type(comment.get("body")) is str
+    )
+    body = comment["body"]
+    _deny(
+        _hex(value["fresh_release_body_sha256"], 64)
+        and hashlib.sha256(body.encode("utf-8")).hexdigest()
+            == value["fresh_release_body_sha256"]
+    )
+    # An unrelated earlier owner comment, STOP, reviewer ACCEPT, fabricated
+    # comment or vague GO is never a usable fresh disclosure decision.
+    lines = body.splitlines()
+    found: dict[str, str] = {}
+    for line in lines:
+        if ": " not in line:
+            continue
+        key, item = line.split(": ", 1)
+        if key in FRESH_RELEASE_FIELDS:
+            _deny(key not in found and bool(item) and item == item.strip())
+            found[key] = item
+    _deny(set(found) == FRESH_RELEASE_FIELDS)
+    _deny(found == {
+        "decision": FRESH_RELEASE_MARKER,
+        "disclosure_revision": revision,
+        "study_id": STUDY,
+        "attempt_id": ATTEMPT,
+        "scope": SCOPE,
+        "admission_contract": ADMISSION_CONTRACT,
+    })
+    # Future decision is valid only if the corresponding correction was
+    # merged. Merely running an unmerged feature checkout is not enough.
+    pr = _github_json(
+        "https://api.github.com/repos/harishkamathuk/signalforge/pulls/333"
+    )
+    _deny(
+        pr.get("merged") is True
+        and pr.get("merge_commit_sha") == revision
+        and pr.get("base", {}).get("ref") == "develop"
     )
 
 
@@ -220,17 +307,10 @@ def _authority(revision: str) -> dict[str, Any]:
         value["review_accept_url"] == REVIEW_ACCEPT
         and value["review_evidence_sha256"] == REVIEW_ACCEPT_BODY_SHA256
     )
-    # A new, separate 00 post-FIN release decision must be authenticated
-    # independently by the trusted owner before this record is created.
-    # This URL is a T2 owner assertion, not online verification of GitHub.
-    fresh = value["fresh_release_decision"]
-    _deny(
-        type(fresh) is str
-        and fresh.startswith(
-            "https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-"
-        )
-        and fresh not in (OWNER_DECISION, METRICS_DECISION, COR_DECISION)
-    )
+    # Unlike the former prefix-only check, this verifies the real public
+    # GitHub owner decision and merge at this exact code revision.
+    # No future release comment is supplied or created by this implementation.
+    _authenticated_fresh_release(value, revision)
     # The trusted owner must separately read back that actual 04 ACCEPT in
     # GitHub before creating this record. A URL string is not GitHub proof.
     _deny(
@@ -550,6 +630,7 @@ def _project(
             "metrics_decision": METRICS_DECISION,
             "admission_cor_decision": COR_DECISION,
             "fresh_release_decision": approval["fresh_release_decision"],
+            "fresh_release_body_sha256": approval["fresh_release_body_sha256"],
             "review_accept_url": approval["review_accept_url"],
             "review_evidence_sha256": approval["review_evidence_sha256"],
         },
@@ -638,6 +719,8 @@ def _private_release() -> None:
         "owner_uid": os.getuid(),
         "authority_sha256": hashlib.sha256(canonical_bytes(approval)).hexdigest(),
         "science_admission_contract": ADMISSION_CONTRACT,
+        "fresh_release_decision": approval["fresh_release_decision"],
+        "fresh_release_body_sha256": approval["fresh_release_body_sha256"],
     }
     # Private staging is outside the immutable historical root. A failed
     # staged attempt stays quarantined and can never be retried automatically.
