@@ -365,3 +365,23 @@ def test_armed_stop_visible_without_invented_expiry_fill() -> None:
         shape.y0 == float(lane.stop)
         for shape in figure.layout.shapes
     )
+
+
+def test_positive_modeled_levels_and_is_view_hash_are_binding() -> None:
+    evidence = fixture("S02")
+    lane = evidence.lanes[0]
+    with pytest.raises(EvidenceError, match="INVALID_POSITIVE_MODELED_LEVEL"):
+        validate(replace(
+            evidence,
+            lanes=(replace(lane, stop=Decimal("-1")), *evidence.lanes[1:]),
+        ))
+    with pytest.raises(EvidenceError, match="NONFINITE_MODELED_R"):
+        validate(replace(
+            evidence,
+            lanes=(replace(lane, gross_r=Decimal("NaN")), *evidence.lanes[1:]),
+        ))
+    bar = evidence.candles[0]
+    # Internally valid OHLC with a different digest must not be displayed.
+    changed = replace(bar, volume=bar.volume + 1)
+    with pytest.raises(EvidenceError, match="CHANGED_IS_PROJECTION_IDENTITY"):
+        validate(replace(evidence, candles=(changed, *evidence.candles[1:])))
