@@ -6,6 +6,7 @@ is read. The existing scenario engine and completed-candle oracle own outcomes.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -133,9 +134,11 @@ class Example:
     configuration_identity: str
     candles: tuple[Candle, ...]
     lanes: tuple[Lane, ...]
+    oracle_identity: str
+    causal_memberships: tuple[tuple[str, str | None, str | None], ...]
 
 
-def _source(case: str) -> RawDiagnosticSource:
+def _source(case: str, *, perturb_fictional_oos: bool = False) -> RawDiagnosticSource:
     """Build only in-memory synthetic candles from a public repository fixture."""
     if case not in DECISION_CASES:
         raise EvidenceError("UNKNOWN_FICTIONAL_CASE")
@@ -157,6 +160,10 @@ def _source(case: str) -> RawDiagnosticSource:
             offset: ("100.2", "100.3", "100.15", "100.2")
             for offset in range(1256, 1266)
         })
+    if perturb_fictional_oos:
+        # Changes only public synthetic bars AFTER the fictional IS split.
+        # The decision oracle and selected IS projection must not change.
+        prices[SPLIT_OFFSET + 1] = ("102", "103", "101", "102.5")
     public = load_historical_bar_fixture(SOURCE_FILE)
     template = public.bars[0]
     instrument = InstrumentId("DELTA:BTCUSD")
@@ -257,11 +264,23 @@ def _lane(
     outcome = outcomes[0]
     if (
         outcome.terminal_event_bucket is None
-        or outcome.terminal_event_bucket >= split
+        or (
+            outcome.terminal_event_bucket >= split
+            and not (
+                outcome.state == "EXPIRED"
+                and outcome.reason == "VALIDITY_WINDOW_END"
+                and outcome.terminal_event_bucket == split
+            )
+        )
     ):
+        # Preserve the saved active state at split instead of inventing
+        # terminal economics or collapsing OPEN and ARMED into one label.
+        active_state = outcome.state if outcome.state in ("OPEN", "ARMED") else None
+        if active_state is None:
+            raise EvidenceError("UNSUPPORTED_CENSORED_STATE")
         return Lane(
-            scenario, "CREATED", local_id, None, None, "IS_RIGHT_CENSORED",
-            "TERMINAL_NOT_AVAILABLE_IN_IS",
+            scenario, "CREATED", local_id, None, None, "IS_CUTOFF_" + active_state,
+            "IS_CUTOFF_ACTIVE_" + active_state,
             Decimal("90490.4") if case in ("S01", "S02") else None,
             None, None, None, None, None, None,
             outcome.signal_interval_start, decision,
@@ -313,11 +332,18 @@ def validate(example: Example) -> None:
     """Fail closed for mixed windows, identities, candles and lifecycle contradictions."""
     if len(example.lanes) != 4 or tuple(x.scenario for x in example.lanes) != SCENARIOS:
         raise EvidenceError("INVALID_FOUR_LANE_SET")
-    if not example.source_identity or not example.configuration_identity:
-        raise EvidenceError("UNAUTHENTICATED_FICTIONAL_SOURCE")
+    for digest in (
+        example.source_identity,
+        example.configuration_identity,
+        example.oracle_identity,
+    ):
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            raise EvidenceError("UNAUTHENTICATED_FICTIONAL_SOURCE")
     if not example.decision_id or not example.candles:
         raise EvidenceError("MISSING_DECISION_OR_CANDLES")
     split = START + timedelta(minutes=SPLIT_OFFSET)
+    if len(example.causal_memberships) != len(SCENARIOS):
+        raise EvidenceError("MISSING_CAUSAL_ORACLE_MEMBERSHIP")
     previous: datetime | None = None
     for candle in example.candles:
         if (
@@ -325,6 +351,7 @@ def validate(example: Example) -> None:
             or candle.at.utcoffset() != timedelta(0)
             or not IS_START <= candle.at < IS_END
             or candle.at >= split
+            or candle.at.second != 0 or candle.at.microsecond != 0
             or (
                 previous is not None
                 and candle.at != previous + timedelta(minutes=1)
@@ -332,21 +359,31 @@ def validate(example: Example) -> None:
         ):
             raise EvidenceError("INCOMPLETE_CANDLE_SEQUENCE_OR_OOS")
         if (
-            candle.volume < 0
+            type(candle.volume) is not int or candle.volume < 0
             or not all(
                 value.is_finite()
                 for value in (candle.open, candle.high, candle.low, candle.close)
             )
+            or candle.low <= 0
             or candle.low > min(candle.open, candle.close)
             or candle.high < max(candle.open, candle.close)
         ):
             raise EvidenceError("INVALID_FICTIONAL_OHLCV")
         previous = candle.at
-    for lane in example.lanes:
+    all_candles = {bar.at: bar for bar in example.candles}
+    for lane, expected in zip(example.lanes, example.causal_memberships, strict=True):
+        if (
+            (lane.membership, lane.opportunity_id, lane.blocking_opportunity_id)
+            != expected
+        ):
+            raise EvidenceError("FORGED_CAUSAL_MEMBERSHIP")
         if (
             lane.signal_end.isoformat() != example.decision_id
             or lane.signal_end > split
-            or lane.signal_end < IS_START
+            or lane.signal_end <= IS_START
+            or lane.signal_end.second != 0
+            or lane.signal_end.microsecond != 0
+            or (lane.signal_end - START) % timedelta(minutes=5)
         ):
             raise EvidenceError("UNVERIFIED_DECISION_JOIN")
         if lane.membership == "BLOCKED":
@@ -374,7 +411,9 @@ def validate(example: Example) -> None:
         else:
             if lane.blocking_opportunity_id is not None or lane.blocking_state is not None:
                 raise EvidenceError("CREATED_HAS_BLOCKER")
-            if lane.state not in ("CLOSED", "EXPIRED", "IS_RIGHT_CENSORED"):
+            if lane.state not in (
+                "CLOSED", "EXPIRED", "IS_CUTOFF_OPEN", "IS_CUTOFF_ARMED",
+            ):
                 raise EvidenceError("UNKNOWN_CREATED_LIFECYCLE")
             if (
                 lane.signal_start is None
@@ -405,8 +444,8 @@ def validate(example: Example) -> None:
                 raise EvidenceError("CONTRADICTORY_CLOSED_LEVELS")
             if not lane.signal_end <= lane.entry_bucket <= lane.terminal_bucket:
                 raise EvidenceError("INVALID_ENTRY_TERMINAL_ORDER")
-        if lane.state == "IS_RIGHT_CENSORED" and (
-            lane.reason != "TERMINAL_NOT_AVAILABLE_IN_IS"
+        if lane.state in ("IS_CUTOFF_OPEN", "IS_CUTOFF_ARMED") and (
+            lane.reason != "IS_CUTOFF_ACTIVE_" + lane.state.removeprefix("IS_CUTOFF_")
             or lane.terminal_bucket is not None
             or lane.events or lane.trace_available
             or any(value is not None for value in (
@@ -415,6 +454,41 @@ def validate(example: Example) -> None:
             ))
         ):
             raise EvidenceError("INVALID_IS_RIGHT_CENSOR")
+        if lane.membership == "CREATED":
+            signal_buckets = [
+                lane.signal_end - timedelta(minutes=offset)
+                for offset in range(1, 6)
+            ]
+            if any(bucket not in all_candles for bucket in signal_buckets):
+                raise EvidenceError("INCOMPLETE_COMPLETED_SIGNAL_CANDLE")
+            if lane.signal_start != signal_buckets[-1]:
+                raise EvidenceError("WRONG_SIGNAL_START")
+            if lane.valid_until is not None and (
+                lane.valid_until <= lane.signal_end
+                or lane.valid_until.second != 0
+                or lane.valid_until.microsecond != 0
+            ):
+                raise EvidenceError("INVALID_VALIDITY_BOUNDARY")
+            if lane.entry_bucket is not None and lane.entry_bucket not in all_candles:
+                raise EvidenceError("ENTRY_BUCKET_NOT_DISPLAYED")
+            if lane.terminal_bucket is not None:
+                if (
+                    lane.terminal_bucket < lane.signal_end
+                    or lane.terminal_bucket > split
+                    or lane.terminal_bucket >= IS_END
+                    or (
+                        lane.terminal_bucket != split
+                        and lane.terminal_bucket not in all_candles
+                    )
+                    or (
+                        lane.terminal_bucket == split
+                        and not (
+                            lane.state == "EXPIRED"
+                            and lane.reason == "VALIDITY_WINDOW_END"
+                        )
+                    )
+                ):
+                    raise EvidenceError("INVALID_TERMINAL_BUCKET")
         if not lane.trace_available and lane.events:
             raise EvidenceError("UNATTRIBUTABLE_TRACE_PRESENT")
         previous_event: datetime | None = None
@@ -422,7 +496,10 @@ def validate(example: Example) -> None:
         for event in lane.events:
             bucket = event["bucket_start"]
             at = datetime.fromisoformat(bucket) if isinstance(bucket, str) else bucket
-            if at < lane.signal_end or at >= split or at >= IS_END:
+            if (
+                at < lane.signal_end or at >= split or at >= IS_END
+                or at not in all_candles or at.second or at.microsecond
+            ):
                 raise EvidenceError("EVENT_OUTSIDE_IS")
             if event["action"] not in ("ENTRY", "STOP", "TARGET", "INVALIDATION"):
                 raise EvidenceError("UNSUPPORTED_TRACE")
@@ -442,6 +519,12 @@ def validate(example: Example) -> None:
                 raise EvidenceError("INCOMPLETE_TRACE_PRICE")
             if event["ordering"] == "OBSERVED_OPEN" and origin != level:
                 raise EvidenceError("FORGED_OBSERVED_OPEN")
+            source_bar = all_candles[at]
+            if (
+                level < source_bar.low or level > source_bar.high
+                or (event["ordering"] == "OBSERVED_OPEN" and level != source_bar.open)
+            ):
+                raise EvidenceError("TRACE_CROSSING_OUTSIDE_CANDLE")
             actions.append(str(event["action"]))
         if lane.trace_available and lane.state == "CLOSED" and (
             actions.count("ENTRY") != 1 or actions.count(lane.reason) != 1
@@ -450,14 +533,24 @@ def validate(example: Example) -> None:
             raise EvidenceError("CONTRADICTORY_CLOSED_TRACE")
         if lane.trace_available and lane.state == "EXPIRED" and "ENTRY" in actions:
             raise EvidenceError("EXPIRED_HAS_ENTRY_TRACE")
+        if lane.trace_available and lane.state == "CLOSED":
+            entries = [event for event in lane.events if event["action"] == "ENTRY"]
+            terminals = [
+                event for event in lane.events if event["action"] == lane.reason
+            ]
+            if (
+                datetime.fromisoformat(entries[0]["bucket_start"]) != lane.entry_bucket
+                or datetime.fromisoformat(terminals[0]["bucket_start"])
+                != lane.terminal_bucket
+            ):
+                raise EvidenceError("TRACE_BUCKET_MISMATCH")
 
 
-@lru_cache(maxsize=3)
-def fixture(case: str = "S02") -> Example:
+def _build(case: str, *, perturb_fictional_oos: bool = False) -> Example:
     """Build and verify fictional source/decision through existing runner and oracle."""
     if case not in DECISION_CASES:
         raise EvidenceError("UNKNOWN_FICTIONAL_CASE")
-    source = _source(case)
+    source = _source(case, perturb_fictional_oos=perturb_fictional_oos)
     request = _request(source, case)
     signals = (251, 252) if case == "F1" else (251,)
     registry = StrategyRegistry((
@@ -521,9 +614,49 @@ def fixture(case: str = "S02") -> Example:
         if begin <= bar.interval.start < end
         and IS_START <= bar.interval.start < IS_END
     )
+    from signalforge.config.canonical import canonical_config_json
+
+    # A digest of permitted IS-only presentation rows, not the underlying
+    # mixed-window source dataset identity (which depends on fictional OOS).
+    projection_digest = sha256(canonical_config_json({
+        "domain": "sf335-fictional-is-view-v1",
+        "decision": identity,
+        "candles": [
+            (bar.at.isoformat(), str(bar.open), str(bar.high), str(bar.low),
+             str(bar.close), bar.volume)
+            for bar in candles
+        ],
+    }).encode("utf-8")).hexdigest()
     evidence = Example(
-        case, identity, str(oracle["source_content_hash"]),
+        case, identity, projection_digest,
         str(oracle["strategy_config_hash"]), candles, lanes,
+        str(oracle["oracle_id"]),
+        tuple(
+            (lane.membership, lane.opportunity_id, lane.blocking_opportunity_id)
+            for lane in lanes
+        ),
     )
     validate(evidence)
     return evidence
+
+
+@lru_cache(maxsize=3)
+def fixture(case: str = "S02") -> Example:
+    return _build(case)
+
+
+def fictional_oos_noninterference(case: str = "S02") -> bool:
+    """Re-run *only fictional* post-split suffix and compare permitted IS view.
+
+    Mixed-window oracle and full-source digest may change, but they must
+    never appear in the returned IS view or its chart.
+    """
+    original = fixture(case)
+    changed = _build(case, perturb_fictional_oos=True)
+    return (
+        original.decision_id == changed.decision_id
+        and original.source_identity == changed.source_identity
+        and original.configuration_identity == changed.configuration_identity
+        and original.candles == changed.candles
+        and original.lanes == changed.lanes
+    )
