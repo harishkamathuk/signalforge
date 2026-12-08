@@ -136,7 +136,9 @@ class Example:
     candles: tuple[Candle, ...]
     lanes: tuple[Lane, ...]
     oracle_identity: str
-    causal_memberships: tuple[tuple[str, str | None, str | None], ...]
+    causal_memberships: tuple[
+        tuple[str, str | None, str | None, str | None], ...
+    ]
 
 
 def _source(case: str, *, perturb_fictional_oos: bool = False) -> RawDiagnosticSource:
@@ -276,9 +278,11 @@ def _lane(
     ):
         # Preserve the saved active state at split instead of inventing
         # terminal economics or collapsing OPEN and ARMED into one label.
-        active_state = outcome.state if outcome.state in ("OPEN", "ARMED") else None
-        if active_state is None:
-            raise EvidenceError("UNSUPPORTED_CENSORED_STATE")
+        active_state = (
+            "OPEN"
+            if outcome.entry_bucket is not None and outcome.entry_bucket < split
+            else "ARMED"
+        )
         return Lane(
             scenario, "CREATED", local_id, None, None, "IS_CUTOFF_" + active_state,
             "IS_CUTOFF_ACTIVE_" + active_state,
@@ -374,8 +378,8 @@ def validate(example: Example) -> None:
     all_candles = {bar.at: bar for bar in example.candles}
     for lane, expected in zip(example.lanes, example.causal_memberships, strict=True):
         if (
-            (lane.membership, lane.opportunity_id, lane.blocking_opportunity_id)
-            != expected
+            (lane.membership, lane.opportunity_id, lane.blocking_opportunity_id,
+             lane.blocking_state) != expected
         ):
             raise EvidenceError("FORGED_CAUSAL_MEMBERSHIP")
         if (
@@ -631,11 +635,20 @@ def _build(case: str, *, perturb_fictional_oos: bool = False) -> Example:
         str(oracle["strategy_config_hash"]), candles, lanes,
         str(oracle["oracle_id"]),
         tuple(
-            (status, local_id if status == "CREATED" else None,
-             local_id if status == "BLOCKED" else None)
-            for status, local_id in (
-                ledger[identity][scenario] for scenario in SCENARIOS
+            (
+                ledger[identity][scenario][0],
+                ledger[identity][scenario][1]
+                if ledger[identity][scenario][0] == "CREATED" else None,
+                ledger[identity][scenario][1]
+                if ledger[identity][scenario][0] == "BLOCKED" else None,
+                next((
+                    item.blocking_state
+                    for item in results[scenario].blocked_decisions
+                    if item.interval_end == decision
+                ), None)
+                if ledger[identity][scenario][0] == "BLOCKED" else None,
             )
+            for scenario in SCENARIOS
         ),
     )
     validate(evidence)
