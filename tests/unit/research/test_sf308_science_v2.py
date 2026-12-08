@@ -114,7 +114,7 @@ def test_scenario_v2_saved_gate_preserves_all_non_strict_science_checks(
         envelope["scenario_result_id"] = config_hash({
             "domain": "scenario-result-v2", "result": result,
         })
-        evidence["saved_result"] = (canonical_config_json(envelope) + "\\n").encode()
+        evidence["saved_result"] = (canonical_config_json(envelope) + "\n").encode()
     with pytest.raises(EvidenceBlocked):
         verify_scenario_v2_saved_structure(
             evidence["saved_result"],
