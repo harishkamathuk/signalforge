@@ -8,16 +8,21 @@ from decimal import Decimal
 import pytest
 
 from signalforge.explorer.fictional import (
-    DECISION_ID, EvidenceError, Event, SCENARIOS, fixture, validate,
+    DECISION_ID,
+    SCENARIOS,
+    Event,
+    EvidenceError,
+    fixture,
+    validate,
 )
 
 
 def test_four_lane_one_decision_end_to_end():
     candles, lanes = fixture()
     assert len(candles) == 7
-    assert tuple(l.scenario for l in lanes) == SCENARIOS
-    assert {l.decision_id for l in lanes} == {DECISION_ID}
-    assert [(l.membership, l.state) for l in lanes] == [
+    assert tuple(item.scenario for item in lanes) == SCENARIOS
+    assert {item.decision_id for item in lanes} == {DECISION_ID}
+    assert [(item.membership, item.state) for item in lanes] == [
         ("CREATED", "CLOSED"), ("CREATED", "CLOSED"),
         ("BLOCKED", "BLOCKED"), ("CREATED", "EXPIRED"),
     ]
@@ -25,7 +30,7 @@ def test_four_lane_one_decision_end_to_end():
     assert [event.action for event in lanes[1].events] == ["ENTRY", "STOP"]
     assert lanes[2].events == ()
     assert [event.action for event in lanes[3].events] == ["EXPIRY"]
-    assert all(l.opportunity_id != DECISION_ID for l in lanes)
+    assert all(item.opportunity_id != DECISION_ID for item in lanes)
 
 
 def test_ambiguous_candle_has_both_stop_and_target_but_distinct_modeled_outcomes():
@@ -112,6 +117,7 @@ def test_ui_entry_path_uses_same_fixture_and_plotly_candles():
 
 def test_no_external_input_entry_points():
     import inspect
+
     from signalforge.explorer import app, fictional
     assert tuple(inspect.signature(app.main).parameters) == ()
     assert tuple(inspect.signature(fictional.fixture).parameters) == ()
