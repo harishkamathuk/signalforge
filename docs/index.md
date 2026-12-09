@@ -8,6 +8,8 @@ Start with [Getting Started](getting-started.md) to install SignalForge and run 
 
 ## Traders and researchers
 
+Start with the [Trader and Research Guide](trader-research-guide.md) to choose a workflow, compare two synthetic runs and interpret a trade.
+
 - [Replay CLI](replay-cli.md): replay historical market events.
 - [Research CLI](research-cli.md): run an explicit multi-instrument experiment and understand gross metrics.
 - [Research orchestration and analytics](api/research-orchestration.md): metric definitions and provenance.
@@ -17,6 +19,8 @@ Start with [Getting Started](getting-started.md) to install SignalForge and run 
 Synthetic examples demonstrate software behaviour, not profitability or suitability for real capital. Specialist research requires separate qualification and authorisation.
 
 ## Operators
+
+Start with the [Operator Guide](operator-guide.md) to check PAPER readiness, monitoring and recovery boundaries before using the runbook.
 
 - [Live PAPER operator](live-paper-operations.md): prerequisites, preparation, startup, recovery and shutdown for one configured NSE cash equity.
 - [OpenAlgo integration](openalgo-integration.md): market-data connection and safety boundary.

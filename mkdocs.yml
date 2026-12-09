@@ -7,6 +7,9 @@ nav:
   - Home: index.md
   - Getting Started: getting-started.md
   - Capabilities: capabilities.md
+  - User Guides:
+      - Trader and Research Guide: trader-research-guide.md
+      - Operator Guide: operator-guide.md
   - Engineering Definition of Done: engineering-definition-of-done.md
   - Python Documentation Standard: python-documentation-standard.md
   - Engineering Guides:

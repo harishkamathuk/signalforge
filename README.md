@@ -38,6 +38,8 @@ See [architecture decisions](docs/architecture/decisions/) and [historical execu
 
 - [Documentation home](docs/index.md): choose a guide by task.
 - [Capability reference](docs/capabilities.md): availability, evidence and limitations.
+- [Trader and Research Guide](docs/trader-research-guide.md) for choosing a workflow, configuring an experiment and reading results.
+- [Operator Guide](docs/operator-guide.md) for live PAPER prerequisites and stop conditions.
 - [Replay CLI](docs/replay-cli.md) and [Research CLI](docs/research-cli.md): historical inputs and outputs.
 - [Live PAPER operator](docs/live-paper-operations.md): prerequisites and operational restrictions.
 - [Engineering Definition of Done](docs/engineering-definition-of-done.md) and [Python documentation standard](docs/python-documentation-standard.md): development requirements.
