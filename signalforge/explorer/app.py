@@ -15,7 +15,6 @@ from signalforge.explorer.fictional import (
 
 
 def armed_overlay_end(
-    signal_end: Any,
     entry_bucket: Any,
     terminal_bucket_end: Any,
     valid_until: Any,
@@ -74,7 +73,7 @@ def make_figure(example: Example, lane: Lane) -> Any:
     # ARMED ceases at the modeled entry *minute bucket*. We cannot
     # infer an intraminute crossing instant from completed one-minute bars.
     armed_end = armed_overlay_end(
-        lane.signal_end, lane.entry_bucket, bucket_end,
+        lane.entry_bucket, bucket_end,
         lane.valid_until, last_candle_end,
     )
     for name, value, color in (
