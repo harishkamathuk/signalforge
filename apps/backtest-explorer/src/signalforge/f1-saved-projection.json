@@ -1,0 +1,42 @@
+{
+  "schema": "signalforge-explorer-fictional-v1",
+  "decision_end": "2026-01-15T14:15:00+00:00",
+  "lanes": {
+    "REFERENCE_RAW": {
+      "BTC_OHLC_PATH_V1": {
+        "state": "EXPIRED",
+        "reason": "VALIDITY_WINDOW_END",
+        "terminal_bucket": "2026-01-15T14:30:00+00:00",
+        "entry_bucket": null,
+        "exit_bucket": null,
+        "entry_price": null,
+        "modeled_stop_price": null,
+        "modeled_target_price": null,
+        "exit_price": null,
+        "r": null
+      },
+      "BTC_OLHC_PATH_V1": {
+        "state": "EXPIRED",
+        "reason": "VALIDITY_WINDOW_END",
+        "terminal_bucket": "2026-01-15T14:30:00+00:00",
+        "entry_bucket": null,
+        "exit_bucket": null,
+        "entry_price": null,
+        "modeled_stop_price": null,
+        "modeled_target_price": null,
+        "exit_price": null,
+        "r": null
+      }
+    },
+    "ADVERSE_RAW": {
+      "BTC_OHLC_PATH_V1": {
+        "state": "BLOCKED",
+        "blocking_state": "OPEN"
+      },
+      "BTC_OLHC_PATH_V1": {
+        "state": "BLOCKED",
+        "blocking_state": "OPEN"
+      }
+    }
+  }
+}
