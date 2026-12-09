@@ -14,59 +14,7 @@ The [capability reference](docs/capabilities.md) separates implemented features,
 
 ## First example backtest
 
-The example needs a checkout of the default `develop` branch and an installed SignalForge command. Python 3.12 or later is required. If you already have a working installation, run this from the repository root:
-
-```bash
-signalforge research run --experiment examples/research/golden-experiment.json
-```
-
-### Temporary developer setup (Linux/WSL)
-
-If you do not yet have SignalForge installed, the following candidate setup uses the full dependency set installed by continuous integration (CI) on Ubuntu with Python 3.12. It installs extra development, documentation and research tools; it is not the minimal trader installation.
-
-```bash
-git clone https://github.com/harishkamathuk/signalforge.git
-cd signalforge
-git switch develop
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[dev,docs,research]'
-signalforge research run --experiment examples/research/golden-experiment.json
-```
-
-This developer setup is not an independently verified clean-room installation tutorial. The minimal dependency set, environment requirements and onboarding time remain to be verified in [#339](https://github.com/harishkamathuk/signalforge/issues/339). The supplied example uses repository fixtures rather than private data or live market input. Do not configure broker credentials for this example.
-
-See the [Research CLI guide](docs/research-cli.md) for the experiment format, output and error handling.
-
-## Understanding the results
-
-The golden experiment uses two fictional NSE-style instruments with identical synthetic inputs (302 events each over four sessions). Existing automated tests assert these results:
-
-| Metric | Expected fixture result |
-| --- | --- |
-| Completed simulated trades | 2 |
-| Winning simulated trades | 2 |
-| Aggregate gross P&L | 4 |
-| Average realised R | Approximately 0.667 |
-| Profit factor | Undefined (no losing trades) |
-
-R expresses a trade's realised outcome relative to its initial risk. Gross P&L excludes brokerage, taxes and other trading costs. The command writes machine-readable JSON to the terminal, not a graphical report. Find the following fields inside the `analytics` object. This is an expected excerpt derived from the tests and serializer, not a newly captured execution:
-
-```json
-{
-  "analytics": {
-    "realised_trade_count": 2,
-    "wins": 2,
-    "gross_pnl": "4",
-    "expectancy_r": "0.6666666666666666666666666667",
-    "profit_factor": null
-  }
-}
-```
-
-Decimal economic values are strings; `null` means undefined. The complete result also includes experiment, dataset, run and trade identities so equivalent inputs can be compared reproducibly.
-
-These are synthetic test expectations, not observed market returns, independent instrument performance, portfolio diversification or evidence of profitability. See [metric definitions](docs/api/research-orchestration.md) and the [golden reproducibility test](tests/integration/research/test_research_cli_golden.py).
+Follow [Getting Started](docs/getting-started.md) to install SignalForge in an isolated Python environment, run the supplied synthetic research experiment and interpret the JSON output.
 
 ## Supported strategies
 

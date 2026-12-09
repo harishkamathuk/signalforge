@@ -4,7 +4,7 @@ SignalForge is a Python framework for reproducible trading strategy research, ba
 
 ## New users
 
-Start with the [project README](https://github.com/harishkamathuk/signalforge/blob/develop/README.md) for the first example, then check the [capability reference](capabilities.md) for current availability and limitations. The [Research CLI guide](research-cli.md) explains the supplied synthetic experiment and its JSON results. A clean-room installation tutorial is tracked in [#339](https://github.com/harishkamathuk/signalforge/issues/339).
+Start with [Getting Started](getting-started.md) to install SignalForge and run your first synthetic backtest. See the [capability reference](capabilities.md) for current availability and limitations.
 
 ## Traders and researchers
 
