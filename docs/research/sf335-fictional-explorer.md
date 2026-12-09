@@ -203,6 +203,26 @@ records must be authenticated and projected **inside a separately
 owner-approved trusted boundary** before being supplied to UI code.
 The current code implements no such authentic adapter or permission.
 
+**R04 authentication authority boundary:** Original scenario containers can
+contain mixed IS/OOS records. A future trusted local process may authenticate
+the original mixed-window container bytes, receipt chain, source identity and
+mandatory custody evidence **only after a separate explicit Conversation 00
+owner decision grants that specific internal access**. That authentication
+step is not an application data feed: mixed-window container rows, summaries,
+hashes, filenames, counts, identifiers, metadata, exceptions or indirect OOS
+proxies are prohibited from all application-facing outputs. The trusted
+component must produce only a separately verified, explicitly allowlisted,
+bounded IS projection and must fail closed before any browser/cache/log
+response if the boundary cannot be proven. This proposed contract is
+**not a grant**, and the fictional prototype implements **no** authentic
+reader, authenticator, original-file traversal or access escalation.
+
+The R04 fictional test uses a registered OPEN-at-split F1 case: changing only
+one fabricated post-split candle must produce a **genuinely different saved
+post-split modeled outcome** while the IS decision, pre-split bars, cutoff
+status, null terminal economics and display-safe presentation binding remain
+identical. No authentic market or historical OOS evidence is involved.
+
 **Authority status:** reserved for a separate 00 owner decision. This
 prototype does not implement the authentic adapter or access protected
 source/report files.
