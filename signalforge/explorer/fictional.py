@@ -141,7 +141,11 @@ class Example:
     ]
 
 
-def _source(case: str, *, perturb_fictional_oos: bool = False) -> RawDiagnosticSource:
+def _source(
+    case: str, *,
+    perturb_fictional_oos: bool = False,
+    perturb_at_offset: int = SPLIT_OFFSET + 1,
+) -> RawDiagnosticSource:
     """Build only in-memory synthetic candles from a public repository fixture."""
     if case not in DECISION_CASES:
         raise EvidenceError("UNKNOWN_FICTIONAL_CASE")
@@ -166,7 +170,10 @@ def _source(case: str, *, perturb_fictional_oos: bool = False) -> RawDiagnosticS
     if perturb_fictional_oos:
         # Changes only public synthetic bars AFTER the fictional IS split.
         # The decision oracle and selected IS projection must not change.
-        prices[SPLIT_OFFSET + 1] = ("102", "103", "101", "102.5")
+        prices[perturb_at_offset] = (
+            ("100.2", "150", "50", "100.2")
+            if case == "F1" else ("102", "103", "101", "102.5")
+        )
     public = load_historical_bar_fixture(SOURCE_FILE)
     template = public.bars[0]
     instrument = InstrumentId("DELTA:BTCUSD")
@@ -707,3 +714,108 @@ def fictional_oos_noninterference(case: str = "S02") -> bool:
         and original.candles == changed.candles
         and presented_lanes(original) == presented_lanes(changed)
     )
+
+
+def fictional_active_split_noninterference() -> dict[str, object]:
+    """F1 synthetic-only OPEN-at-split counterfactual, never historical data.
+
+    Runs the existing research engine for the same fictional IS prefix, then
+    changes a strictly post-split bar. The actual post-split outcome must
+    change while the permitted IS view (not private run IDs) stays identical.
+    """
+    split = START + timedelta(minutes=1260)
+    decision = START + timedelta(minutes=1255)
+    from signalforge.config.identity import config_hash
+
+    registry = StrategyRegistry((
+        StrategyRegistration(
+            SELECTION.strategy_id, SELECTION.strategy_version,
+            lambda params: _SyntheticSignal((251,)),
+        ),
+    ))
+    views: list[dict[str, object]] = []
+    outcomes: list[tuple[object, ...]] = []
+    for changed in (False, True):
+        source = _source(
+            "F1", perturb_fictional_oos=changed, perturb_at_offset=1261,
+        )
+        request = replace(
+            _request(source, "F1"),
+            oos_start=split,
+            assumptions=ScenarioAssumptionSet.btc_ohlc_path_v1(),
+            profile=HistoricalExecutionAssumptionProfile.adverse_raw(),
+        )
+        result = ScenarioResearchRunner(registry=registry).run_verified(request)
+        if result.failure is not None or result.unsupported or not result.replay_verified:
+            raise EvidenceError("UNQUALIFIED_ACTIVE_SPLIT_FIXTURE")
+        matches = [
+            item for item in result.outcomes
+            if item.signal_interval_end == decision
+        ]
+        if len(matches) != 1:
+            raise EvidenceError("INCOMPLETE_ACTIVE_SPLIT_OUTCOME")
+        outcome = matches[0]
+        lane = _lane(
+            result, ("CREATED", outcome.opportunity_id),
+            decision, split, SCENARIOS[2], "F1",
+        )
+        if lane.state != "IS_CUTOFF_OPEN":
+            raise EvidenceError("EXPECTED_OPEN_AT_SPLIT")
+        if any(value is not None for value in (
+            lane.entry, lane.stop, lane.target, lane.exit, lane.gross_r,
+            lane.entry_bucket, lane.terminal_bucket,
+        )):
+            raise EvidenceError("CUTOFF_TERMINAL_ECONOMICS_EXPOSED")
+        candles = tuple(
+            Candle(
+                bar.interval.start, bar.open.value, bar.high.value,
+                bar.low.value, bar.close.value, bar.volume,
+            )
+            for bar in source.dataset.bars
+            if decision - timedelta(minutes=5) <= bar.interval.start < split
+        )
+        # Only public fictional pre-split candle inputs and static selection
+        # determine this presentation ID. It cannot encode the suffix.
+        presentation_id = config_hash({
+            "domain": "sf335-f1-open-is-view-v1",
+            "decision": decision.isoformat(),
+            "candles": tuple(
+                (bar.at.isoformat(), str(bar.open), str(bar.high),
+                 str(bar.low), str(bar.close), bar.volume)
+                for bar in candles
+            ),
+        })
+        views.append({
+            "decision": decision.isoformat(),
+            "scenario": SCENARIOS[2],
+            "state": lane.state,
+            "reason": lane.reason,
+            "membership": lane.membership,
+            "entry": lane.entry,
+            "stop": lane.stop,
+            "target": lane.target,
+            "exit": lane.exit,
+            "gross_r": lane.gross_r,
+            "presentation_id": presentation_id,
+            "candles": candles,
+        })
+        outcomes.append((
+            outcome.state, outcome.reason, outcome.exit_price,
+            outcome.r, outcome.terminal_event_bucket,
+        ))
+    if outcomes[0] == outcomes[1]:
+        raise EvidenceError("POST_SPLIT_OUTCOMES_NOT_DIFFERENT")
+    if views[0] != views[1]:
+        raise EvidenceError("POST_SPLIT_AFFECTED_PERMITTED_IS_VIEW")
+    return {
+        "post_split_outcomes_differ": outcomes[0] != outcomes[1],
+        "permitted_is_views_identical": views[0] == views[1],
+        "at_split_state": views[0]["state"],
+        "presentation_id_stable": (
+            views[0]["presentation_id"] == views[1]["presentation_id"]
+        ),
+        "null_terminal_economics": all(
+            views[0][name] is None
+            for name in ("entry", "stop", "target", "exit", "gross_r")
+        ),
+    }
