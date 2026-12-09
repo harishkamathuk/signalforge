@@ -57,8 +57,10 @@ def make_figure(example: Example, lane: Lane) -> Any:
         and lane.reason != "VALIDITY_WINDOW_END"
         else lane.terminal_bucket
     )
+    # ARMED ceases at the modeled entry *minute bucket*. We cannot
+    # infer an intraminute crossing instant from completed one-minute bars.
     armed_end = min(
-        bucket_end or lane.valid_until or last_candle_end,
+        lane.entry_bucket or bucket_end or lane.valid_until or last_candle_end,
         last_candle_end,
     )
     for name, value, color in (
