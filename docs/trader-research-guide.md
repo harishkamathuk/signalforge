@@ -108,8 +108,9 @@ session policy.
 | `realised_pnl`, `realised_r` | Gross profit is (156.7 − 156.5) × 10 = 2. The result is 2 ÷ 3, about 0.667 R, where one R is the trade's initial risk. |
 
 Qualification means a completed-candle evaluation met the strategy's signal
-conditions. An actionable decision also passes the runtime checks for arming
-a setup. A setup can expire or be invalidated before entry. A modelled fill
+conditions. An actionable decision also passes the evaluation guards, but a new setup is
+created only if lifecycle rules permit it; an existing ARMED setup or OPEN trade
+can block creation. A setup can expire or be invalidated before entry. A modelled fill
 can still be rejected by position checks, for example if risk is non-positive.
 An accepted entry opens a trade. A realised exit closes it. If the source ends
 with a trade open, the row stays open without realised values.
