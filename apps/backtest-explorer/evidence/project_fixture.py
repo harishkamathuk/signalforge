@@ -35,6 +35,11 @@ PROFILES = {
     "ADVERSE_RAW": HistoricalExecutionAssumptionProfile.adverse_raw(),
 }
 MAX_DOCUMENT_BYTES = 256 * 1024
+FIXTURE_CASES = {
+    "synthetic-atlas-s02": "S02",
+    "synthetic-atlas-s01": "S01",
+    "synthetic-atlas-f1": "F1",
+}
 
 # The browser receives only these fixed reason codes, never arbitrary saved text.
 TERMINAL_REASONS = {
@@ -64,7 +69,7 @@ def _fixture_id(value: object) -> bool:
 
 def _bucket(value: object) -> datetime:
     bucket = _utc(value)
-    _require(IS_START <= bucket < IS_END)
+    _require(value == bucket.isoformat() and IS_START <= bucket < IS_END)
     return bucket
 
 
@@ -111,9 +116,14 @@ def _result(raw: bytes, path: str, profile: str, oracle: dict[str, Any]) -> dict
     # This fixture path accepts a pre-bounded slice only. It never scans a
     # historical mixed-window container to find the rows eligible for display.
     for row in _items(result.get("outcomes"), "outcomes"):
+        start = _bucket(row.get("signal_interval_start"))
+        end = _bucket(row.get("signal_interval_end"))
+        _require(
+            row.get("certainty") == "SCENARIO_CONDITIONED"
+            and end.minute % 5 == 0
+            and end - start == timedelta(minutes=5)
+        )
         for field in (
-            "signal_interval_start",
-            "signal_interval_end",
             "entry_bucket",
             "exit_bucket",
             "attempted_entry_bucket",
@@ -126,21 +136,31 @@ def _result(raw: bytes, path: str, profile: str, oracle: dict[str, Any]) -> dict
     for row in _items(result.get("blocked_decisions"), "blocked_decisions"):
         _bucket(row.get("interval_start"))
         _bucket(row.get("interval_end"))
-    _require(result.get("trace") == [] and result.get("oos_observed") == 0)
+    _require(
+        result.get("trace") == []
+        and type(result.get("oos_observed")) is int
+        and result["oos_observed"] == 0
+    )
     return result
 
 
 def _project_lane(
-    result: dict[str, Any], decision: datetime, cause: tuple[str, str | None]
+    result: dict[str, Any], decision: datetime, cause: tuple[str, str | None], profile: str
 ) -> dict[str, object]:
     membership, opportunity = cause
     if membership == "BLOCKED":
         blocked = next(
             row for row in result["blocked_decisions"] if _utc(row["interval_end"]) == decision
         )
-        return {"state": "BLOCKED", "blocking_state": blocked["blocking_state"]}
+        return {
+            "membership": membership,
+            "state": "BLOCKED",
+            "reason": "ACTIVE_SETUP_BLOCKED",
+            "blocking_state": blocked["blocking_state"],
+        }
     row = next(row for row in result["outcomes"] if row["opportunity_id"] == opportunity)
     state, reason = row["state"], row["reason"]
+    _require(row.get("certainty") == "SCENARIO_CONDITIONED")
     _require(reason in TERMINAL_REASONS.get(state, set()))
     start = _bucket(row.get("signal_interval_start"))
     terminal = _bucket(row.get("terminal_event_bucket"))
@@ -152,21 +172,40 @@ def _project_lane(
     if state == "CLOSED":
         entry, exit_ = _bucket(row.get("entry_bucket")), _bucket(row.get("exit_bucket"))
         _require(decision <= entry <= exit_ == terminal)
-        _require(
-            row["entry_price"] is not None
-            and row["exit_price"] is not None
-            and row["r"] is not None
-        )
+        # Complete saved economics are mandatory even when this view withholds
+        # adverse numbers. That distinction prevents a partial CLOSED row passing.
+        entry_price, stop, target, exit_price = (_number(row[field]) for field in PRICE_FIELDS)
+        gross_r = _number(row["r"])
+        # Constrain presentation-size decimals before fixed-point formatting.
+        for number in (entry_price, stop, target, exit_price, gross_r):
+            _require(len(number.as_tuple().digits) <= 40 and abs(number.adjusted()) <= 40)
+        _require(stop < entry_price < target)
+        if reason == "TARGET":
+            _require(exit_price > entry_price and gross_r > 0)
+            if profile == "REFERENCE_RAW":
+                _require(exit_price == target)
+        else:
+            _require(exit_price <= stop and gross_r < 0)
+            if profile == "REFERENCE_RAW":
+                _require(exit_price == stop)
     else:
         _require(all(row[k] is None for k in (*PRICE_FIELDS, "entry_bucket", "exit_bucket", "r")))
+        _require(row.get("attempted_entry_bucket") is None)
+    disclose = state == "CLOSED" and profile == "REFERENCE_RAW"
     return {
+        "membership": membership,
         "state": state,
         "reason": reason,
         "terminal_bucket": terminal.isoformat(),
         "entry_bucket": row["entry_bucket"],
         "exit_bucket": row["exit_bucket"],
+        "economics": "SAVED"
+        if disclose
+        else "WITHHELD_ADVERSE"
+        if state == "CLOSED"
+        else "NO_FILL",
         **{
-            key: None if row[key] is None else str(_number(row[key]))
+            key: format(_number(row[key]), "f") if disclose else None
             for key in (*PRICE_FIELDS, "r")
         },
     }
@@ -190,11 +229,24 @@ def project_fictional_decision(
             and _utc(oracle["oos_start"]) == IS_END
             and oracle_id == config_hash({"domain": ORACLE_SCHEMA, "evidence": oracle})
         )
+        case = FIXTURE_CASES[oracle["synthetic_fixture_identity"]]
+        for field in (
+            "source_dataset_id",
+            "source_content_hash",
+            "strategy_id",
+            "strategy_version",
+            "strategy_config_hash",
+            "engine_calculation_version",
+            "repository_revision",
+        ):
+            _require(isinstance(oracle[field], str) and bool(oracle[field]))
         end = _bucket(decision_end.isoformat())
         _require(end.minute % 5 == 0 and end - timedelta(minutes=5) >= IS_START)
         actionable = oracle["actionable_5m_decision_ends"]
         _require(type(actionable) is list and all(isinstance(value, str) for value in actionable))
-        decisions = {_bucket(value).isoformat() for value in actionable}
+        buckets = [_bucket(value) for value in actionable]
+        _require(all(bucket.minute % 5 == 0 and bucket > IS_START for bucket in buckets))
+        decisions = {bucket.isoformat() for bucket in buckets}
         key = end.isoformat()
         _require(len(decisions) == len(actionable) and key in decisions)
         _require(set(saved_results) == {(p, f) for p in PATHS for f in PROFILES})
@@ -203,11 +255,15 @@ def project_fictional_decision(
             key
         ]
         return {
-            "schema": "signalforge-explorer-fictional-v1",
+            "schema": "signalforge-explorer-fictional-v2",
+            "provenance": "FICTIONAL_CANONICAL_PROJECTION",
+            "case_id": case,
+            "certainty": "SCENARIO_CONDITIONED",
+            "execution_valid": False,
             "decision_end": key,
             "lanes": {
                 profile: {
-                    path: _project_lane(lanes[path, profile], end, causes[path, profile])
+                    path: _project_lane(lanes[path, profile], end, causes[path, profile], profile)
                     for path in PATHS
                 }
                 for profile in PROFILES

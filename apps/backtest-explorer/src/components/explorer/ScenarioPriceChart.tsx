@@ -51,7 +51,10 @@ type ChartEvent = ModeledEvent & { bucketIndex: number; marker: NonNullable<Mode
 
 function hasMarker(event: ModeledEvent): event is ChartEvent {
   return event.bucketIndex !== null && event.marker !== undefined
-    && (event.marker !== "crossing" || event.markerPrice !== undefined);
+    && (
+      !["crossing", "entryFill", "exitFill"].includes(event.marker)
+      || event.markerPrice !== undefined
+    );
 }
 
 function chartLegend(outcome: ScenarioOutcome): LegendItem[] {
@@ -106,7 +109,7 @@ export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; o
         layout: { background: { color: "#ffffff" }, textColor: C.text, fontSize: 11, panes: { separatorColor: C.border } },
         grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
         rightPriceScale: { borderColor: C.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
-        timeScale: { borderColor: C.border, timeVisible: true, secondsVisible: false, rightOffset: 2 },
+        timeScale: { borderColor: C.border, timeVisible: true, secondsVisible: false, rightOffset: 2, lockVisibleTimeRangeOnResize: true },
         localization: { priceFormatter: (p: number) => p.toLocaleString("en-US", { maximumFractionDigits: 1 }) },
         crosshair: { mode: lc.CrosshairMode.Normal },
       });
@@ -155,8 +158,7 @@ export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; o
           title: hidden ? "" : lvl.label,
         });
         const pts = [];
-        const to = Math.max(lvl.toIndex, lvl.fromIndex + 1);
-        for (let i = lvl.fromIndex; i <= to; i++) pts.push({ time: toTime(i), value: lvl.price });
+        for (let i = lvl.fromIndex; i <= lvl.toIndex; i++) pts.push({ time: toTime(i), value: lvl.price });
         line.setData(pts);
       }
 
@@ -173,18 +175,12 @@ export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; o
               markers.push({ time, position: "atPriceMiddle", price: e.markerPrice, shape: "circle", color: C.signalStop, text: "Crossing (base)", size: 0.8 });
             break;
           case "entryFill":
-            markers.push(
-              e.markerPrice !== undefined
-                ? { time, position: "atPriceBottom", price: e.markerPrice, shape: "arrowUp", color: C.entry, text: "Entry fill" }
-                : { time, position: "belowBar", shape: "arrowUp", color: C.entry, text: "Entry fill (price n/s)" },
-            );
+            if (e.markerPrice !== undefined)
+              markers.push({ time, position: "atPriceBottom", price: e.markerPrice, shape: "arrowUp", color: C.entry, text: "Entry fill" });
             break;
           case "exitFill":
-            markers.push(
-              e.markerPrice !== undefined
-                ? { time, position: "atPriceTop", price: e.markerPrice, shape: "arrowDown", color: outcome.tone === "positive" ? C.target : C.stop, text: "Exit fill" }
-                : { time, position: "aboveBar", shape: "arrowDown", color: outcome.tone === "positive" ? C.target : C.stop, text: "Exit fill (price n/s)" },
-            );
+            if (e.markerPrice !== undefined)
+              markers.push({ time, position: "atPriceTop", price: e.markerPrice, shape: "arrowDown", color: outcome.tone === "positive" ? C.target : C.stop, text: "Exit fill" });
             break;
           case "expiry":
             markers.push({ time, position: "aboveBar", shape: "square", color: C.trigger, text: "Expired — no fill", size: 0.8 });

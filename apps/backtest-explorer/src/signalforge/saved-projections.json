@@ -1,0 +1,196 @@
+{
+  "S02": {
+    "schema": "signalforge-explorer-fictional-v2",
+    "provenance": "FICTIONAL_CANONICAL_PROJECTION",
+    "case_id": "S02",
+    "certainty": "SCENARIO_CONDITIONED",
+    "execution_valid": false,
+    "decision_end": "2026-01-15T14:05:00+00:00",
+    "lanes": {
+      "REFERENCE_RAW": {
+        "BTC_OHLC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "CLOSED",
+          "reason": "TARGET",
+          "terminal_bucket": "2026-01-15T14:18:00+00:00",
+          "entry_bucket": "2026-01-15T14:09:00+00:00",
+          "exit_bucket": "2026-01-15T14:18:00+00:00",
+          "economics": "SAVED",
+          "entry_price": "90500",
+          "modeled_stop_price": "89500",
+          "modeled_target_price": "92000",
+          "exit_price": "92000",
+          "r": "1.5"
+        },
+        "BTC_OLHC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "CLOSED",
+          "reason": "STOP",
+          "terminal_bucket": "2026-01-15T14:18:00+00:00",
+          "entry_bucket": "2026-01-15T14:09:00+00:00",
+          "exit_bucket": "2026-01-15T14:18:00+00:00",
+          "economics": "SAVED",
+          "entry_price": "90500",
+          "modeled_stop_price": "89500",
+          "modeled_target_price": "92000",
+          "exit_price": "89500",
+          "r": "-1"
+        }
+      },
+      "ADVERSE_RAW": {
+        "BTC_OHLC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "CLOSED",
+          "reason": "TARGET",
+          "terminal_bucket": "2026-01-15T14:18:00+00:00",
+          "entry_bucket": "2026-01-15T14:09:00+00:00",
+          "exit_bucket": "2026-01-15T14:18:00+00:00",
+          "economics": "WITHHELD_ADVERSE",
+          "entry_price": null,
+          "modeled_stop_price": null,
+          "modeled_target_price": null,
+          "exit_price": null,
+          "r": null
+        },
+        "BTC_OLHC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "CLOSED",
+          "reason": "STOP",
+          "terminal_bucket": "2026-01-15T14:18:00+00:00",
+          "entry_bucket": "2026-01-15T14:09:00+00:00",
+          "exit_bucket": "2026-01-15T14:18:00+00:00",
+          "economics": "WITHHELD_ADVERSE",
+          "entry_price": null,
+          "modeled_stop_price": null,
+          "modeled_target_price": null,
+          "exit_price": null,
+          "r": null
+        }
+      }
+    }
+  },
+  "S01": {
+    "schema": "signalforge-explorer-fictional-v2",
+    "provenance": "FICTIONAL_CANONICAL_PROJECTION",
+    "case_id": "S01",
+    "certainty": "SCENARIO_CONDITIONED",
+    "execution_valid": false,
+    "decision_end": "2026-01-15T14:05:00+00:00",
+    "lanes": {
+      "REFERENCE_RAW": {
+        "BTC_OHLC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "CLOSED",
+          "reason": "STOP",
+          "terminal_bucket": "2026-01-15T14:10:00+00:00",
+          "entry_bucket": "2026-01-15T14:10:00+00:00",
+          "exit_bucket": "2026-01-15T14:10:00+00:00",
+          "economics": "SAVED",
+          "entry_price": "90490.400",
+          "modeled_stop_price": "89500",
+          "modeled_target_price": "91976.0000",
+          "exit_price": "89500",
+          "r": "-1"
+        },
+        "BTC_OLHC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "EXPIRED",
+          "reason": "PRE_ENTRY_INVALIDATION",
+          "terminal_bucket": "2026-01-15T14:10:00+00:00",
+          "entry_bucket": null,
+          "exit_bucket": null,
+          "economics": "NO_FILL",
+          "entry_price": null,
+          "modeled_stop_price": null,
+          "modeled_target_price": null,
+          "exit_price": null,
+          "r": null
+        }
+      },
+      "ADVERSE_RAW": {
+        "BTC_OHLC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "CLOSED",
+          "reason": "STOP",
+          "terminal_bucket": "2026-01-15T14:10:00+00:00",
+          "entry_bucket": "2026-01-15T14:10:00+00:00",
+          "exit_bucket": "2026-01-15T14:10:00+00:00",
+          "economics": "WITHHELD_ADVERSE",
+          "entry_price": null,
+          "modeled_stop_price": null,
+          "modeled_target_price": null,
+          "exit_price": null,
+          "r": null
+        },
+        "BTC_OLHC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "EXPIRED",
+          "reason": "PRE_ENTRY_INVALIDATION",
+          "terminal_bucket": "2026-01-15T14:10:00+00:00",
+          "entry_bucket": null,
+          "exit_bucket": null,
+          "economics": "NO_FILL",
+          "entry_price": null,
+          "modeled_stop_price": null,
+          "modeled_target_price": null,
+          "exit_price": null,
+          "r": null
+        }
+      }
+    }
+  },
+  "F1": {
+    "schema": "signalforge-explorer-fictional-v2",
+    "provenance": "FICTIONAL_CANONICAL_PROJECTION",
+    "case_id": "F1",
+    "certainty": "SCENARIO_CONDITIONED",
+    "execution_valid": false,
+    "decision_end": "2026-01-15T14:15:00+00:00",
+    "lanes": {
+      "REFERENCE_RAW": {
+        "BTC_OHLC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "EXPIRED",
+          "reason": "VALIDITY_WINDOW_END",
+          "terminal_bucket": "2026-01-15T14:30:00+00:00",
+          "entry_bucket": null,
+          "exit_bucket": null,
+          "economics": "NO_FILL",
+          "entry_price": null,
+          "modeled_stop_price": null,
+          "modeled_target_price": null,
+          "exit_price": null,
+          "r": null
+        },
+        "BTC_OLHC_PATH_V1": {
+          "membership": "CREATED",
+          "state": "EXPIRED",
+          "reason": "VALIDITY_WINDOW_END",
+          "terminal_bucket": "2026-01-15T14:30:00+00:00",
+          "entry_bucket": null,
+          "exit_bucket": null,
+          "economics": "NO_FILL",
+          "entry_price": null,
+          "modeled_stop_price": null,
+          "modeled_target_price": null,
+          "exit_price": null,
+          "r": null
+        }
+      },
+      "ADVERSE_RAW": {
+        "BTC_OHLC_PATH_V1": {
+          "membership": "BLOCKED",
+          "state": "BLOCKED",
+          "reason": "ACTIVE_SETUP_BLOCKED",
+          "blocking_state": "OPEN"
+        },
+        "BTC_OLHC_PATH_V1": {
+          "membership": "BLOCKED",
+          "state": "BLOCKED",
+          "reason": "ACTIVE_SETUP_BLOCKED",
+          "blocking_state": "OPEN"
+        }
+      }
+    }
+  }
+}

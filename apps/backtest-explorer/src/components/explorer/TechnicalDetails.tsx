@@ -45,6 +45,7 @@ export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; out
               <dt className="text-muted-foreground">Direction</dt><dd>{fcase.decision.direction}</dd>
               <dt className="text-muted-foreground">Scenario</dt><dd className="break-all font-mono">{SCENARIO_IDS[path]} × {SCENARIO_IDS[profile]}</dd>
               <dt className="text-muted-foreground">Modeled state</dt><dd>{outcome.modeledState}</dd>
+              <dt className="text-muted-foreground">Saved reason</dt><dd className="break-all font-mono">{outcome.outcomeReason}</dd>
               <dt className="text-muted-foreground">Actionable membership</dt><dd>{outcome.actionable ? "Member of the actionable decision set" : "Not actionable"}</dd>
             </dl>
           </div>
@@ -66,7 +67,7 @@ export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; out
             </dl>
           </div>
           <div className="rounded border border-pending/40 bg-pending-soft px-3 py-2 text-xs leading-relaxed">
-            <span className="font-medium">Fictional data and provenance.</span> Candles and timestamps are illustrative. Outcomes, including causal blocking, come from predefined fictional scenarios. Chart geometry alone cannot establish blocking. This prototype does not reproduce or validate the approved scientific runner.
+            <span className="font-medium">Fictional data and provenance.</span> Atlas displays a validated projection of fictional saved-format scenario outcomes. Candle and volume geometry is separate illustrative context. Saved event times identify modeled minute buckets. Raw trigger, independent signal stop, exact event trace, indicator snapshots and original volume provenance are unavailable. Results are scenario-conditioned and execution_valid=false.
           </div>
         </div>
       </div>

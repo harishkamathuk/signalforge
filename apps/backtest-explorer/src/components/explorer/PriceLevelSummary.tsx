@@ -31,8 +31,8 @@ export function PriceLevelSummary({ outcome, decision }: { outcome: ScenarioOutc
       <div>
         <h3 className="text-xs font-semibold">Result</h3>
         <dl className="mt-2 grid grid-cols-2 gap-3">
-          <Detail label="Outcome" value={outcome.outcomeReason} className={cn("font-semibold", toneText[outcome.tone])} />
-          <Detail label="Modeled R" value={outcomeValueLabel(outcome, "rMultiple")} className="tabular-nums" />
+          <Detail label="Outcome" value={outcome.headline} className={cn("font-semibold", toneText[outcome.tone])} />
+          <Detail label="Gross modeled R" value={outcomeValueLabel(outcome, "rMultiple")} className="tabular-nums" />
         </dl>
       </div>
       <div>

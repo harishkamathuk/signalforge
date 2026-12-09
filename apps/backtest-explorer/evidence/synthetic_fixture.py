@@ -1,4 +1,4 @@
-"""Small synthetic canonical JSON envelopes for the Atlas F1 demonstration."""
+"""Deterministic saved-format documents for the fictional Atlas cases."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -13,15 +13,52 @@ from signalforge.research.sf308_science_v2 import ORACLE_SCHEMA, SCIENCE_CONTRAC
 DECISION = datetime(2026, 1, 15, 14, 15, tzinfo=UTC)
 EARLIER = DECISION - timedelta(minutes=10)
 TERMINAL = DECISION + timedelta(minutes=15)
-FIXTURE = "synthetic-atlas-f1"
-SOURCE = "synthetic-atlas-f1-source"
+CASE_DECISIONS = {
+    "S02": DECISION.replace(minute=5),
+    "S01": DECISION.replace(minute=5),
+    "F1": DECISION,
+}
+
+# Exact economics from the owner-approved fictional ambiguity cases at
+# 59199ed465163d5efcf8ecc5d0ca915a8d16f993 (closed PR #336). The Atlas
+# chart has separate illustrative bucket dates and candles. Adverse numbers
+# are checked in the saved-format fixture and withheld from the browser.
+S02_ECONOMICS = {
+    ("REFERENCE_RAW", "TARGET"): ("90500", "89500", "92000", "92000", "1.5"),
+    ("REFERENCE_RAW", "STOP"): ("90500", "89500", "92000", "89500", "-1"),
+    ("ADVERSE_RAW", "TARGET"): (
+        "90590.500",
+        "89500",
+        "92226.2500",
+        "92134.0237500",
+        "1.415427556166895919303071985",
+    ),
+    ("ADVERSE_RAW", "STOP"): (
+        "90590.500",
+        "89500",
+        "92226.2500",
+        "89410.500",
+        "-1.082072443833104080696928015",
+    ),
+}
+S01_ECONOMICS = {
+    "REFERENCE_RAW": ("90490.400", "89500", "91976.0000", "89500", "-1"),
+    "ADVERSE_RAW": (
+        "90580.890400",
+        "89500",
+        "92202.2260000",
+        "89410.500",
+        "-1.082802104635215559320352924",
+    ),
+}
 
 
 def canonical(value: dict[str, object]) -> bytes:
+    """Serialize a fixture with the SignalForge canonical encoder."""
     return (canonical_config_json(value) + "\n").encode()
 
 
-def row(when: datetime, *, opened: bool) -> dict[str, object]:
+def _row(when: datetime, *, opened: bool) -> dict[str, object]:
     return {
         "opportunity_id": "fixture-earlier" if opened else "fixture-second",
         "certainty": "SCENARIO_CONDITIONED",
@@ -40,18 +77,51 @@ def row(when: datetime, *, opened: bool) -> dict[str, object]:
     }
 
 
-def fixture_documents():
+def _ambiguity_row(case: str, path: str, profile: str) -> dict[str, object]:
+    decision = CASE_DECISIONS[case]
+    terminal = decision.replace(minute=18 if case == "S02" else 10)
+    result = _row(decision, opened=False)
+    result["terminal_event_bucket"] = terminal.isoformat()
+    high_first = path == "BTC_OHLC_PATH_V1"
+    if case == "S01" and not high_first:
+        result["reason"] = "PRE_ENTRY_INVALIDATION"
+        return result
+    reason = "TARGET" if case == "S02" and high_first else "STOP"
+    values = S02_ECONOMICS[profile, reason] if case == "S02" else S01_ECONOMICS[profile]
+    result.update(
+        {
+            "state": "CLOSED",
+            "reason": reason,
+            "entry_bucket": decision.replace(minute=9 if case == "S02" else 10).isoformat(),
+            "exit_bucket": terminal.isoformat(),
+        }
+    )
+    result.update(
+        zip(
+            ("entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r"),
+            values,
+            strict=True,
+        )
+    )
+    return result
+
+
+def fixture_documents(case: str = "F1") -> tuple[dict[tuple[str, str], bytes], bytes]:
+    """Build a deterministic exact-key four-lane case and decision oracle."""
+    fixture = f"synthetic-atlas-{case.lower()}"
+    source_id = f"{fixture}-source"
+    decision = CASE_DECISIONS[case]
     source = {
-        "dataset_id": FIXTURE,
+        "dataset_id": fixture,
         "content_hash": "fixture-content",
-        "source_diagnostic_id": SOURCE,
+        "source_diagnostic_id": source_id,
     }
     strategy = {
         "id": "fixture-strategy",
         "version": "1",
         "config_hash": "fixture-config",
         "engine_calculation_version": "fixture-engine",
-        "synthetic_fixture_identity": FIXTURE,
+        "synthetic_fixture_identity": fixture,
     }
     windows = {"is_start": IS_START.isoformat(), "oos_start": IS_END.isoformat()}
     oracle = {
@@ -60,14 +130,15 @@ def fixture_documents():
         "science_contract": SCIENCE_CONTRACT,
         "source_dataset_id": source["dataset_id"],
         "source_content_hash": source["content_hash"],
-        "source_diagnostic_id": SOURCE,
+        "source_diagnostic_id": source_id,
         "strategy_id": strategy["id"],
         "strategy_version": strategy["version"],
         "strategy_config_hash": strategy["config_hash"],
         "engine_calculation_version": strategy["engine_calculation_version"],
-        "synthetic_fixture_identity": FIXTURE,
+        "synthetic_fixture_identity": fixture,
         "repository_revision": "fictional-atlas-fixture",
-        "actionable_5m_decision_ends": [EARLIER.isoformat(), DECISION.isoformat()],
+        "actionable_5m_decision_ends": ([EARLIER.isoformat()] if case == "F1" else [])
+        + [decision.isoformat()],
     }
     oracle["oracle_id"] = config_hash({"domain": ORACLE_SCHEMA, "evidence": oracle})
     lanes = {}
@@ -85,12 +156,17 @@ def fixture_documents():
                 },
                 "fills": fills.semantic_mapping(),
             }
-            blocked = profile == "ADVERSE_RAW"
-            earlier = row(EARLIER, opened=True)
+            blocked = case == "F1" and profile == "ADVERSE_RAW"
+            earlier = _row(EARLIER, opened=True)
             if not blocked:
                 earlier["terminal_event_bucket"] = earlier["exit_bucket"] = (
                     DECISION - timedelta(minutes=1)
                 ).isoformat()
+            outcomes = (
+                ([earlier] if blocked else [earlier, _row(decision, opened=False)])
+                if case == "F1"
+                else [_ambiguity_row(case, path, profile)]
+            )
             result = {
                 "scenario_run_id": ScenarioExecutionManifest(manifest).run_id,
                 "schema_version": "scenario-result-v2",
@@ -98,7 +174,7 @@ def fixture_documents():
                 "mode": "SCENARIO_RESEARCH",
                 "certainty": "SCENARIO_CONDITIONED",
                 "execution_valid": False,
-                "outcomes": [earlier] if blocked else [earlier, row(DECISION, opened=False)],
+                "outcomes": outcomes,
                 "blocked_decisions": [
                     {
                         "interval_start": (DECISION - timedelta(minutes=5)).isoformat(),
@@ -124,6 +200,13 @@ def fixture_documents():
     return lanes, canonical(oracle)
 
 
+def presentation_fixtures(cases: tuple[str, ...] = tuple(CASE_DECISIONS)) -> dict[str, object]:
+    """Project the requested fictional cases using the common adapter."""
+    return {
+        case: project_fictional_decision(*fixture_documents(case), CASE_DECISIONS[case])
+        for case in cases
+    }
+
+
 if __name__ == "__main__":
-    saved, oracle_bytes = fixture_documents()
-    print(json.dumps(project_fictional_decision(saved, oracle_bytes, DECISION), indent=2))
+    print(json.dumps(presentation_fixtures(), indent=2))

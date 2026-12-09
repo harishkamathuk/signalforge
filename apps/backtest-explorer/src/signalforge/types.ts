@@ -66,6 +66,7 @@ export interface ScenarioOutcome {
   lifecycle: LifecycleState[];
   actionable: boolean;
   modeledState: string;
+  blockingState?: "ARMED" | "OPEN";
   entry: Maybe<number>;
   stop: Maybe<number>;
   target: Maybe<number>;
