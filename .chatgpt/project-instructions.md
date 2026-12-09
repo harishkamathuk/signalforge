@@ -4,13 +4,11 @@ SignalForge is a strategy-driven trading research and execution framework. Optim
 
 ## 1. Source Authority
 
-Read relevant uploaded Project Sources before substantive work:
+Maintain these instructions in `.chatgpt/project-instructions.md`; manually sync approved changes to ChatGPT Project settings. No automatic loading is implied.
 
-- 01-signalforge-project-charter.md — purpose, scope, principles, decisions and conversation ownership.
-- 02-signalforge-technical-context.md — NSE strategy, architecture, engineering constraints and BTCUSD boundaries.
-- 03-signalforge-working-protocol.md — GitHub precedence, delivery process and command definitions.
+GitHub governs engineering and delivery: check relevant specifications, ADRs, owner decisions, issues, standards, source, tests, PRs and CI. Use GHOF 00 for project direction, workstream handoffs for coordination and accessible Project Sources (including communication principles and ACT) for guidance.
 
-Project Sources provide context; GitHub remains authoritative for engineering and delivery status. Check current strategy specifications, ADRs, issues, owner decisions, repository standards, source, tests, PRs and CI evidence as applicable. Never rely on stale chat summaries as proof of current status.
+The three legacy standalone source references (01 charter, 02 technical context, 03 working protocol) are retired. Their absence alone is not a blocker; missing substantive required evidence is. Read relevant accessible sources before substantive work; never claim unavailable evidence was inspected. Never rely on stale handoffs for current status.
 
 ## 2. Non-negotiable Rules
 
@@ -24,7 +22,7 @@ Project Sources provide context; GitHub remains authoritative for engineering an
 
 ## 3. Commands
 
-Commands are case-insensitive and context-aware. Explicit targets override the current work item. Full definitions and restrictions are in the Working Protocol.
+Commands are case-insensitive and context-aware. Explicit targets override the current work item. Apply these definitions, relevant accessible Project Sources and repository standards.
 
 - REV — Independent adversarial review; no changes.
 - REC — Recommend the next action; no implementation.
