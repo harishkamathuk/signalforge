@@ -13,6 +13,7 @@ from signalforge.explorer.fictional import (
     IS_END,
     SCENARIOS,
     EvidenceError,
+    fictional_active_split_noninterference,
     fictional_oos_noninterference,
     fixture,
     validate,
@@ -390,3 +391,32 @@ def test_positive_modeled_levels_and_is_view_hash_are_binding() -> None:
     changed = replace(bar, volume=bar.volume + 1)
     with pytest.raises(EvidenceError, match="CHANGED_IS_PROJECTION_IDENTITY"):
         validate(replace(evidence, candles=(changed, *evidence.candles[1:])))
+
+
+def test_open_at_split_fictional_oos_noninterference() -> None:
+    """Opposite post-split modeled outcomes, but identical permitted IS view."""
+    proof = fictional_active_split_noninterference()
+    assert proof == {
+        "post_split_outcomes_differ": True,
+        "permitted_is_views_identical": True,
+        "at_split_state": "IS_CUTOFF_OPEN",
+        "presentation_id_stable": True,
+        "null_terminal_economics": True,
+    }
+
+
+def test_armed_overlay_ends_at_entry_minute_bucket() -> None:
+    from signalforge.explorer.app import make_figure
+
+    example = fixture("S02")
+    lane = example.lanes[0]
+    assert lane.entry_bucket is not None
+    figure = make_figure(example, lane)
+    armed = [
+        shape for shape in figure.layout.shapes
+        if shape.line.dash == "dot"
+        and shape.y0 in (float(lane.raw_trigger), float(lane.stop))
+    ]
+    assert armed
+    assert all(shape.x1 == lane.entry_bucket for shape in armed)
+    assert not any(shape.x1 > lane.entry_bucket for shape in armed)
