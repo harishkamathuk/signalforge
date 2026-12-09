@@ -14,6 +14,20 @@ from signalforge.explorer.fictional import (
 )
 
 
+def armed_overlay_end(
+    signal_end: Any,
+    entry_bucket: Any,
+    terminal_bucket_end: Any,
+    valid_until: Any,
+    last_candle_end: Any,
+) -> Any:
+    """Return exclusive ARMED boundary; minute bucket is not an exact tick."""
+    return min(
+        entry_bucket or terminal_bucket_end or valid_until or last_candle_end,
+        last_candle_end,
+    )
+
+
 def make_figure(example: Example, lane: Lane) -> Any:
     """Plot synthetic OHLCV and clearly separate modeled events."""
     import plotly.graph_objects as go  # type: ignore[import-untyped]
@@ -59,9 +73,9 @@ def make_figure(example: Example, lane: Lane) -> Any:
     )
     # ARMED ceases at the modeled entry *minute bucket*. We cannot
     # infer an intraminute crossing instant from completed one-minute bars.
-    armed_end = min(
-        lane.entry_bucket or bucket_end or lane.valid_until or last_candle_end,
-        last_candle_end,
+    armed_end = armed_overlay_end(
+        lane.signal_end, lane.entry_bucket, bucket_end,
+        lane.valid_until, last_candle_end,
     )
     for name, value, color in (
         ("Raw trigger while ARMED", lane.raw_trigger, "orange"),
