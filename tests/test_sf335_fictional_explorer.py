@@ -406,17 +406,25 @@ def test_open_at_split_fictional_oos_noninterference() -> None:
 
 
 def test_armed_overlay_ends_at_entry_minute_bucket() -> None:
-    from signalforge.explorer.app import make_figure
+    from signalforge.explorer.app import armed_overlay_end, make_figure
 
     example = fixture("S02")
     lane = example.lanes[0]
-    assert lane.entry_bucket is not None
+    assert lane.entry_bucket == lane.signal_end
     figure = make_figure(example, lane)
-    armed = [
-        shape for shape in figure.layout.shapes
-        if shape.line.dash == "dot"
+    # An immediate modeled entry has zero whole-minute ARMED duration.
+    assert not any(
+        shape.line.dash == "dot"
         and shape.y0 in (float(lane.raw_trigger), float(lane.stop))
-    ]
-    assert armed
-    assert all(shape.x1 == lane.entry_bucket for shape in armed)
-    assert not any(shape.x1 > lane.entry_bucket for shape in armed)
+        for shape in figure.layout.shapes
+    )
+    later = lane.signal_end + timedelta(minutes=2)
+    terminal = lane.signal_end + timedelta(minutes=5)
+    # This separate fictional boundary check does not alter the saved lane.
+    # If a setup enters later, ARMED cannot extend into the OPEN period.
+    assert armed_overlay_end(
+        later, terminal, terminal, terminal,
+    ) == later
+    assert armed_overlay_end(
+        None, terminal, terminal, terminal,
+    ) == terminal
