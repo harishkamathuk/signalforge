@@ -53,8 +53,10 @@ PR and random slot substituted. No private digest or evidence is published.
     display: OWNER_PRIVATE_LOOPBACK_ONLY
     private_scope: OWNER_RETAINED_EXACT_FILES_FIELDS_LIMITS
 
-The trusted owner retains the exact UTF-8 comment body digest in the private
-record; approval explicitly describes the operations in the scope. The local
+The trusted owner retains the exact UTF-8 comment body digest and the exact
+local configuration byte SHA-256 (`config_sha256`) in the private scope;
+approval explicitly describes the operations in the scope. Changing either
+local control file invalidates an admitted view. The local
 launcher verifies GitHub through the owner's existing authenticated gh session,
 the exact merged revision, comment owner/body/chronology, private UID, expiry
 and revocation. No credentials in the repository or browser. Proposed maximum
@@ -90,7 +92,13 @@ taken by the owner cannot be revoked and are outside authorised distribution.
 
 ## Verification and remaining scope
 
-CI uses invented fixtures only. The production proxy/SSR integration test
+CI uses invented fixtures only. The four-lane saved admission regression uses
+actual synthetic scenario generation, source verification, pinned receipts,
+attestations, consumed records and the T1 structural verifier. The original
+trust anchors and window are substituted only in the test process. OHLC and
+OLHC calculation versions are validated per lane, not equated.
+
+The production proxy/SSR integration test
 launches a test-only synthetic provider and renders the admitted React view;
 it does not authenticate original evidence or exercise real browser canvas
 rendering. Independent 04 must review exact code and authentic custody/source
