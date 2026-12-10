@@ -10,10 +10,10 @@ from signalforge.explorer.server import bind_local_server
 def test_loopback_transport_and_revocation() -> None:
     class SyntheticService:
         revoked = False
-        def get_view(self) -> bytes:
+        def get_snapshot(self) -> tuple[bytes, int]:
             if self.revoked:
                 raise AdapterUnavailable()
-            return b'{"synthetic_transport_test":true}'
+            return b'{"synthetic_transport_test":true}', 1000
     service = SyntheticService()
     token = "a" * 64
     server = bind_local_server(service, token)

@@ -15,6 +15,8 @@ describe("authentic one-decision presentation", () => {
     expect(outcomeValueLabel(view.outcomes.ADVERSE.OHLC, "rMultiple")).toMatch(/withheld/i);
     expect(view.outcomes.ADVERSE.OLHC.blockingState).toBe("OPEN");
     expect(view.outcomes.REFERENCE.OLHC.lifecycle).toContain("EXPIRED");
+    expect(view.outcomes.REFERENCE.OLHC.stop).toEqual({ kind: "value", value: 99, exact: "99" });
+    expect(view.outcomes.REFERENCE.OLHC.entry).toMatchObject({ availability: "NOT_APPLICABLE" });
     const html = renderToStaticMarkup(<ExplorerView fcase={view} profile="REFERENCE" path="OHLC"
       onProfile={() => undefined} onPath={() => undefined} selector="Approved" />);
     expect(html).toContain("Admitted traded-source UTC candles");

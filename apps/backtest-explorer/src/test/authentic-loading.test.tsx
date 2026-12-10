@@ -7,7 +7,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("authentic loading", () => {
   it("loads only the fixed API, clears on hidden/revoked, never falls back", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(wireFixture()), { status: 200 }));
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(wireFixture()), { status: 200, headers: { "X-SF335-View-TTL-Ms": "15000" } }));
     vi.stubGlobal("fetch", fetchMock);
     const { result } = renderHook(useAuthenticView);
     await waitFor(() => expect(result.current.status).toBe("READY"));

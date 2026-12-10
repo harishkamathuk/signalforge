@@ -10,14 +10,14 @@ describe("fixed loopback proxy", () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("SF335_BACKEND_ORIGIN", "http://127.0.0.1:5555");
     vi.stubEnv("SF335_INTERNAL_TOKEN", "a".repeat(64));
-    const transport = vi.fn().mockResolvedValue(new Response("{}", { headers: { "Content-Type": "application/json" } }));
+    const transport = vi.fn().mockResolvedValue(new Response("{}", { headers: { "Content-Type": "application/json", "X-SF335-View-TTL-Ms": "15000" } }));
     vi.stubGlobal("fetch", transport);
     const response = await localEvidence(new Request(endpoint, { headers: { ...headers, cookie: "private" } }));
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store, private");
     expect(transport.mock.calls[0]?.[0]).toBe("http://127.0.0.1:5555/v1/view");
     expect(transport.mock.calls[0]?.[1].headers).toEqual({ Authorization: "Bearer " + "a".repeat(64) });
-    transport.mockResolvedValue(new Response("x".repeat(256 * 1024 + 1), { headers: { "Content-Type": "application/json" } }));
+    transport.mockResolvedValue(new Response("x".repeat(256 * 1024 + 1), { headers: { "Content-Type": "application/json", "X-SF335-View-TTL-Ms": "15000" } }));
     expect((await localEvidence(new Request(endpoint, { headers }))).status).toBe(503);
   });
   it("denies missing authority, arbitrary query, cross-origin and non-loopback backend", async () => {

@@ -15,8 +15,8 @@ class SyntheticService:
     def __init__(self) -> None:
         self.payload = view_bytes()
 
-    def get_view(self) -> bytes:
-        return self.payload
+    def get_snapshot(self) -> tuple[bytes, int]:
+        return self.payload, 15000
 
 
 if __name__ == "__main__":

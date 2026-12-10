@@ -21,6 +21,7 @@ export async function localEvidence(request: Request): Promise<Response> {
   if (process.env["NODE_ENV"] !== "production" || !backend || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(backend)
     || !token || !/^[a-f0-9]{64}$/.test(token)) return deny(404);
   try {
+    const started = performance.now();
     const result = await fetch(backend + "/v1/view", {
       headers: { Authorization: "Bearer " + token }, redirect: "error", cache: "no-store",
       signal: AbortSignal.timeout(5000),
@@ -28,6 +29,10 @@ export async function localEvidence(request: Request): Promise<Response> {
     if (result.status !== 200 || !result.body || !result.headers.get("content-type")?.startsWith("application/json")) {
       await result.body?.cancel();
       return deny(503);
+    }
+    const ttl = result.headers.get("x-sf335-view-ttl-ms");
+    if (ttl === null || !/^\d{1,5}$/.test(ttl) || Number(ttl) <= 0 || Number(ttl) > 15000) {
+      await result.body.cancel(); return deny(503);
     }
     const reader = result.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -45,6 +50,8 @@ export async function localEvidence(request: Request): Promise<Response> {
     const body = new Uint8Array(size);
     let offset = 0;
     for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
-    return new Response(body, { status: 200, headers });
+    const remaining = Math.floor(Number(ttl) - (performance.now() - started));
+    if (remaining <= 0) return deny(503);
+    return new Response(body, { status: 200, headers: { ...headers, "X-SF335-View-TTL-Ms": String(remaining) } });
   } catch { return deny(503); }
 }

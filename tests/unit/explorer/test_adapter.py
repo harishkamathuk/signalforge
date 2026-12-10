@@ -262,9 +262,16 @@ def test_projection_preserves_exact_gap_values_and_withholding() -> None:
     assert ref.exit_price.value == "102.2500"
     assert view.lanes.ADVERSE_RAW.BTC_OHLC_PATH_V1.r.status == "WITHHELD"
     assert view.lanes.ADVERSE_RAW.BTC_OLHC_PATH_V1.state == "BLOCKED"
-    assert view.lanes.REFERENCE_RAW.BTC_OLHC_PATH_V1.state == "EXPIRED"
+    expired = view.lanes.REFERENCE_RAW.BTC_OLHC_PATH_V1
+    assert expired.state == "EXPIRED" and expired.modeled_stop_price.value == "99"
+    assert expired.entry_price.status == "NOT_APPLICABLE"
     assert view.execution_valid is False
     data = json.loads(payload)
+    expired_wire = data["lanes"]["REFERENCE_RAW"]["BTC_OLHC_PATH_V1"]
+    expired_wire["terminal_event_bucket"] = (DECISION + timedelta(minutes=2)).isoformat()
+    with pytest.raises(ValueError):
+        AuthenticView.model_validate(data)
+    expired_wire["terminal_event_bucket"] = expired_wire["valid_until_boundary"]
     data["execution_valid"] = 0
     with pytest.raises(ValueError):
         AuthenticView.model_validate(data)
@@ -297,6 +304,8 @@ def test_cross_window_terminal_denied_and_nonselected_oos_excluded() -> None:
 def test_service_clears_view_on_authority_failure() -> None:
     class Authority:
         revoked = False
+        scope = scope()
+        checked_until = datetime.now(UTC) + timedelta(seconds=30)
         def refresh(self, _now: datetime) -> None:
             if self.revoked:
                 raise AdapterUnavailable()
