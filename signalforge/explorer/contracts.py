@@ -1,13 +1,13 @@
 """Strict, source-independent wire contract for a single admitted IS decision."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-IS_START = datetime(2025, 10, 31, tzinfo=timezone.utc)
-IS_END = datetime(2026, 7, 1, tzinfo=timezone.utc)
+IS_START = datetime(2025, 10, 31, tzinfo=UTC)
+IS_END = datetime(2026, 7, 1, tzinfo=UTC)
 MAX_VIEW_BYTES = 256 * 1024
 DecimalString = Annotated[str, StringConstraints(
     max_length=84, pattern=r"^-?[0-9]+(?:\.[0-9]+)?$",
@@ -67,7 +67,8 @@ def minute(value: str) -> datetime:
         parsed = datetime.fromisoformat(value)
     except ValueError:
         raise AdapterUnavailable() from None
-    if (parsed.isoformat() != value or not IS_START <= parsed < IS_END
+    if (parsed.utcoffset() != timedelta(0) or parsed.isoformat() != value
+            or not IS_START <= parsed < IS_END
             or parsed.second or parsed.microsecond):
         raise AdapterUnavailable()
     return parsed
@@ -145,7 +146,8 @@ class Created(StrictModel):
         if self.state == "EXPIRED":
             if (self.reason not in ("PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END")
                     or self.entry_bucket is not None or self.exit_bucket is not None
-                    or any(not isinstance(v, NotApplicable) for v in economics)):
+                    or any(not isinstance(v, NotApplicable) or v.reason_code != "NO_FILL"
+                           for v in economics)):
                 raise AdapterUnavailable()
         else:
             if (self.reason not in ("STOP", "TARGET") or self.entry_bucket is None

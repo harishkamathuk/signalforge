@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from signalforge.explorer.authority import (  # noqa: E402
+    claim_session,
     clean_revision,
     load_config,
     verify_authority,
@@ -39,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
     service = server = worker = child = None
+    session = None
     try:
         config = load_config(args.config)
         authority = verify_authority(
@@ -48,16 +50,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.validate_config:
             print("SF335_CONTROL_VALID")
             return 0
+        session = claim_session(authority)
         limits = authority.scope.limits
         # Bound original admission in the dedicated launcher process. Disable
         # core files before handling protected bytes; never escalate limits.
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        original_memory = resource.getrlimit(resource.RLIMIT_AS)
+        soft, hard = original_memory
         memory = limits.max_decoded_memory_bytes
         if soft != resource.RLIM_INFINITY:
             memory = min(memory, soft)
         resource.setrlimit(resource.RLIMIT_AS, (memory, hard))
-        soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+        original_cpu = resource.getrlimit(resource.RLIMIT_CPU)
+        soft, hard = original_cpu
         cpu = limits.max_cpu_seconds
         if soft != resource.RLIM_INFINITY:
             cpu = min(cpu, soft)
@@ -69,6 +74,10 @@ def main(argv: list[str] | None = None) -> int:
             service = build_approved_view(authority)
         finally:
             signal.alarm(0)
+            # The bounded admission is over; Node must not inherit the Python
+            # admission-only virtual address space and CPU limits.
+            resource.setrlimit(resource.RLIMIT_AS, original_memory)
+            resource.setrlimit(resource.RLIMIT_CPU, original_cpu)
         if args.check:
             print("SF335_ADMISSION_COMPLETE")
             return 0
@@ -113,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
                 server.shutdown()
                 worker.join(timeout=5)
             server.server_close()
+        if session is not None:
+            os.close(session)
 
 
 if __name__ == "__main__":

@@ -17,8 +17,8 @@ export async function localEvidence(request: Request): Promise<Response> {
     || request.headers.get("x-sf335-view") !== "1"
     || ![null, origin].includes(request.headers.get("origin"))
     || ![null, "same-origin"].includes(request.headers.get("sec-fetch-site"))) return deny(404);
-  const backend = process.env.SF335_BACKEND_ORIGIN, token = process.env.SF335_INTERNAL_TOKEN;
-  if (process.env.NODE_ENV !== "production" || !backend || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(backend)
+  const backend = process.env["SF335_BACKEND_ORIGIN"], token = process.env["SF335_INTERNAL_TOKEN"];
+  if (process.env["NODE_ENV"] !== "production" || !backend || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(backend)
     || !token || !/^[a-f0-9]{64}$/.test(token)) return deny(404);
   try {
     const result = await fetch(backend + "/v1/view", {

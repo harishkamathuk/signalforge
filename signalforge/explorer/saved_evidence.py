@@ -30,6 +30,7 @@ from signalforge.research.prospective_saved_verifier import verify_scenario_v2_s
 from signalforge.research.scenario_execution import ScenarioAssumptionSet
 from signalforge.research.scenario_reportability import (
     _decode_canonical,
+    _map,
     _source_quality,
     _strict_reference,
 )
@@ -161,7 +162,8 @@ def _read_lane(
         blobs["strict-reference.json"], historical_audit_sha256=s.independent_audit_sha256,
     ) == "COMPLETE")
     envelope = _decode_canonical(blobs["scenario-result.json"])
-    manifest, result = envelope["manifest"], envelope["result"]
+    manifest = _map(envelope["manifest"], "manifest")
+    result = _map(envelope["result"], "result")
     oracle = _decode_canonical(blobs["actionable-decisions.json"])
     window = manifest["session_and_window"]
     _require((window["is_start"], window["oos_start"], window["measured_end"])
@@ -171,7 +173,7 @@ def _read_lane(
                     qualified_windows=frozenset({"IS"}))
     strict = _strict_reference(_decode_canonical(blobs["strict-reference.json"]),
                                bounds, manifest, qualified_windows=frozenset())
-    _require(strict["IS"]["assessment"] in (
+    _require(_map(strict["IS"], "strict_is")["assessment"] in (
         "COMPLETE", "ASSESSED_ZERO_ELIGIBLE", "ELIGIBLE_UNASSESSED",
         "ELIGIBILITY_INDETERMINATE",
     ))
@@ -227,18 +229,28 @@ def _common_identity(
     return invariant, set(actions)
 
 
-def _retain_is(result: dict[str, Any]) -> dict[str, object]:
+def _retain_is(result: dict[str, Any], selected: str | None = None) -> dict[str, object]:
     # Retain only IS decision cohorts and the lifecycle fields needed by the
     # existing causal checker. Earlier IS blockers may terminate after split;
     # the terminal time is private checker input, never a browser field.
-    keys = (
+    causal_keys = (
         "opportunity_id", "signal_interval_start", "signal_interval_end", "state", "reason",
-        "terminal_event_bucket", "entry_bucket", "exit_bucket", "entry_price",
-        "modeled_stop_price", "modeled_target_price", "exit_price", "r",
+        "terminal_event_bucket", "entry_bucket", "exit_bucket",
     )
+    economic_keys = ("entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r")
+
+    def retain(row: dict[str, Any]) -> dict[str, Any]:
+        answer = {k: row[k] for k in causal_keys}
+        # Only the selected contained outcome can carry economics beyond the
+        # all-window verifier. Earlier blockers retain only causal lifecycle.
+        if (selected is None or row["signal_interval_end"] == selected) and (
+            utc(row["terminal_event_bucket"]) < IS_END
+        ):
+            answer.update({k: row[k] for k in economic_keys})
+        return answer
     blocked_keys = ("interval_start", "interval_end", "blocking_opportunity_id", "blocking_state")
     return {
-        "outcomes": [{k: row[k] for k in keys} for row in result["outcomes"]
+        "outcomes": [retain(row) for row in result["outcomes"]
                      if IS_START < utc(row["signal_interval_end"]) <= IS_END],
         "blocked_decisions": [
             {k: row[k] for k in blocked_keys} for row in result["blocked_decisions"]
@@ -264,7 +276,7 @@ def admit_saved_lanes(
         _require(base is None or invariant == base)
         _require(common is None or actions == common)
         base, common = invariant, actions
-        lanes[(lane.policy, lane.profile)] = _retain_is(result)
+        lanes[(lane.policy, lane.profile)] = _retain_is(result, scope.selected_decision_end)
         del manifest, result, oracle
     _require(all(len(s) == 8 for s in used) and common is not None)
     assert common is not None

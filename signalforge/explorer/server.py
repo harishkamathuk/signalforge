@@ -83,7 +83,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(server, _Server):
             self._reply(503)
             return
-        if (self.path != "/v1/view" or self.headers.get("Origin") is not None
+        if (self.path != "/v1/view" or self.requestline.split(" ")[1:2] != ["/v1/view"]
+                or len(self.headers.get_all("Host", [])) != 1
+                or len(self.headers.get_all("Authorization", [])) != 1
+                or self.headers.get("Origin") is not None
                 or self.headers.get("Host") != f"127.0.0.1:{server.server_port}"
                 or self.headers.get("Content-Length") not in (None, "0")
                 or self.headers.get("Transfer-Encoding") is not None

@@ -219,7 +219,7 @@ class Limits(StrictModel):
     """Finite operator-approved bounds, further constrained by reviewed ceilings."""
 
     max_component_bytes: Annotated[int, Field(gt=0, le=512 * 1024**2)]
-    max_total_read_bytes: Positive
+    max_total_read_bytes: Annotated[int, Field(gt=0, le=44 * 512 * 1024**2)]
     max_original_file_count: Annotated[int, Field(ge=42, le=44)]
     max_decoded_memory_bytes: Positive
     max_startup_seconds: Positive
@@ -269,7 +269,7 @@ class ApprovedScope(StrictModel):
     allow_mixed_saved_authentication: Literal[True]
     allow_full_saved_structure_checks: Literal[True]
     public_approval_lease_seconds: Annotated[int, Field(gt=0, le=120)]
-    allow_manual_same_scope_restart: Literal[True]
+    allow_manual_same_scope_restart: bool
 
     @model_validator(mode="after")
     def check_scope(self) -> "ApprovedScope":

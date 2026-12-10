@@ -1,5 +1,6 @@
 """Authenticate a finite owner scope before any original resource is accessed."""
 
+import fcntl
 import hashlib
 import os
 import re
@@ -8,7 +9,7 @@ import subprocess
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -198,3 +199,33 @@ def clean_revision(root: Path) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise AdapterUnavailable()
     return revision
+
+def claim_session(authority: LiveAuthority) -> int:
+    """Claim one local session; a nonrestartable grant is consumed before IO.
+
+    The marker is separate control metadata, never a mutation of original
+    custody, evidence or the approval record. It survives admission failure.
+    """
+    authority.refresh(datetime.now(UTC))
+    root = Path(authority.config.control_root)
+    lock = root / "sf335.session.lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise AdapterUnavailable()
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not authority.scope.allow_manual_same_scope_restart:
+            marker = root / ("sf335.consumed-" + authority.scope.approval_slot)
+            used = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            os.close(used)
+            parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise

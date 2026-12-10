@@ -18,7 +18,10 @@ export function useAuthenticView(): AuthenticState {
       }
       const current = new AbortController();
       request = current;
-      const timeout = window.setTimeout(() => current.abort(), 5000);
+      const timeout = window.setTimeout(() => {
+        current.abort();
+        if (active && request === current) setState({ status: "UNAVAILABLE" });
+      }, 5000);
       try {
         const response = await fetch("/api/atlas/evidence", {
           headers: { "X-SF335-View": "1" }, credentials: "omit", cache: "no-store",
@@ -42,10 +45,12 @@ export function useAuthenticView(): AuthenticState {
     const interval = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, 15000);
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("focus", visibility);
+    window.addEventListener("pagehide", visibility);
     return () => {
       active = false; clear(); window.clearInterval(interval);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("focus", visibility);
+      window.removeEventListener("pagehide", visibility);
     };
   }, []);
   return state;
