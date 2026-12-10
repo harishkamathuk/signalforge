@@ -11,7 +11,7 @@ ERROR = b'{"schema":"sf335-error-v1","code":"EVIDENCE_UNAVAILABLE"}'
 class ViewService(Protocol):
     """Minimal server-facing interface; no admission or path arguments."""
 
-    def get_view(self) -> bytes:
+    def get_snapshot(self) -> tuple[bytes, int]:
         """Return one current authorised view."""
         ...
 
@@ -57,7 +57,7 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
 
-    def _reply(self, status: int, payload: bytes = ERROR) -> None:
+    def _reply(self, status: int, payload: bytes = ERROR, ttl_ms: int | None = None) -> None:
         self.send_response(status)
         for name, value in (
             ("Content-Type", "application/json"),
@@ -69,6 +69,8 @@ class _Handler(BaseHTTPRequestHandler):
             ("Connection", "close"),
         ):
             self.send_header(name, value)
+        if ttl_ms is not None:
+            self.send_header("X-SF335-View-TTL-Ms", str(ttl_ms))
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(payload)
@@ -95,14 +97,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(404)
             return
         try:
-            payload = server.service.get_view()
-            if not 0 < len(payload) <= 256 * 1024:
+            payload, ttl = server.service.get_snapshot()
+            if not 0 < len(payload) <= 256 * 1024 or not 0 < ttl <= 15_000:
                 self._reply(503)
                 return
         except Exception:
             self._reply(503)
             return
-        self._reply(200, payload)
+        self._reply(200, payload, ttl)
 
     def do_POST(self) -> None:
         self._reply(405)

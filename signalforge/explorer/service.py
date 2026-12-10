@@ -10,7 +10,7 @@ from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
 from signalforge.explorer.projection import project_approved_decision
 from signalforge.explorer.saved_evidence import admit_saved_lanes, check_anchors
-from signalforge.explorer.scope import FileRef
+from signalforge.explorer.scope import FileRef, utc
 
 
 def _pin(ref: FileRef) -> PinnedFileRef:
@@ -24,23 +24,37 @@ class ApprovedViewService:
         self._authority = authority
         self._payload = payload
         self._lock = threading.Lock()
+        remaining = (utc(authority.scope.expires_at) - datetime.now(UTC)).total_seconds()
+        self._expiry = threading.Timer(max(0, remaining), self.close)
+        self._expiry.daemon = True
+        self._expiry.start()
 
-    def get_view(self) -> bytes:
-        """Recheck authority on every serve and never return stale data on denial."""
+    def get_snapshot(self) -> tuple[bytes, int]:
+        """Serve only within the authority lease and a short browser lifetime."""
         with self._lock:
             if not self._payload:
                 raise AdapterUnavailable()
             try:
                 self._authority.refresh(datetime.now(UTC))
+                deadline = min(self._authority.checked_until,
+                               utc(self._authority.scope.expires_at))
+                ttl = min(15_000, int((deadline - datetime.now(UTC)).total_seconds() * 1000))
+                if ttl <= 0:
+                    raise AdapterUnavailable()
             except Exception:
                 self._payload = b""
                 raise AdapterUnavailable() from None
-            return self._payload
+            return self._payload, ttl
+
+    def get_view(self) -> bytes:
+        """Return the same checked snapshot without transport metadata."""
+        return self.get_snapshot()[0]
 
     def close(self) -> None:
         """Clear the service's view without persisting any result."""
         with self._lock:
             self._payload = b""
+            self._expiry.cancel()
 
 
 def build_approved_view(
