@@ -154,13 +154,16 @@ def test_historical_kind_is_denied_before_scenario_decoding(monkeypatch):
     worker["source_kind"] = custody.SOURCE_KIND
     packets[lane] = replace(packet, worker=_json(worker))
     pins[lane] = _pins(packets[lane])
+    decoded = []
 
     def forbidden(_raw):
+        decoded.append(True)
         raise AssertionError("Scenario or candle decoding invoked")
 
     monkeypatch.setattr(extract_fixture, "_decode", forbidden)
     with pytest.raises(FixtureWithheld, match="^EXPLORER_EXTRACTION_WITHHELD$"):
         _extract(packets, pins, decision, candles, start, end)
+    assert decoded == [], "Historical-kind input reached scenario or candle decoding"
 
 
 @pytest.mark.parametrize("defect", [
