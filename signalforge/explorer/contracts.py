@@ -4,7 +4,14 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 IS_START = datetime(2025, 10, 31, tzinfo=UTC)
 IS_END = datetime(2026, 7, 1, tzinfo=UTC)

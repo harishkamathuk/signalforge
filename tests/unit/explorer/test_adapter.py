@@ -234,7 +234,8 @@ def test_cross_window_terminal_denied_and_nonselected_oos_excluded() -> None:
     for result in records.values():
         result["outcomes"].append(row("private-oos", IS_END + timedelta(minutes=5),
                                       IS_END + timedelta(minutes=6)))
-    filtered = {key: saved_evidence._retain_is(result) for key, result in records.items()}
+    filtered = {key: saved_evidence._retain_is(result, DECISION.isoformat())
+                for key, result in records.items()}
     assert project_approved_decision(filtered, selected, chart(), scope()).wire_bytes() == initial
     records[("BTC_OHLC_PATH_V1", "REFERENCE_RAW")]["outcomes"][1].update(
         terminal_event_bucket=IS_END.isoformat(), exit_bucket=IS_END.isoformat(),

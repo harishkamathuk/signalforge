@@ -41,6 +41,7 @@ from signalforge.research.sf308_science_v2 import (
 )
 
 OOS_END = datetime(2026, 10, 30, tzinfo=UTC)
+_EXPECTED_FIXTURE_IDENTITY: str | None = None
 
 
 def _require(condition: bool) -> None:
@@ -200,14 +201,17 @@ def _common_identity(
              and strategy["id"] == "btc_momentum_baseline_v0"
              and strategy["version"] == "0.1.0-experimental"
              and strategy["engine_calculation_version"] == "engine-v1"
-             and strategy["synthetic_fixture_identity"] is None)
+             and strategy["synthetic_fixture_identity"] == _EXPECTED_FIXTURE_IDENTITY
+             and manifest["implementation"]["scenario_calculation_version"]
+                 == assumptions.calculation_version)
     expected = {
         "schema_version": ORACLE_SCHEMA, "science_contract": SCIENCE_CONTRACT,
         "source_dataset_id": s.dataset_id, "source_content_hash": s.content_hash,
         "source_diagnostic_id": s.diagnostic_id, "strategy_id": strategy["id"],
         "strategy_version": strategy["version"], "strategy_config_hash": strategy["config_hash"],
         "engine_calculation_version": strategy["engine_calculation_version"],
-        "repository_revision": s.producer_revision, "synthetic_fixture_identity": None,
+        "repository_revision": s.producer_revision,
+        "synthetic_fixture_identity": _EXPECTED_FIXTURE_IDENTITY,
         "is_start": scope.is_start, "oos_start": scope.is_end,
     }
     _require(all(oracle.get(k) == v for k, v in expected.items()))
@@ -224,12 +228,17 @@ def _common_identity(
     _require(len(actions) == len(set(actions)) and set(actions) <= set(visited))
     invariant = {k: manifest[k] for k in (
         "source", "strategy", "session_and_window", "resource_policy",
-        "resource_policy_semantic_hash", "implementation",
+        "resource_policy_semantic_hash",
     )}
+    # Calculation identity is path-specific, not a cross-lane invariant.
+    invariant["implementation"] = {
+        k: v for k, v in manifest["implementation"].items()
+        if k != "scenario_calculation_version"
+    }
     return invariant, set(actions)
 
 
-def _retain_is(result: dict[str, Any], selected: str | None = None) -> dict[str, object]:
+def _retain_is(result: dict[str, Any], selected: str) -> dict[str, object]:
     # Retain only IS decision cohorts and the lifecycle fields needed by the
     # existing causal checker. Earlier IS blockers may terminate after split;
     # the terminal time is private checker input, never a browser field.
@@ -243,7 +252,7 @@ def _retain_is(result: dict[str, Any], selected: str | None = None) -> dict[str,
         answer = {k: row[k] for k in causal_keys}
         # Only the selected contained outcome can carry economics beyond the
         # all-window verifier. Earlier blockers retain only causal lifecycle.
-        if (selected is None or row["signal_interval_end"] == selected) and (
+        if row["signal_interval_end"] == selected and (
             utc(row["terminal_event_bucket"]) < IS_END
         ):
             answer.update({k: row[k] for k in economic_keys})

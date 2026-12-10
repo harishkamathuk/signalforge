@@ -9,8 +9,15 @@ const bucket = z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+00:00$/).refine(
   return ms >= start && ms < end && new Date(ms).toISOString().replace(".000Z", "+00:00") === value;
 });
 const decimal = z.string().max(84).regex(/^-?\d+(?:\.\d+)?$/).refine((value) =>
-  Number.isFinite(Number(value)) && (Number(value) !== 0 || /^-?0+(?:\.0+)?$/.test(value)));
+  value.trim() === value && Number.isFinite(Number(value)) && (Number(value) !== 0 || /^-?0+(?:\.0+)?$/.test(value)));
 const price = decimal.refine((value) => Number(value) > 0);
+// Compare exact positive decimal strings before converting to chart coordinates.
+function greater(a: string, b: string): boolean {
+  const [ai = "0", af = ""] = a.split(".");
+  const [bi = "0", bf = ""] = b.split(".");
+  const scale = Math.max(af.length, bf.length);
+  return BigInt(ai + af.padEnd(scale, "0")) > BigInt(bi + bf.padEnd(scale, "0"));
+}
 const unavailable = z.strictObject({ status: z.literal("UNAVAILABLE"), reason_code: z.enum(["NOT_PERSISTED", "UNSUPPORTED"]) });
 const withheld = z.strictObject({ status: z.literal("WITHHELD"), reason_code: z.enum(["NOT_APPROVED", "BOUNDARY_CENSORED"]) });
 const notApplicable = z.strictObject({ status: z.literal("NOT_APPLICABLE"), reason_code: z.enum(["NO_FILL", "NOT_CREATED"]) });
@@ -130,7 +137,8 @@ export function admitAuthenticPresentation(input: unknown): ExplorerCase {
     const prior = view.candles[i - 1];
     const open = Number(c.open), high = Number(c.high), low = Number(c.low), close = Number(c.close);
     if ((prior && Date.parse(prior.bucket_start) + minute !== time)
-      || low > Math.min(open, close) || high < Math.max(open, close)
+      || greater(c.low, c.open) || greater(c.low, c.close)
+      || greater(c.open, c.high) || greater(c.close, c.high)
       || (c.volume === null) !== (view.units.volume_unit === "UNAVAILABLE")) reject();
     index.set(time, i);
     return { time: time / 1000, open, high, low, close, volume: c.volume };
