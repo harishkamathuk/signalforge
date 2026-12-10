@@ -55,7 +55,7 @@ function Explorer() {
 
         <OutcomeExplanation
           text={fcase.explanation[sel.profile]}
-          sameOutcome={fcase.id === "F1" && outcomes.OHLC.outcomeReason === outcomes.OLHC.outcomeReason}
+          sameOutcome={outcomes.OHLC.outcomeReason === outcomes.OLHC.outcomeReason}
           blockingState={selected.blockingState}
         />
         <ScenarioPriceChart fcase={fcase} outcome={selected} />

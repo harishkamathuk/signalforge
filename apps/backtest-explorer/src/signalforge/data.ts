@@ -26,7 +26,7 @@ const s02Candles = buildCandles(
 );
 
 // ---------------------------------------------------------------- S01
-const S01_EVENT = 10;
+const S01_EVENT = 9;
 
 const s01Candles = buildCandles(
   11,
@@ -34,7 +34,7 @@ const s01Candles = buildCandles(
   [
     [0, 90000],
     [4, 90150],
-    [9, 90300],
+    [8, 90300],
     [11, 89720],
     [25, 89820],
     [44, 89900],
@@ -57,36 +57,18 @@ export const CASES: FictionalCase[] = [
     title: "Same setup, different exit",
     ...admitPresentation("S02", savedProjections.S02, s02Candles),
     candles: s02Candles,
-    explanation: {
-      REFERENCE:
-        "Both scenarios use the same fictional one-minute candles. When the high is assumed to occur first, the modeled position reaches its target. When the low occurs first, the modeled position reaches its stop. The actual intraminute ordering is not observed.",
-      ADVERSE:
-        "The outcome classifications are unchanged: high before low still reaches the target and low before high still reaches the stop. The adverse lane outcomes are saved. Adverse prices and gross modeled R are withheld in this presentation.",
-    },
   },
   {
     id: "S01",
     title: "Entry versus invalidation",
     ...admitPresentation("S01", savedProjections.S01, s01Candles),
     candles: s01Candles,
-    explanation: {
-      REFERENCE:
-        "The saved high-before-low outcome records a modeled entry and stop in the same minute bucket. The low-before-high setup was invalidated before entry and expired unfilled. Raw trigger, independent signal stop and exact crossing times are unavailable.",
-      ADVERSE:
-        "The classifications match Reference: high before low enters and is stopped out; low before high is invalidated and expires unfilled. Adverse prices and gross modeled R are withheld in this presentation.",
-    },
   },
   {
     id: "F1",
     title: "Earlier setup blocks a second opportunity",
     ...admitPresentation("F1", savedProjections.F1, f1Candles),
     candles: f1Candles,
-    explanation: {
-      REFERENCE:
-        "Both saved reference lanes show the second opportunity was created and later expired without entry.",
-      ADVERSE:
-        "The adverse execution scenario leaves an earlier fictional position OPEN. That active position prevents the second opportunity from being created. The blocked opportunity must not be displayed as a losing trade or an expired filled position.",
-    },
   },
 ];
 

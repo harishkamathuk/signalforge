@@ -3,7 +3,14 @@
 import json
 from datetime import UTC, datetime, timedelta
 
-from project_fixture import IS_END, IS_START, PATHS, PROFILES, project_fictional_decision
+from project_fixture import (
+    APPROVED_STRATEGY,
+    IS_END,
+    IS_START,
+    PATHS,
+    PROFILES,
+    project_fictional_decision,
+)
 
 from signalforge.config.identity import canonical_config_json, config_hash
 from signalforge.research.scenario_execution import ScenarioExecutionManifest
@@ -67,11 +74,17 @@ def _row(when: datetime, *, opened: bool) -> dict[str, object]:
         "signal_interval_start": (when - timedelta(minutes=5)).isoformat(),
         "signal_interval_end": when.isoformat(),
         "entry_bucket": when.isoformat() if opened else None,
-        "terminal_event_bucket": TERMINAL.isoformat(),
+        "terminal_event_bucket": (TERMINAL if opened else when + timedelta(minutes=5)).isoformat(),
+        "valid_until_boundary": (when + timedelta(minutes=5)).isoformat(),
+        "strategy_cutoff_boundary": None,
+        "attempted_entry_bucket": None,
+        "holding_span_1m_buckets": (
+            1 + int((TERMINAL - when).total_seconds() / 60) if opened else None
+        ),
         "exit_bucket": TERMINAL.isoformat() if opened else None,
         "entry_price": "90500" if opened else None,
-        "modeled_stop_price": "89500" if opened else None,
-        "modeled_target_price": None,
+        "modeled_stop_price": "89500",
+        "modeled_target_price": "92000" if opened else None,
         "exit_price": "89500" if opened else None,
         "r": "-1" if opened else None,
     }
@@ -79,7 +92,7 @@ def _row(when: datetime, *, opened: bool) -> dict[str, object]:
 
 def _ambiguity_row(case: str, path: str, profile: str) -> dict[str, object]:
     decision = CASE_DECISIONS[case]
-    terminal = decision.replace(minute=18 if case == "S02" else 10)
+    terminal = decision.replace(minute=18 if case == "S02" else 9)
     result = _row(decision, opened=False)
     result["terminal_event_bucket"] = terminal.isoformat()
     high_first = path == "BTC_OHLC_PATH_V1"
@@ -92,9 +105,12 @@ def _ambiguity_row(case: str, path: str, profile: str) -> dict[str, object]:
         {
             "state": "CLOSED",
             "reason": reason,
-            "entry_bucket": decision.replace(minute=9 if case == "S02" else 10).isoformat(),
+            "entry_bucket": decision.replace(minute=9).isoformat(),
             "exit_bucket": terminal.isoformat(),
         }
+    )
+    result["holding_span_1m_buckets"] = 1 + int(
+        (terminal - datetime.fromisoformat(result["entry_bucket"])).total_seconds() / 60
     )
     result.update(
         zip(
@@ -117,9 +133,9 @@ def fixture_documents(case: str = "F1") -> tuple[dict[tuple[str, str], bytes], b
         "source_diagnostic_id": source_id,
     }
     strategy = {
-        "id": "fixture-strategy",
-        "version": "1",
-        "config_hash": "fixture-config",
+        "id": APPROVED_STRATEGY.strategy_id,
+        "version": APPROVED_STRATEGY.strategy_version,
+        "config_hash": APPROVED_STRATEGY.identify().config_hash,
         "engine_calculation_version": "fixture-engine",
         "synthetic_fixture_identity": fixture,
     }
@@ -158,10 +174,17 @@ def fixture_documents(case: str = "F1") -> tuple[dict[tuple[str, str], bytes], b
             }
             blocked = case == "F1" and profile == "ADVERSE_RAW"
             earlier = _row(EARLIER, opened=True)
+            earlier.update(zip(
+                ("entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r"),
+                S02_ECONOMICS[profile, "STOP"], strict=True,
+            ))
             if not blocked:
                 earlier["terminal_event_bucket"] = earlier["exit_bucket"] = (
                     DECISION - timedelta(minutes=1)
                 ).isoformat()
+                earlier["holding_span_1m_buckets"] = 1 + int(
+                    (DECISION - timedelta(minutes=1) - EARLIER).total_seconds() / 60
+                )
             outcomes = (
                 ([earlier] if blocked else [earlier, _row(decision, opened=False)])
                 if case == "F1"
