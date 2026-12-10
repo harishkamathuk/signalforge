@@ -164,7 +164,8 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
             running_revision="a" * 40, get=get,
     )
     live.refresh(now + timedelta(seconds=1))
-    for field, value in (("body", body.replace("scope: ONE", "scope: OTHER")), ("user", {"login": "not-owner"})):
+    for field, value in (("body", body.replace("scope: ONE", "scope: OTHER")),
+                         ("user", {"login": "not-owner"})):
         original = comment[field]
         comment[field] = value
         with pytest.raises(AdapterUnavailable):

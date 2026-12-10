@@ -29,7 +29,8 @@ const blocked = z.strictObject({
 const created = z.strictObject({
   membership: z.literal("CREATED"), state: z.enum(["CLOSED", "EXPIRED"]),
   reason: z.enum(["STOP", "TARGET", "PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END"]),
-  terminal_event_bucket: bucket, entry_bucket: bucket.nullable(), exit_bucket: bucket.nullable(),
+  terminal_event_bucket: bucket, valid_until_boundary: bucket, strategy_cutoff_boundary: bucket.nullable(),
+  entry_bucket: bucket.nullable(), exit_bucket: bucket.nullable(),
   entry_price: value, modeled_stop_price: value, modeled_target_price: value, exit_price: value, r: value,
 });
 const lane = z.discriminatedUnion("membership", [created, blocked]);
@@ -65,7 +66,6 @@ function amount(input: WireValue): Maybe<number> {
   return { kind: "unavailable", reason, availability: input.status };
 }
 const missing: Maybe<number> = { kind: "unavailable", reason: "Unavailable — not persisted", availability: "UNAVAILABLE" };
-const noFill: Maybe<number> = { kind: "unavailable", reason: "No fill", availability: "NOT_APPLICABLE" };
 const notCreated: Maybe<number> = { kind: "unavailable", reason: "Not applicable", availability: "NOT_APPLICABLE" };
 
 function mapLane(row: Lane, path: PricePath, profile: ExecutionProfile, decisionIndex: number,
@@ -86,16 +86,25 @@ function mapLane(row: Lane, path: PricePath, profile: ExecutionProfile, decision
   };
   const terminal = indexOf(row.terminal_event_bucket);
   if (terminal < decisionIndex) reject();
+  const decisionAt = Date.parse(row.terminal_event_bucket) - (terminal - decisionIndex) * minute;
+  const valid = Date.parse(row.valid_until_boundary);
+  const cutoff = row.strategy_cutoff_boundary === null ? Infinity : Date.parse(row.strategy_cutoff_boundary);
+  const terminalAt = Date.parse(row.terminal_event_bucket);
+  if (valid < decisionAt || valid % (5 * minute)) reject();
   const values = [row.entry_price, row.modeled_stop_price, row.modeled_target_price, row.exit_price, row.r];
   if (row.state === "EXPIRED") {
     if (!["PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END"].includes(row.reason)
       || row.entry_bucket !== null || row.exit_bucket !== null
-      || values.some((v) => v.status !== "NOT_APPLICABLE" || v.reason_code !== "NO_FILL")) reject();
+      || [row.entry_price, row.exit_price, row.r].some((v) => v.status !== "WITHHELD" && (v.status !== "NOT_APPLICABLE" || v.reason_code !== "NO_FILL"))
+      || row.modeled_stop_price.status === "NOT_APPLICABLE"
+      || (row.modeled_target_price.status === "NOT_APPLICABLE" && row.modeled_target_price.reason_code !== "NO_FILL")
+      || (row.reason === "VALIDITY_WINDOW_END" ? terminalAt < valid : terminalAt >= valid || terminalAt >= cutoff)) reject();
+    for (const v of [row.modeled_stop_price, row.modeled_target_price]) if (v.status === "SAVED" && Number(v.value) <= 0) reject();
     const headline = row.reason === "PRE_ENTRY_INVALIDATION" ? "Invalidated before entry" : "Expired without entry";
-    return { assumptions, headline, tone: "pending", rMultiple: noFill, outcomeReason: row.reason,
+    return { assumptions, headline, tone: "pending", rMultiple: amount(row.r), outcomeReason: row.reason,
       summary: "The saved opportunity ended without a modeled fill.", lifecycle: ["CREATED", "ARMED", "EXPIRED"],
-      actionable: true, modeledState: "EXPIRED (unfilled)", entry: noFill, stop: noFill,
-      target: noFill, exit: noFill, levels: [], events: [signal, armed, { state: "EXPIRED",
+      actionable: true, modeledState: "EXPIRED (unfilled)", entry: amount(row.entry_price), stop: amount(row.modeled_stop_price),
+      target: amount(row.modeled_target_price), exit: amount(row.exit_price), levels: [], events: [signal, armed, { state: "EXPIRED",
         title: headline, description: "No modeled fill or gross modeled R exists.",
         bucketIndex: terminal, marker: "expiry" }] };
   }
@@ -103,7 +112,7 @@ function mapLane(row: Lane, path: PricePath, profile: ExecutionProfile, decision
     || row.exit_bucket !== row.terminal_event_bucket || values.some((v) => v.status === "NOT_APPLICABLE")) reject();
   for (const v of values.slice(0, 4)) if (v.status === "SAVED" && Number(v.value) <= 0) reject();
   const entryIndex = indexOf(row.entry_bucket), exitIndex = terminal;
-  if (entryIndex < decisionIndex || entryIndex > exitIndex) reject();
+  if (entryIndex < decisionIndex || entryIndex > exitIndex || Date.parse(row.entry_bucket) >= valid || Date.parse(row.entry_bucket) >= cutoff) reject();
   const entry = amount(row.entry_price), stop = amount(row.modeled_stop_price), target = amount(row.modeled_target_price);
   const exit = amount(row.exit_price), rMultiple = amount(row.r);
   const levels: PriceLevel[] = [];

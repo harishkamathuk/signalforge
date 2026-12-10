@@ -77,6 +77,7 @@ class ApprovedReader:
         fd = os.open("/", flags)
         try:
             for part in self._root.parts[1:]:
+                self._check()
                 if part in (".", ".."):
                     raise AdapterUnavailable()
                 child = os.open(part, flags, dir_fd=fd)
@@ -90,6 +91,7 @@ class ApprovedReader:
                     raise AdapterUnavailable()
             self._require_private_dir(fd)
             for part in parts:
+                self._check()
                 child = os.open(part, flags, dir_fd=fd)
                 os.close(fd)
                 fd = child
@@ -144,6 +146,7 @@ class ApprovedReader:
         try:
             fd = self._open_dir(parts[:-1])
             try:
+                self._check()
                 file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                                   dir_fd=fd)
                 with os.fdopen(file_fd, "rb") as stream:
@@ -153,7 +156,19 @@ class ApprovedReader:
                             or before.st_nlink != 1 or before.st_size != ref.size_bytes):
                         raise AdapterUnavailable()
                     self._check()
-                    data = stream.read(ref.size_bytes + 1)
+                    remaining = ref.size_bytes
+                    buffer = bytearray()
+                    while remaining:
+                        self._check()
+                        block = stream.read(min(remaining, 1024**2))
+                        if not block:
+                            raise AdapterUnavailable()
+                        buffer.extend(block)
+                        remaining -= len(block)
+                    self._check()
+                    if stream.read(1):
+                        raise AdapterUnavailable()
+                    data = bytes(buffer)
                     self._check()
                     after = os.fstat(stream.fileno())
                     if (len(data) != ref.size_bytes or before.st_ino != after.st_ino

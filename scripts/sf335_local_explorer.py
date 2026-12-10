@@ -16,12 +16,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from signalforge.explorer.authority import (  # noqa: E402
+    AdmissionGuard,
     claim_session,
     clean_revision,
     load_config,
+    scope_commitment,
     verify_authority,
 )
 from signalforge.explorer.contracts import AdapterUnavailable  # noqa: E402
+from signalforge.explorer.runtime_identity import fingerprint_runtime, prepare_runtime  # noqa: E402
 from signalforge.explorer.saved_evidence import check_anchors  # noqa: E402
 from signalforge.explorer.server import bind_local_server  # noqa: E402
 from signalforge.explorer.service import build_approved_view  # noqa: E402
@@ -35,19 +38,43 @@ def main(argv: list[str] | None = None) -> int:
     """Run one authorised local session; no automatic retry, sync or install."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--decision-url")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--validate-config", action="store_true")
     mode.add_argument("--check", action="store_true")
+    mode.add_argument("--prepare-runtime", action="store_true")
+    mode.add_argument("--commit-scope", action="store_true")
     args = parser.parse_args(argv)
     service = server = worker = child = None
     session = None
     try:
         config = load_config(args.config)
+        revision = clean_revision(ROOT)
+        excluded = (Path(config.control_root), Path(config.custody_root),
+                    Path(config.candle_source_root))
+        if args.prepare_runtime:
+            print(prepare_runtime(ROOT, revision, excluded))
+            return 0
+        if args.commit_scope:
+            from signalforge.explorer.authority import _private_control
+            from signalforge.explorer.scope import ApprovedScope, strict_json
+
+            raw = _private_control(Path(config.scope_file), 64 * 1024)
+            ApprovedScope.model_validate(strict_json(raw))
+            print(scope_commitment(raw))
+            return 0
+        if not args.decision_url:
+            raise AdapterUnavailable()
         authority = verify_authority(
-            config, config_path=args.config, now=datetime.now(UTC),
-            running_revision=clean_revision(ROOT),
+            config, config_path=args.config, decision_url=args.decision_url,
+            now=datetime.now(UTC), running_revision=revision,
         )
         check_anchors(authority.scope)
+        guard = AdmissionGuard(authority)
+        identity, node, entry = fingerprint_runtime(ROOT, revision, excluded, guard.check)
+        if identity != authority.scope.runtime_sha256:
+            raise AdapterUnavailable()
+        guard.check()
         if args.validate_config:
             print("SF335_CONTROL_VALID")
             return 0
@@ -70,11 +97,11 @@ def main(argv: list[str] | None = None) -> int:
         resource.setrlimit(resource.RLIMIT_CPU, (cpu, hard))
         signal.signal(signal.SIGXCPU, _timeout)
         signal.signal(signal.SIGALRM, _timeout)
-        signal.alarm(limits.max_startup_seconds)
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, guard.seconds_left()))
         try:
-            service = build_approved_view(authority)
+            service = build_approved_view(authority, guard)
         finally:
-            signal.alarm(0)
+            signal.setitimer(signal.ITIMER_REAL, 0)
             # The bounded admission is over; Node must not inherit the Python
             # admission-only virtual address space and CPU limits.
             resource.setrlimit(resource.RLIMIT_AS, original_memory)
@@ -86,8 +113,9 @@ def main(argv: list[str] | None = None) -> int:
         server = bind_local_server(service, token)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
-        entry = ROOT / "apps/backtest-explorer/.output/server/index.mjs"
-        if not entry.is_file():
+        # Check again immediately before using the approved launch target.
+        guard.check()
+        if fingerprint_runtime(ROOT, revision, excluded, guard.check) != (identity, node, entry):
             raise AdapterUnavailable()
         # Only pass runtime essentials, never the owner's GitHub credentials or
         # protected config path. SSR receives the private transport token only.
@@ -98,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
             "SF335_INTERNAL_TOKEN": token,
         })
         child = subprocess.Popen(
-            ["node", str(entry)], cwd=entry.parent, env=env,
+            [str(node), str(entry)], cwd=entry.parent, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         print("http://127.0.0.1:4174/authentic", flush=True)

@@ -48,8 +48,9 @@ def build_approved_view(
 ) -> ApprovedViewService:
     """One admission under live authority; no automatic retry or alternate case."""
     try:
-        authority.refresh(datetime.now(UTC))
-        guard = guard or AdmissionGuard(authority)
+        if guard is None:
+            authority.refresh(datetime.now(UTC))
+            guard = AdmissionGuard(authority)
         guard.check()
         scope = authority.scope
         check_anchors(scope)
