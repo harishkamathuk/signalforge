@@ -1,4 +1,4 @@
-"""Descriptor-relative, pinned reads for explicitly approved local resources."""
+"""Descriptor-relative, pinned reads under the approved owner-UID T2 model."""
 
 import hashlib
 import os
@@ -27,7 +27,7 @@ class ReadBudget:
     max_component_bytes: int
 
     def debit(self, size: int) -> None:
-        """Reject a read before allocating bytes if its budget is inadequate."""
+        """Reject a read before allocation if its budget is inadequate."""
         if (type(size) is not int or not 0 < size <= self.max_component_bytes
                 or size > self.remaining_bytes or self.remaining_reads <= 0):
             raise AdapterUnavailable()
@@ -36,30 +36,39 @@ class ReadBudget:
 
 
 class ApprovedReader:
-    """Read only exact pinned files under a trusted owner-private root.
+    """Read only pinned resources; exact membership/marker checks are separate.
 
-    Construction and reads must occur only after external authority succeeds.
-    The owner UID remains trusted; this is not a hostile-host sandbox.
+    Construct only after external authority succeeds. The owner UID is trusted,
+    not a hostile-host sandbox. No original mutation, discovery or repair.
     """
 
     def __init__(
         self, root: Path, refs: tuple[PinnedFileRef, ...], budget: ReadBudget,
+        *, accepted_modes: frozenset[int] = frozenset({0o600}),
+        membership: dict[str, frozenset[str]] | None = None,
+        absent: frozenset[str] = frozenset(),
     ) -> None:
         if not root.is_absolute() or os.getuid() == 0:
+            raise AdapterUnavailable()
+        if not accepted_modes or not accepted_modes <= {0o600, 0o644}:
             raise AdapterUnavailable()
         self._root = root
         self._refs = {ref.relative_path: ref for ref in refs}
         if len(self._refs) != len(refs):
             raise AdapterUnavailable()
         self._budget = budget
+        self._modes = accepted_modes
+        self._membership = dict(membership or {})
+        self._absent = absent
 
-    def read(self, relative_path: str) -> bytes:
-        """Open a pinned file without following aliases or returning partial data."""
-        ref = self._refs.get(relative_path)
-        parts = relative_path.split("/")
-        if ref is None or any(p in ("", ".", "..") or "\\" in p for p in parts):
+    @staticmethod
+    def _parts(path: str) -> list[str]:
+        parts = path.split("/")
+        if any(p in ("", ".", "..") or "\\" in p for p in parts):
             raise AdapterUnavailable()
-        self._budget.debit(ref.size_bytes)
+        return parts
+
+    def _open_dir(self, parts: list[str]) -> int:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open("/", flags)
         try:
@@ -70,40 +79,88 @@ class ApprovedReader:
                 os.close(fd)
                 fd = child
                 info = os.fstat(fd)
-                # Sticky /tmp is allowed as an ancestor, not as the private root.
+                # Sticky /tmp is permitted as an ancestor, not the private root.
                 if info.st_uid not in (0, os.getuid()) or (
                     info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
                 ):
                     raise AdapterUnavailable()
             self._require_private_dir(fd)
-            for part in parts[:-1]:
+            for part in parts:
                 child = os.open(part, flags, dir_fd=fd)
                 os.close(fd)
                 fd = child
                 self._require_private_dir(fd)
-            file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                              dir_fd=fd)
-            with os.fdopen(file_fd, "rb") as stream:
-                before = os.fstat(stream.fileno())
-                if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
-                        or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1
-                        or before.st_size != ref.size_bytes):
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def check_membership(self, relative_path: str) -> None:
+        """List only the exact set directory expressly approved for membership."""
+        expected = self._membership.get(relative_path)
+        if expected is None:
+            raise AdapterUnavailable()
+        try:
+            fd = self._open_dir(self._parts(relative_path))
+            try:
+                if frozenset(os.listdir(fd)) != expected:
                     raise AdapterUnavailable()
-                data = stream.read(ref.size_bytes + 1)
-                after = os.fstat(stream.fileno())
-                if (len(data) != ref.size_bytes or before.st_ino != after.st_ino
-                        or before.st_dev != after.st_dev or before.st_size != after.st_size
-                        or before.st_mode != after.st_mode or before.st_uid != after.st_uid
-                        or before.st_nlink != after.st_nlink
-                        or before.st_mtime_ns != after.st_mtime_ns
-                        or before.st_ctime_ns != after.st_ctime_ns
-                        or hashlib.sha256(data).hexdigest() != ref.sha256):
-                    raise AdapterUnavailable()
-                return data
+            finally:
+                os.close(fd)
         except OSError:
             raise AdapterUnavailable() from None
-        finally:
-            os.close(fd)
+
+    def require_absent(self, relative_path: str) -> None:
+        """Reject an active/staging marker, including a dangling symlink."""
+        if relative_path not in self._absent:
+            raise AdapterUnavailable()
+        parts = self._parts(relative_path)
+        try:
+            fd = self._open_dir(parts[:-1])
+            try:
+                try:
+                    os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return
+                raise AdapterUnavailable()
+            finally:
+                os.close(fd)
+        except OSError:
+            raise AdapterUnavailable() from None
+
+    def read(self, relative_path: str) -> bytes:
+        """Open one exact pinned file without following aliases."""
+        ref = self._refs.get(relative_path)
+        if ref is None:
+            raise AdapterUnavailable()
+        parts = self._parts(relative_path)
+        self._budget.debit(ref.size_bytes)
+        try:
+            fd = self._open_dir(parts[:-1])
+            try:
+                file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                  dir_fd=fd)
+                with os.fdopen(file_fd, "rb") as stream:
+                    before = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                            or stat.S_IMODE(before.st_mode) not in self._modes
+                            or before.st_nlink != 1 or before.st_size != ref.size_bytes):
+                        raise AdapterUnavailable()
+                    data = stream.read(ref.size_bytes + 1)
+                    after = os.fstat(stream.fileno())
+                    if (len(data) != ref.size_bytes or before.st_ino != after.st_ino
+                            or before.st_dev != after.st_dev or before.st_size != after.st_size
+                            or before.st_mode != after.st_mode or before.st_uid != after.st_uid
+                            or before.st_nlink != after.st_nlink
+                            or before.st_mtime_ns != after.st_mtime_ns
+                            or before.st_ctime_ns != after.st_ctime_ns
+                            or hashlib.sha256(data).hexdigest() != ref.sha256):
+                        raise AdapterUnavailable()
+                    return data
+            finally:
+                os.close(fd)
+        except OSError:
+            raise AdapterUnavailable() from None
 
     @staticmethod
     def _require_private_dir(fd: int) -> None:
