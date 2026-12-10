@@ -44,8 +44,8 @@ def generated_service(
 
     monkeypatch.setattr(scenario, "START", CONTEXT - timedelta(minutes=1250))
     overrides = {1255: ("100", "105", "98", "100"),
-                 1280: ("100", "106", "98", "100") if oos_variant
-                 else ("100", "102", "98", "100")}
+                 1280: ("100", "100.05", "99.95", "100") if oos_variant
+                 else ("100", "105", "98", "100")}
     source = scenario._source(overrides=overrides)
     request = scenario._request(source)
     revision, matrix, audit = "e" * 40, "f" * 64, "d" * 64
@@ -93,6 +93,9 @@ def generated_service(
         )
         result = runner.run_verified(selected)
         assert result.failure is None and result.replay_verified
+        if policy == "BTC_OHLC_PATH_V1" and profile == "REFERENCE_RAW":
+            oos = [o for o in result.outcomes if o.signal_interval_end > base.oos_start]
+            assert len(oos) == 1 and (oos[0].state != "CLOSED") == oos_variant
         quality = directory / "source-quality.json"
         strict = directory / "strict-reference.json"
         saved = directory / "scenario-result.json"

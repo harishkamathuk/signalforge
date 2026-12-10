@@ -1,51 +1,63 @@
 # SF-335 authentic local adapter — proposed V1 contract
 
-Status: code-only implementation proposal. This document is not an owner grant,
-scientific approval, original-source authentication or permission to start the
-authentic launcher. #335 stays open after the first demonstration.
+Status: code-only implementation proposal. Not an owner grant, scientific
+approval or original-source authentication. #335 remains open after the first
+authentic demonstration.
 
-## Scope
+## Scientific scope and trust
 
-Reuse preserved four-lane original saved evidence, not a new backtest. Only one
-preselected IS decision and wholly IS source candle chunks may be admitted.
-The existing saved structural verifier parses mixed saved containers and checks
-all-window lifecycle, R and action structures. That internal traversal requires
-explicit 00 approval; no human OOS inspection, derived OOS metrics or output.
-Strict UNKNOWN is not PASS; T09b remains unproven; execution_valid=false.
+Reuse preserved four-lane original saved evidence, not a new backtest. Admit
+only one preselected IS decision and wholly IS source candle chunks. Existing
+structural verification traverses mixed saved containers and checks
+all-window lifecycle, R and action structures. That internal traversal
+requires explicit 00 approval; no human OOS inspection, derived OOS metrics or
+output. Strict UNKNOWN is not PASS; T09b remains unproven; execution_valid=false.
 Modeled fills and gross R are not observed fills or net/monetary profitability.
+G6 remains consumed.
 
-The original accepted custody anchors remain source controlled; the new reader
-reuses receipt/ACK/attestation comparison and saved verifier without invoking
-the consumed G6 release or any producer/replay/acquisition. The new descriptor
-reader opens only pinned files and exact approved membership directories and
-active markers. All component reads are counted against finite limits.
-Nonselected IS blocker lifecycle is retained only for the causal checker.
-No original files are modified. T2 is trusted owner UID, not hostile same-UID
-host attestation. No private identities, paths, arbitrary text, or OOS values
-are permitted in the browser response.
+The reader uses the accepted original custody anchors and existing receipt,
+ACK, attestation and saved verifier contracts without invoking historical
+producer, replay, acquisition or the consumed G6 release. Descriptor-based
+reads are restricted to exact pinned files, approved set membership and
+active-marker absence checks. Earlier IS blockers retain causal lifecycle,
+not unrelated economics. No original mutation or directory discovery.
+T2 trusts the owner UID, operating system, locally installed software and
+browser. This is not hostile same-UID isolation or OS attestation.
 
-## Authority before runtime
+## Approval-time commitment (F01, F04)
 
-00 and 04 must accept the exact implementation and private source-to-chunk
-binding, field/units policy, T2 assumptions and finite runtime/restart limits.
-A schema-valid config alone is not authority. Owner creates the separate scope
-record in an owner-only 0700 directory, 0600 single-link files. All roots are
-distinct. Scope includes exact registered lane/file pins, original source and
-producer/verifier anchors, approved one-minute chunk pins, selected decision,
-context, per-lane disclosure, resource limits and a random approval slot. The
-schema is in signalforge/explorer/scope.py. No scope template contains actual
-evidence. The independent accepted audit-to-chunk binding must be retained by
-the owner; a self-asserting raw sidecar is insufficient. Source modes and
-resource fit are not verified until approved local qualification.
+00 and 04 must accept the exact implementation and independently retained
+private audit-to-chunk linkage, fields/units, T2 assumptions, resources and
+restart policy. A schema-valid local configuration alone is not permission.
 
-After exact reviewed merge and independent 04 acceptance, the owner comment on
-#335 must contain one occurrence of each field below with actual revision,
-PR and random slot substituted. No private digest or evidence is published.
+The owner creates the exact scope in an owner-only 0700 control directory,
+with 0600 single-link config/scope files. Software, custody, candle and control
+roots must be disjoint. Scope includes exact file/component pins, original
+source and producer/verifier anchors, selected IS decision, context, per-lane
+disclosure, explicit resource limits, runtime fingerprint, random public
+approval slot and a **secret independent 256-bit random commitment_nonce**
+(generated locally with secrets.token_hex(32)). The nonce never leaves WSL.
+The scope includes config_sha256 over the exact config bytes. Source pins are
+bound to the independently retained audit-to-chunk qualification record by
+qualification_record_sha256. The adapter does not establish that record's
+scientific adequacy from a digest or a self-consistent sidecar; actual private
+qualification remains a separate authorised LOCAL gate.
+
+After preparing the approved software fingerprint and exact scope bytes, the
+local control-only --commit-scope command produces the domain-separated
+SHA-256 commitment to the exact bytes including the secret nonce. This is the
+only scope commitment published; no private file digests, nonce or data are
+published. The GitHub comment URL is supplied separately at launch so no
+self-referential hash is required.
+
+After reviewed merge and independent 04 acceptance, the owner makes a new
+unmodified comment on #335 containing exactly these fields (one per line):
 
     decision: APPROVE_SF335_IS_SINGLE_DECISION_READ_ONLY_V1
     software_revision: <reviewed merge SHA>
     implementation_pr: <PR number>
     approval_slot: <random public slot>
+    scope_commitment: <nonce-protected exact scope commitment>
     scope: ONE_PRIVATE_IS_DECISION
     allow_mixed_saved_authentication: true
     allow_full_saved_structure_checks: true
@@ -53,57 +65,107 @@ PR and random slot substituted. No private digest or evidence is published.
     display: OWNER_PRIVATE_LOOPBACK_ONLY
     private_scope: OWNER_RETAINED_EXACT_FILES_FIELDS_LIMITS
 
-The trusted owner retains the exact UTF-8 comment body digest and the exact
-local configuration byte SHA-256 (`config_sha256`) in the private scope;
-approval explicitly describes the operations in the scope. Changing either
-local control file invalidates an admitted view. The local
-launcher verifies GitHub through the owner's existing authenticated gh session,
-the exact merged revision, comment owner/body/chronology, private UID, expiry
-and revocation. No credentials in the repository or browser. Proposed maximum
-grant duration 60 minutes, remote approval lease 120 seconds, browser polling
-15 seconds; these remain proposed policy until 00/04 concurrence. Local
-sf335.revoked marker or changed scope denies every subsequent serve; expired
-lease refresh failure clears the view. Nonrestartable grants consume a separate
-private marker before original IO; explicit same-scope restart permission
-allows manual restart only. No automatic retry, fallback or renewal.
-The scope allows at most two first-pass chunks and 120 contiguous minutes.
+The launcher verifies comment owner, exact fields, creation after merge,
+unchanged creation/update timestamp, exact merge revision, immutable scope
+commitment, config pin, private UID, expiry and revocation through the
+existing local authenticated gh session. Editing the scope or comment,
+including repinning a self-consistent alternate candle pair, requires a new
+owner decision. No automatic retry, scope fallback, or automatic renewal of
+admission. A separate control marker and nonblocking session lock enforce
+single-use or expressly approved manual restart semantics.
 
-## Presentation and supported subset
+## Executed build identity (F02)
 
-The browser contract signalforge-explorer-authentic-is-v1 is distinct from
-fictional v2 and only contains the one approved decision and four lanes.
-Support contained CLOSED STOP/TARGET, unfilled EXPIRED and causally proven
-BLOCKED. An IS decision at the exact split is scientifically IS but outside
-the first chart subset. Cross-window or unresolved selected lanes deny the
-whole view. No substitute or economically selected alternate decision.
-Source OHLC is preserved; unknown volume is null and histogram omitted.
-Exact saved decimal strings are preserved in details, chart axes approximate.
-Missing indicators, independent signal stop, raw trigger and exact trace remain
-unavailable; no recomputation. Approved adverse economics are independently
-masked. No original IDs or timestamps outside the approved chart context.
+Use an isolated dedicated Python virtual environment, run Python with -I -B,
+install locked frontend dependencies and build from the reviewed clean
+checkout. --prepare-runtime requires .output absent (move any obsolete
+software build aside manually; no automatic deletion), builds and fingerprints
+the actual production output, tracked application/research code directories,
+canonical Python and Node binaries, Python standard library and installed
+library trees. No original roots are inspected. Safe internal library links
+are pinned, external/aliased output entry points denied. The fingerprint is
+local, revision-bound byte identity, not reproducible-build proof or hostile
+host attestation. The trusted owner must attest the clean build/dependency
+installation process; original runtime suitability is still unproved.
 
-The Python service serves a bounded snapshot in RAM only. Existing Node SSR
-application proxies fixed GET /api/atlas/evidence to a token-protected ephemeral
-IPv4 loopback listener. The browser cannot supply paths, IDs or time windows.
-The authentic route begins with a non-sensitive SSR shell and never falls back
-to fictional data. No export, cache, storage, public listener, external
-telemetry or data upload. Same-UID/browser-owner trust is explicit; screenshots
-taken by the owner cannot be revoked and are outside authorised distribution.
+The exact runtime_sha256 is committed in the owner scope. Before original IO,
+the launcher verifies actual software, stages the byte-identical built output
+in a private software-only temporary directory under control_root, and denies
+ancestor node_modules fallback. The canonical Node binary launches the staged
+entry with --no-global-search-paths and no NODE_PATH or user-supplied Node
+options. Verify the staged output and runtime again immediately before launch.
+No unpinned ignored .output may be used. The temporary software copy is
+removed on ordinary shutdown.
 
-## Verification and remaining scope
+## Finite admission and service lifetime (F03, F06)
 
-CI uses invented fixtures only. The four-lane saved admission regression uses
-actual synthetic scenario generation, source verification, pinned receipts,
-attestations, consumed records and the T1 structural verifier. The original
-trust anchors and window are substituted only in the test process. OHLC and
-OLHC calculation versions are validated per lane, not equated.
+The code implements conservative proposed maximums, subject to 00/04
+agreement and local resource qualification: one-hour grant, 120-second remote
+lease, 120-second startup and CPU ceilings, 4 GiB address-space ceiling,
+512 MiB per original file, 2 GiB total original reads, 42–44 pinned original
+files, two wholly IS candle chunks and 120 contiguous context minutes.
+The actual approved scope may be smaller. These are not owner-approved
+resource allocations or evidence that original files will fit.
 
-The production proxy/SSR integration test
-launches a test-only synthetic provider and renders the admitted React view;
-it does not authenticate original evidence or exercise real browser canvas
-rendering. Independent 04 must review exact code and authentic custody/source
-proof at the approved tier. The owner must verify actual WSL browser chart,
-listeners, denial and expiry, source/value reconciliation and absence of
-original writes. Report only approved coarse status, never actual payloads,
-HAR or screenshots. Browsing, aggregate summary, exports and expansion beyond
-one decision remain out of the first increment and require issue disposition.
+Admission is nonrenewable: the minimum of grant expiry, remote lease and
+startup deadline, using UTC and monotonic clocks. Check private controls
+before and after each original read/marker/membership operation, including
+bounded read blocks. Denial latches; CPU/address-space and wall alarm bound
+admission in the launcher. No subsequent original reads after a detected
+denial. No claim of atomic revocation inside an already in-flight OS syscall.
+Original bytes are not retained after selection; the bounded view is held
+only in service memory. No request can select another file, ID or interval.
+
+Serving checks private controls on every request; remote approval revalidated
+within its finite lease. Scope expiry clears service memory by timer; denial
+clears it permanently. No original reread/retry to refresh the view. A short
+response TTL (maximum 15 seconds, also bounded by remaining grant/lease) is
+reduced by proxy and browser request elapsed time. The client polls every
+10 seconds and independently expires the mounted view even without a
+successful poll, clears on hide/pagehide and revalidates on focus/pageshow.
+Late successes do not revive an expired request. Remote comment revocation
+can be observed only at lease renewal; local revocation is checked on
+subsequent serve. Already delivered pixels, paused/suspended browser JS,
+screenshots and devtools captures cannot be retroactively revoked. Do not
+claim a stronger guarantee than active-browser best-effort clearing under T2.
+
+## Presentation (F05)
+
+The separate signalforge-explorer-authentic-is-v1 presentation contains only
+one approved decision, source OHLC and four lanes. Support contained CLOSED
+STOP/TARGET, unfilled EXPIRED and causally proven BLOCKED. An IS decision at
+the exact split is scientifically IS but outside this first chart subset.
+Cross-window/unresolved lanes or unapproved required chronology deny the
+whole view. Entry must occur after the completed five-minute decision and
+before saved validity and any strategy cutoff; invalidation precedes these
+boundaries, validity expiry cannot precede validity end. Required validity
+and any cutoff boundary must be separately allowed and contained in context.
+No substitution or inferred trace.
+
+An expired setup can have a saved modeled stop; it is preserved when approved.
+No-fill entry/exit/R and absent post-fill target are not applicable, but
+unapproved fields are withheld, not mislabeled nonexistent. Unsupported or
+not-persisted values are unavailable. Raw trigger, independent signal stop,
+indicators and exact trace are unavailable; no recomputation. Exact saved
+decimal values in details, approximate chart axes. Unknown volume is null
+and histogram omitted. No original IDs or out-of-context timestamps.
+
+## Verification and remaining scope (F07)
+
+CI is synthetic only. Generated four-lane science is persisted, independently
+verified, admitted via actual pinned custody and candle readers (only
+synthetic source/window/anchor trust edges substituted in the test process),
+projected by the actual service and passed through the built Node API to the
+Atlas. Chromium tests exercise chart canvas and profile/path controls and
+denial. Focused tests cover scope repinning, file alias/hardlink denial,
+restart/concurrent session, read deadline, expiry, saved stop chronology and
+valid synthetic OOS noninterference. Refer to the exact-head CI results;
+the existence of a test is not a claim that it passed.
+
+Independent 04 must review exact code, trust substitutions and result.
+The owner must verify actual WSL artifact/runtime suitability, private audit
+binding, chart, listeners, denial/expiry, source/value reconciliation and
+absence of original writes within separately approved scope. Report only
+authorised coarse status; no private payload, HAR, screenshots or logs leave
+WSL. Browsing, aggregate summary, exports and expansion beyond one decision
+remain outside this milestone.

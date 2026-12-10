@@ -256,6 +256,28 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
     live.get = revoke_while_fetching
     with pytest.raises(AdapterUnavailable):
         live.refresh(live.checked_until)
+    (control / "sf335.revoked").unlink()
+    # A separately committed manual-restart scope can be restarted, but not
+    # run concurrently. It does not reuse the nonrestartable grant.
+    raw["allow_manual_same_scope_restart"] = True
+    raw["approval_slot"] = "fictional-slot-restart"
+    raw["candle_binding"]["audit_binding"]["owner_scope_slot"] = raw["approval_slot"]
+    restart_raw = json.dumps(raw).encode()
+    write(file, restart_raw)
+    comment["body"] = body.replace("fictional-slot-0001", raw["approval_slot"]).replace(
+        authority.scope_commitment(scope_raw), authority.scope_commitment(restart_raw),
+    )
+    restarted = authority.verify_authority(
+        loaded, config_path=config_file, decision_url=decision_url, now=now,
+        running_revision="a" * 40, get=get,
+    )
+    lock = authority.claim_session(restarted)
+    try:
+        with pytest.raises((AdapterUnavailable, OSError)):
+            authority.claim_session(restarted)
+    finally:
+        os.close(lock)
+    os.close(authority.claim_session(restarted))
 
 
 def test_bounded_candle_reader(tmp_path: Path) -> None:

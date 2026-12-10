@@ -11,10 +11,18 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+
+from signalforge.explorer.runtime_identity import (  # noqa: E402
+    output_fingerprint,
+    stage_output,
+)
+
 APP = ROOT / "apps/backtest-explorer"
 ORIGIN = "http://127.0.0.1:4174"
 
@@ -37,6 +45,7 @@ def main() -> None:
         cwd=ROOT, stdout=subprocess.PIPE,
     )
     node = None
+    staging = TemporaryDirectory(prefix="sf335-synthetic-runtime-")
     try:
         assert fixture.stdout is not None
         readable, _, _ = select.select([fixture.stdout], [], [], 30)
@@ -49,8 +58,11 @@ def main() -> None:
             "SF335_BACKEND_ORIGIN": f"http://127.0.0.1:{port}",
             "SF335_INTERNAL_TOKEN": "a" * 64,
         })
+        output = APP / ".output"
+        entry = stage_output(output, Path(staging.name) / "output",
+                             output_fingerprint(output), lambda: None)
         node = subprocess.Popen(
-            ["node", ".output/server/index.mjs"], cwd=APP, env=env,
+            ["node", "--no-global-search-paths", str(entry)], cwd=entry.parent, env=env,
         )
         deadline = time.monotonic() + 15
         while True:
@@ -104,6 +116,7 @@ def main() -> None:
     finally:
         stop(node)
         stop(fixture)
+        staging.cleanup()
 
 
 if __name__ == "__main__":

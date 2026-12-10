@@ -172,13 +172,14 @@ See [the extraction field and validation map](evidence/EXTRACTION.md).
 
 ## Authentic one-decision local mode (not authorised by installation)
 
-The existing `/` route remains fictional. The new `/authentic` route is
-unavailable without the separately approved WSL service. See the
+The `/` route remains fictional; `/authentic` is unavailable without the
+separately approved local service. Read the
 [proposed V1 contract](../../docs/engineering/sf335-authentic-adapter-contract-v1.md).
-No original access is permitted merely by merging or building this code.
+Do not open any original data merely because the software builds.
 
-After a reviewed merge, manually sync the exact approved revision. From the
-repository root (use the established virtual environment):
+After reviewed merge, manually sync the exact approved revision. Use a
+dedicated isolated WSL Python virtual environment (no system/user site
+packages). From the repository root, install/test using synthetic data:
 
 ```sh
 python -m pip install -e '.[dev,research]'
@@ -193,27 +194,45 @@ SF335_PRODUCTION_E2E=1 npm test -- src/test/authentic-e2e.test.tsx
 cd ../..
 ```
 
-Only after independent 04 and explicit 00 authority, create the owner-private
-config and scope per the contract. Do not share its path or content in chat.
-Existing local gh authentication is required for the fixed GitHub authority
-endpoint. The control check does not open original evidence:
+The connected Chromium proof is in CI; it uses only generated synthetic
+science. For actual local qualification, ensure the exact clean checkout,
+owner-private config and separate original roots. Move any existing
+`.output` software build aside manually (no original-file moves).
+Prepare the fresh software fingerprint using the dedicated venv:
 
 ```sh
-python scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" --validate-config
+python -I -B scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" --prepare-runtime
 ```
 
-The next command **does** open the exact approved original files. Start only
-within the separate valid grant; it consumes a nonrestartable scope before IO.
-Do not first execute --check unless a separate admission is expressly permitted.
+This control-only build never opens original sources. Retain its fingerprint
+in the private scope as runtime_sha256. With the exact scope and locally
+generated secret nonce, prepare the approval-time commitment:
 
 ```sh
-python scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG"
+python -I -B scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" --commit-scope
 ```
 
-Open http://127.0.0.1:4174/authentic and compare the approved decision and all
-four lanes with the authenticated saved fields; inspect the loopback listeners
-and no-store same-origin requests locally. Missing units/fields stay
-unavailable. Use Ctrl+C to shut down. Local revocation marker or expiry denies
-view refresh. Report only permitted coarse status; no authentic data, private
-paths, IDs, browser captures or logs leave WSL. On any denial, STOP; do not
-substitute a file, change permission, rerun research or renew authority.
+Only the nonce-protected scope commitment is publishable. After explicit 00
+approval of that exact scope and independent 04 acceptance, supply the new
+immutable owner comment URL via SF335_DECISION_URL. Validate control and
+actual runtime identity without original reads:
+
+```sh
+python -I -B scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" \
+  --decision-url "$SF335_DECISION_URL" --validate-config
+```
+
+The next command **does** open the exact approved original files; use only
+inside the separately valid grant. It consumes a nonrestartable scope before
+IO. Do not first run --check unless another admission is expressly allowed.
+
+```sh
+python -I -B scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" \
+  --decision-url "$SF335_DECISION_URL"
+```
+
+Open http://127.0.0.1:4174/authentic. Compare the selected decision and four
+lanes with the admitted saved fields and source candles, check loopback
+listeners and denial/expiry, and stop with Ctrl+C. Report only permitted
+coarse status. On any denial STOP; do not substitute a file, change
+permissions, rerun protected research or silently renew authority.
