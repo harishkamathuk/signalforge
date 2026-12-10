@@ -12,7 +12,7 @@ permissions:
 jobs:
   fictional-app:
     name: Saved adapter and frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright 1.57 supports this runner; ubuntu-latest moved to 26.04.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
