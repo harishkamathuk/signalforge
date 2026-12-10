@@ -10,6 +10,7 @@ import sys
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -24,7 +25,13 @@ from signalforge.explorer.authority import (  # noqa: E402
     verify_authority,
 )
 from signalforge.explorer.contracts import AdapterUnavailable  # noqa: E402
-from signalforge.explorer.runtime_identity import fingerprint_runtime, prepare_runtime  # noqa: E402
+from signalforge.explorer.runtime_identity import (  # noqa: E402
+    fingerprint_runtime,
+    output_fingerprint,
+    prepare_runtime,
+    require_disjoint,
+    stage_output,
+)
 from signalforge.explorer.saved_evidence import check_anchors  # noqa: E402
 from signalforge.explorer.server import bind_local_server  # noqa: E402
 from signalforge.explorer.service import build_approved_view  # noqa: E402
@@ -47,11 +54,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     service = server = worker = child = None
     session = None
+    staging = None
     try:
         config = load_config(args.config)
-        revision = clean_revision(ROOT)
         excluded = (Path(config.control_root), Path(config.custody_root),
                     Path(config.candle_source_root))
+        require_disjoint(ROOT, excluded)
+        revision = clean_revision(ROOT)
         if args.prepare_runtime:
             print(prepare_runtime(ROOT, revision, excluded))
             return 0
@@ -71,13 +80,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         check_anchors(authority.scope)
         guard = AdmissionGuard(authority)
-        identity, node, entry = fingerprint_runtime(ROOT, revision, excluded, guard.check)
+        identity, node, entry, output_digest = fingerprint_runtime(
+            ROOT, revision, excluded, guard.check,
+        )
         if identity != authority.scope.runtime_sha256:
             raise AdapterUnavailable()
         guard.check()
         if args.validate_config:
             print("SF335_CONTROL_VALID")
             return 0
+        # Verify the actual isolated runtime before any original IO. A fresh
+        # private software-only staging tree prevents unpinned Node fallback.
+        staging = TemporaryDirectory(prefix="sf335-runtime-", dir=config.control_root)
+        staged = Path(staging.name) / "output"
+        launch_entry = stage_output(entry.parents[1], staged, output_digest, guard.check)
         session = claim_session(authority)
         limits = authority.scope.limits
         # Bound original admission in the dedicated launcher process. Disable
@@ -115,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
         worker.start()
         # Check again immediately before using the approved launch target.
         guard.check()
-        if fingerprint_runtime(ROOT, revision, excluded, guard.check) != (identity, node, entry):
+        if (fingerprint_runtime(ROOT, revision, excluded, guard.check)
+                != (identity, node, entry, output_digest)
+                or output_fingerprint(staged, guard.check) != output_digest):
             raise AdapterUnavailable()
         # Only pass runtime essentials, never the owner's GitHub credentials or
         # protected config path. SSR receives the private transport token only.
@@ -126,7 +144,8 @@ def main(argv: list[str] | None = None) -> int:
             "SF335_INTERNAL_TOKEN": token,
         })
         child = subprocess.Popen(
-            [str(node), str(entry)], cwd=entry.parent, env=env,
+            [str(node), "--no-global-search-paths", str(launch_entry)],
+            cwd=launch_entry.parent, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         print("http://127.0.0.1:4174/authentic", flush=True)
@@ -153,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
             server.server_close()
         if session is not None:
             os.close(session)
+        if staging is not None:
+            staging.cleanup()
 
 
 if __name__ == "__main__":

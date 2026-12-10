@@ -237,7 +237,8 @@ class AuthenticView(StrictModel):
                     cutoff = (minute(lane.strategy_cutoff_boundary)
                               if lane.strategy_cutoff_boundary is not None else None)
                     terminal = minute(lane.terminal_event_bucket)
-                    if valid < end or valid.minute % 5:
+                    if (valid < end or valid.minute % 5 or valid not in times
+                            or (cutoff is not None and cutoff not in times)):
                         raise AdapterUnavailable()
                     if lane.entry_bucket is not None:
                         entry = minute(lane.entry_bucket)

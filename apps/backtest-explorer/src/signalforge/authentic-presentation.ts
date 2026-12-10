@@ -91,6 +91,8 @@ function mapLane(row: Lane, path: PricePath, profile: ExecutionProfile, decision
   const cutoff = row.strategy_cutoff_boundary === null ? Infinity : Date.parse(row.strategy_cutoff_boundary);
   const terminalAt = Date.parse(row.terminal_event_bucket);
   if (valid < decisionAt || valid % (5 * minute)) reject();
+  indexOf(row.valid_until_boundary);
+  if (row.strategy_cutoff_boundary !== null) indexOf(row.strategy_cutoff_boundary);
   const values = [row.entry_price, row.modeled_stop_price, row.modeled_target_price, row.exit_price, row.r];
   if (row.state === "EXPIRED") {
     if (!["PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END"].includes(row.reason)

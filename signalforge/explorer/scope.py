@@ -166,6 +166,7 @@ class AuditBinding(StrictModel):
 
     basis: Literal["OWNER_RETAINED_ACCEPTED_ORIGINAL_AUDIT"]
     owner_scope_slot: str
+    qualification_record_sha256: Hex64
 
 
 class Chunk(StrictModel):

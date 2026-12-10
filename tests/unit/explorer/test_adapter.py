@@ -350,18 +350,24 @@ def test_service_clears_view_on_authority_failure() -> None:
 
 
 def test_runtime_fingerprint_rejects_alias_and_changed_entry(tmp_path: Path) -> None:
-    from signalforge.explorer.runtime_identity import Fingerprint
+    from signalforge.explorer.runtime_identity import Fingerprint, output_fingerprint, stage_output
 
     output = tmp_path / "output"
     output.mkdir()
-    entry = output / "index.mjs"
+    (output / "server").mkdir()
+    entry = output / "server/index.mjs"
     entry.write_bytes(b"reviewed build")
+    expected = output_fingerprint(output)
+    staged = stage_output(output, tmp_path / "staged", expected, lambda: None)
+    assert staged.read_bytes() == entry.read_bytes()
     first = Fingerprint(lambda: None)
     first.tree("output", output)
     entry.write_bytes(b"stale build")
     changed = Fingerprint(lambda: None)
     changed.tree("output", output)
     assert changed.hash.hexdigest() != first.hash.hexdigest()
+    with pytest.raises(AdapterUnavailable):
+        stage_output(output, tmp_path / "stale", expected, lambda: None)
     entry.unlink()
     entry.symlink_to(tmp_path / "missing")
     with pytest.raises((AdapterUnavailable, OSError)):

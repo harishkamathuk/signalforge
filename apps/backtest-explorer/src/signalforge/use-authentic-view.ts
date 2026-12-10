@@ -19,7 +19,7 @@ export function useAuthenticView(): AuthenticState {
         setState({ status: "UNAVAILABLE" });
         return;
       }
-      const started = performance.now();
+      const started = performance.now(), wallStarted = Date.now();
       const current = new AbortController();
       request = current;
       const timeout = window.setTimeout(() => {
@@ -36,7 +36,7 @@ export function useAuthenticView(): AuthenticState {
           throw new Error("Unavailable");
         const input: unknown = await response.json();
         const view = admitAuthenticPresentation(input);
-        const remaining = Math.floor(Number(ttl) - (performance.now() - started));
+        const remaining = Math.floor(Number(ttl) - Math.max(performance.now() - started, Date.now() - wallStarted));
         if (active && request === current && !current.signal.aborted && document.visibilityState === "visible") {
           if (remaining <= 0) throw new Error("Expired");
           clearExpiry();
