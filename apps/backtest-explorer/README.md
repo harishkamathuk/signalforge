@@ -169,3 +169,51 @@ adverse-value withholding or chart input. Its candle document needs an explicit
 frontend conversion/admission stage before a future app can load it. No SQLite,
 upload endpoint, arbitrary-path endpoint or evidence-serving mode is added.
 See [the extraction field and validation map](evidence/EXTRACTION.md).
+
+## Authentic one-decision local mode (not authorised by installation)
+
+The existing `/` route remains fictional. The new `/authentic` route is
+unavailable without the separately approved WSL service. See the
+[proposed V1 contract](../../docs/engineering/sf335-authentic-adapter-contract-v1.md).
+No original access is permitted merely by merging or building this code.
+
+After a reviewed merge, manually sync the exact approved revision. From the
+repository root (use the established virtual environment):
+
+```sh
+python -m pip install -e '.[dev,research]'
+python -m pytest -q tests/unit/explorer tests/integration/explorer
+cd apps/backtest-explorer
+bun install --frozen-lockfile
+npm test
+npm run build
+npx tsc --noEmit
+npm run lint
+SF335_PRODUCTION_E2E=1 npm test -- src/test/authentic-e2e.test.tsx
+cd ../..
+```
+
+Only after independent 04 and explicit 00 authority, create the owner-private
+config and scope per the contract. Do not share its path or content in chat.
+Existing local gh authentication is required for the fixed GitHub authority
+endpoint. The control check does not open original evidence:
+
+```sh
+python scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" --validate-config
+```
+
+The next command **does** open the exact approved original files. Start only
+within the separate valid grant; it consumes a nonrestartable scope before IO.
+Do not first execute --check unless a separate admission is expressly permitted.
+
+```sh
+python scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG"
+```
+
+Open http://127.0.0.1:4174/authentic and compare the approved decision and all
+four lanes with the authenticated saved fields; inspect the loopback listeners
+and no-store same-origin requests locally. Missing units/fields stay
+unavailable. Use Ctrl+C to shut down. Local revocation marker or expiry denies
+view refresh. Report only permitted coarse status; no authentic data, private
+paths, IDs, browser captures or logs leave WSL. On any denial, STOP; do not
+substitute a file, change permission, rerun research or renew authority.
