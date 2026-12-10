@@ -25,7 +25,10 @@ jobs:
         with:
           bun-version: "1.4.5"
       - name: Python dependencies
-        run: python -m pip install -e '.[dev,research]'
+        run: |
+          python -m venv "$RUNNER_TEMP/sf335-venv"
+          "$RUNNER_TEMP/sf335-venv/bin/python" -m pip install -e '.[dev,research]'
+          echo "$RUNNER_TEMP/sf335-venv/bin" >> "$GITHUB_PATH"
       - name: Saved-byte adapter suite
         run: python -m pytest -q apps/backtest-explorer/evidence tests/unit/explorer tests/integration/explorer
       - name: Locked frontend dependencies
@@ -45,5 +48,7 @@ jobs:
         run: |
           python -m pip install 'playwright==1.57.0'
           python -m playwright install --with-deps chromium
+      - name: Actual built runtime identity
+        run: python -I -B tests/integration/explorer/runtime_proof.py
       - name: Connected saved-science Chromium proof
         run: python tests/integration/explorer/browser_proof.py

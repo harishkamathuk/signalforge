@@ -251,7 +251,7 @@ def generated_service(
     url = "https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-9999999999"
     # No network: exact synthetic commitment and local controls remain checked.
     from signalforge.explorer import authority
-    body = "\\n".join((
+    body = "\n".join((
         "decision: " + authority.DECISION,
         "software_revision: " + approved.software_revision,
         f"implementation_pr: {approved.implementation_pr_number}",
@@ -276,7 +276,11 @@ def generated_service(
 
     live = LiveAuthority(config, config_path, approved, digest(raw_scope),
                          commitment, url, now, get)
-    return build_approved_view(live), root, sets[0]
+    try:
+        return build_approved_view(live), root, sets[0]
+    except AdapterUnavailable as exc:
+        # Only this synthetic fixture may expose the chained denial reason.
+        raise AssertionError("Synthetic admission failed") from exc.__context__
 
 
 def test_four_lane_custody_and_saved_science(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
