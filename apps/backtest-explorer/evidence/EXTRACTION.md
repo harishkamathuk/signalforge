@@ -105,5 +105,14 @@ not save those indicator values. Display unavailable or omit indicators.
   are distinct tests. Neither is established by the in-memory fixture suite.
 
 No database, scientific simulation, original-source reader, upload, public
-listener or historical admission switch is introduced. Independent review and
-applicable DoD remain required before merge; this task does not merge PR #351.
+listener or historical admission switch is introduced. This fictional-only
+follow-up builds on merged PR #351 and reuses its accepted lifecycle/economic
+checks. It does not repeat or extend authentic admission. Independent review,
+CI and applicable DoD apply to this follow-up before its own eligible FIN.
+
+The original four WSL changes were preserved in a separate Git commit before
+reconciling merged develop. The harness is retained because it adds the distinct
+packet/candle-window boundary and combined allowlist absent from the original
+projection. Tests cover all three cases, caller immutability, record pins and
+resealed cross-lane disagreement, fixed-error denial, 120-row and byte budgets,
+and candle split-boundary behavior. Frontend code and launch modes are unchanged.
