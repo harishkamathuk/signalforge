@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import { PATH_LABEL, PROFILE_LABEL } from "@/signalforge/data";
 import { bucketLabel } from "@/signalforge/format";
-import type { FictionalCandle, ModeledEvent, ScenarioOutcome } from "@/signalforge/types";
+import type { ExplorerCandle, ModeledEvent, ScenarioOutcome } from "@/signalforge/types";
 
 const dot: Record<ModeledEvent["state"], string> = {
   SIGNAL: "bg-signal",
@@ -16,9 +16,11 @@ const dot: Record<ModeledEvent["state"], string> = {
 export function DecisionTimeline({
   outcome,
   candles,
+  authentic = false,
 }: {
   outcome: ScenarioOutcome;
-  candles: FictionalCandle[];
+  candles: ExplorerCandle[];
+  authentic?: boolean;
 }) {
   const { events, lifecycle, assumptions } = outcome;
   return (
@@ -43,7 +45,7 @@ export function DecisionTimeline({
         ))}
       </ol>
       <p className="border-t px-4 py-2 text-[11px] text-muted-foreground">
-        Timestamps mark illustrative one-minute buckets. Event order within a bucket is assumed.
+        {authentic ? "Timestamps mark admitted UTC minute buckets. Intraminute event order and exact event times are not observed." : "Timestamps mark illustrative one-minute buckets. Event order within a bucket is assumed."}
       </p>
     </section>
   );
