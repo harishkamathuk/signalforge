@@ -18,9 +18,9 @@ from explorer_fixtures import CONTEXT, chunk_fixture, digest, pin, scope
 from scripts import sf308_protected_v2_custody as custody
 from signalforge.explorer import saved_evidence as admission
 from signalforge.explorer.authority import LiveAuthority, scope_commitment
-from signalforge.explorer.service import ApprovedViewService, build_approved_view
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.scope import LANES, CandleBinding, LocalConfig, SavedSet
+from signalforge.explorer.service import ApprovedViewService, build_approved_view
 from signalforge.research.historical_execution import (
     HistoricalBarExecutionRunner,
     HistoricalExecutionAssumptionProfile,
