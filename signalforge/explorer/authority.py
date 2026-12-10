@@ -9,7 +9,7 @@ import subprocess
 import time
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -117,9 +117,25 @@ class LiveAuthority:
     decision_url: str
     checked_until: datetime
     get: Callable[[str], dict[str, Any]]
+    lease_deadline: float = field(default=0.0, init=False)
+    grant_deadline: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.grant_deadline = time.monotonic() + max(
+            0.0, (utc(self.scope.expires_at) - datetime.now(UTC)).total_seconds(),
+        )
+
+    def seconds_left(self) -> float:
+        """Bound authority by both UTC and monotonic grant/lease deadlines."""
+        now = datetime.now(UTC)
+        monotonic = time.monotonic()
+        return min((utc(self.scope.expires_at) - now).total_seconds(),
+                   (self.checked_until - now).total_seconds(),
+                   self.grant_deadline - monotonic, self.lease_deadline - monotonic)
 
     def _check_local(self, now: datetime) -> None:
-        if (now.tzinfo is None or not utc(self.scope.not_before) <= now
+        if (time.monotonic() >= self.grant_deadline
+                or now.tzinfo is None or not utc(self.scope.not_before) <= now
                 < utc(self.scope.expires_at)
                 or os.getuid() != self.scope.owner_uid
                 or os.path.lexists(Path(self.config.control_root) / "sf335.revoked")
@@ -134,7 +150,7 @@ class LiveAuthority:
     def refresh(self, now: datetime) -> None:
         """Check live private scope and renew the short remote lease if due."""
         self._check_local(now)
-        if now >= self.checked_until:
+        if now >= self.checked_until or time.monotonic() >= self.lease_deadline:
             started = time.monotonic()
             _check_comment(self.scope, self.commitment, self.decision_url, self.get)
             finished = now + timedelta(seconds=time.monotonic() - started)
@@ -147,6 +163,8 @@ class LiveAuthority:
             if finished >= deadline:
                 raise AdapterUnavailable()
             self.checked_until = deadline
+            self.lease_deadline = min(self.grant_deadline, started +
+                                      self.scope.public_approval_lease_seconds)
 
 
 def scope_commitment(raw: bytes) -> str:
@@ -181,10 +199,8 @@ def _check_comment(
         "private_scope: OWNER_RETAINED_EXACT_FILES_FIELDS_LIMITS",
     )
     lines = body.splitlines()
-    for field in required:
-        key = field.split(":", 1)[0] + ":"
-        if [line for line in lines if line.startswith(key)] != [field]:
-            raise AdapterUnavailable()
+    if len(lines) != len(required) or set(lines) != set(required):
+        raise AdapterUnavailable()
     pr = get(f"/pulls/{scope.implementation_pr_number}")
     merged = pr.get("merged_at")
     created = comment.get("created_at")
@@ -192,6 +208,7 @@ def _check_comment(
             or pr.get("base", {}).get("ref") != "develop"
             or pr.get("base", {}).get("repo", {}).get("full_name") != "harishkamathuk/signalforge"
             or not isinstance(merged, str) or not isinstance(created, str)
+            or comment.get("updated_at") != created
             or datetime.fromisoformat(created) < datetime.fromisoformat(merged)):
         raise AdapterUnavailable()
 
@@ -227,7 +244,9 @@ class AdmissionGuard:
         self.until = min(utc(authority.scope.expires_at), authority.checked_until)
         self.deadline = time.monotonic() + min(
             authority.scope.limits.max_startup_seconds, (self.until - now).total_seconds(),
+            authority.seconds_left(),
         )
+        self.failed = False
         self.check()
 
     def seconds_left(self) -> float:
@@ -237,11 +256,15 @@ class AdmissionGuard:
 
     def check(self) -> None:
         """Deny before or after IO when expiry, lease or revocation applies."""
-        if self.seconds_left() <= 0:
-            raise AdapterUnavailable()
-        self.authority._check_local(datetime.now(UTC))
-        if self.seconds_left() <= 0:
-            raise AdapterUnavailable()
+        try:
+            if self.failed or self.seconds_left() <= 0:
+                raise AdapterUnavailable()
+            self.authority._check_local(datetime.now(UTC))
+            if self.seconds_left() <= 0:
+                raise AdapterUnavailable()
+        except Exception:
+            self.failed = True
+            raise AdapterUnavailable() from None
 
 
 def clean_revision(root: Path) -> str:

@@ -112,6 +112,7 @@ class ApprovedReader:
                 self._check()
                 if frozenset(os.listdir(fd)) != expected:
                     raise AdapterUnavailable()
+                self._check()
             finally:
                 os.close(fd)
         except OSError:
@@ -129,6 +130,7 @@ class ApprovedReader:
                 try:
                     os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:
+                    self._check()
                     return
                 raise AdapterUnavailable()
             finally:

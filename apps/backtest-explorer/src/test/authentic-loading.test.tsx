@@ -21,6 +21,24 @@ describe("authentic loading", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(result.current.status).toBe("UNAVAILABLE"));
   });
+  it("clears a valid view when the transport lease expires", async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(wireFixture()), {
+      headers: { "X-SF335-View-TTL-Ms": "250" },
+    })));
+    const { result } = renderHook(useAuthenticView);
+    await waitFor(() => expect(result.current.status).toBe("READY"));
+    await waitFor(() => expect(result.current.status).toBe("UNAVAILABLE"), { timeout: 1000 });
+  });
+  it("rejects a stale success that arrives beyond its lease", async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return new Response(JSON.stringify(wireFixture()), { headers: { "X-SF335-View-TTL-Ms": "1" } });
+    }));
+    const { result } = renderHook(useAuthenticView);
+    await waitFor(() => expect(result.current.status).toBe("UNAVAILABLE"));
+  });
   it("rejects a fictional or invalid response", async () => {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"schema":"fictional"}')));

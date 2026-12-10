@@ -36,9 +36,7 @@ class ApprovedViewService:
                 raise AdapterUnavailable()
             try:
                 self._authority.refresh(datetime.now(UTC))
-                deadline = min(self._authority.checked_until,
-                               utc(self._authority.scope.expires_at))
-                ttl = min(15_000, int((deadline - datetime.now(UTC)).total_seconds() * 1000))
+                ttl = min(15_000, int(self._authority.seconds_left() * 1000))
                 if ttl <= 0:
                     raise AdapterUnavailable()
             except Exception:

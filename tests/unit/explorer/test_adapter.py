@@ -155,7 +155,8 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
                     "issues/335#issuecomment-9999999999")
     comment = {"issue_url": authority.API + "/issues/335",
                "user": {"login": "harishkamathuk"}, "body": body,
-               "created_at": (now - timedelta(minutes=2)).isoformat()}
+               "created_at": (now - timedelta(minutes=2)).isoformat(),
+               "updated_at": (now - timedelta(minutes=2)).isoformat()}
     pr = {"merged": True, "merge_commit_sha": raw["software_revision"],
           "base": {"ref": "develop", "repo": {"full_name": "harishkamathuk/signalforge"}},
           "merged_at": (now - timedelta(minutes=3)).isoformat()}
@@ -332,6 +333,8 @@ def test_service_clears_view_on_authority_failure() -> None:
         revoked = False
         scope = scope()
         checked_until = datetime.now(UTC) + timedelta(seconds=30)
+        def seconds_left(self) -> float:
+            return (self.checked_until - datetime.now(UTC)).total_seconds()
         def refresh(self, _now: datetime) -> None:
             if self.revoked:
                 raise AdapterUnavailable()
@@ -380,7 +383,7 @@ def test_admission_deadline_never_renews(monkeypatch: pytest.MonkeyPatch) -> Non
     from signalforge.explorer.authority import AdmissionGuard
 
     control = SimpleNamespace(scope=scope(), checked_until=datetime.now(UTC) + timedelta(seconds=2),
-                              _check_local=lambda _now: None)
+                              _check_local=lambda _now: None, seconds_left=lambda: 2.0)
     guard = AdmissionGuard(control)
     assert 0 < guard.seconds_left() <= 2
     control.checked_until += timedelta(minutes=5)

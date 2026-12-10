@@ -265,7 +265,8 @@ def generated_service(
         if "/comments/" in path:
             return {"issue_url": authority.API + "/issues/335",
                     "user": {"login": "harishkamathuk"}, "body": body,
-                    "created_at": (now - timedelta(minutes=1)).isoformat()}
+                    "created_at": (now - timedelta(minutes=1)).isoformat(),
+                    "updated_at": (now - timedelta(minutes=1)).isoformat()}
         return {"merged": True, "merge_commit_sha": approved.software_revision,
                 "base": {"ref": "develop", "repo": {"full_name": "harishkamathuk/signalforge"}},
                 "merged_at": (now - timedelta(minutes=2)).isoformat()}
