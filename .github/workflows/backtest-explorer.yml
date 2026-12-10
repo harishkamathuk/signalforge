@@ -50,6 +50,16 @@ jobs:
         run: |
           python -m pip install 'playwright==1.57.0'
           python -m playwright install --with-deps chromium
+      - name: Qualify CI-installed software permissions
+        run: |
+          # The disposable hosted toolcache may be group-writable. Apply the
+          # same non-group-writable prerequisite required of the owner runtime.
+          # No custody, original evidence or runtime guard is modified.
+          stat -Lc '%a %u %n' "$(command -v python)" "$(command -v node)"
+          sudo find "$pythonLocation" -type f -exec chmod go-w {} +
+          sudo find "$pythonLocation" -type d -exec chmod go-w {} +
+          sudo chmod go-w "$(readlink -f "$(command -v node)")"
+          stat -Lc '%a %u %n' "$(command -v python)" "$(command -v node)"
       - name: Actual built runtime identity
         run: |
           git status --short --untracked-files=all
