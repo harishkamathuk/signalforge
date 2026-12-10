@@ -17,7 +17,6 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
-
 const AuthenticRoute = AuthenticRouteImport.update({
   id: '/authentic',
   path: '/authentic',
