@@ -1,0 +1,200 @@
+"""Authenticate a finite owner scope before any original resource is accessed."""
+
+import hashlib
+import os
+import re
+import stat
+import subprocess
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from signalforge.explorer.contracts import AdapterUnavailable
+from signalforge.explorer.scope import ApprovedScope, LocalConfig, strict_json, utc
+
+API = "https://api.github.com/repos/harishkamathuk/signalforge"
+DECISION = "APPROVE_SF335_IS_SINGLE_DECISION_READ_ONLY_V1"
+COMMENT = re.compile(
+    r"https://github\.com/harishkamathuk/signalforge/issues/335#issuecomment-([0-9]+)"
+)
+
+
+def _private_control(path: Path, maximum: int) -> bytes:
+    # Control reads cannot follow path aliases or read a device/FIFO.
+    if not path.is_absolute() or path.resolve(strict=True) != path or os.getuid() == 0:
+        raise AdapterUnavailable()
+    for parent in path.parents:
+        info = parent.stat()
+        if info.st_uid not in (0, os.getuid()) or (
+            info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+        ):
+            raise AdapterUnavailable()
+    parent_info = path.parent.stat()
+    if parent_info.st_uid != os.getuid() or stat.S_IMODE(parent_info.st_mode) != 0o700:
+        raise AdapterUnavailable()
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1
+                or not 0 < before.st_size <= maximum):
+            raise AdapterUnavailable()
+        raw = stream.read(maximum + 1)
+        after = os.fstat(stream.fileno())
+        if (len(raw) != before.st_size or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_ctime_ns != after.st_ctime_ns):
+            raise AdapterUnavailable()
+        return raw
+
+
+def load_config(config_path: Path) -> LocalConfig:
+    """Load only private control configuration; do not inspect original paths."""
+    config = LocalConfig.model_validate(strict_json(_private_control(config_path, 16 * 1024)))
+    control, scope, custody, candles = (
+        Path(config.control_root), Path(config.scope_file),
+        Path(config.custody_root), Path(config.candle_source_root),
+    )
+    if (not all(p.is_absolute() and ".." not in p.parts
+                for p in (control, scope, custody, candles))
+            or scope.parent != control or scope == config_path
+            or config_path.parent != control):
+        raise AdapterUnavailable()
+    roots = (control, custody, candles)
+    if any(a.is_relative_to(b) or b.is_relative_to(a)
+           for i, a in enumerate(roots) for b in roots[i + 1:]):
+        raise AdapterUnavailable()
+    return config
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str,
+                         headers: Any, newurl: str) -> None:
+        raise AdapterUnavailable()
+
+
+def github_get(path: str) -> dict[str, Any]:
+    """Fetch only fixed repository API routes, bounded and without redirects."""
+    if not re.fullmatch(r"/(?:issues/comments|pulls)/[0-9]+", path):
+        raise AdapterUnavailable()
+    request = urllib.request.Request(API + path, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "SignalForge-local-explorer",
+    })
+    # Reuse the local authenticated gh session for a private repo without
+    # placing credentials in config, command arguments or browser state.
+    token = subprocess.run(
+        ["gh", "auth", "token"], capture_output=True, check=True, timeout=3,
+    ).stdout.decode("utf-8").strip()
+    if not token or len(token) > 4096 or any(c.isspace() for c in token):
+        raise AdapterUnavailable()
+    request.add_header("Authorization", "Bearer " + token)
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(request, timeout=3) as response:
+        data = response.read(65537)
+    if len(data) > 65536:
+        raise AdapterUnavailable()
+    payload = strict_json(data)
+    if not isinstance(payload, dict):
+        raise AdapterUnavailable()
+    return payload
+
+
+@dataclass
+class LiveAuthority:
+    """Keep only control state and bounded approval lease, never original bytes."""
+
+    config: LocalConfig
+    scope: ApprovedScope
+    scope_digest: str
+    checked_until: datetime
+    get: Callable[[str], dict[str, Any]]
+
+    def refresh(self, now: datetime) -> None:
+        """Check live private scope and renew the short remote lease if due."""
+        if (now.tzinfo is None or not utc(self.scope.not_before) <= now
+                < utc(self.scope.expires_at)
+                or os.getuid() != self.scope.owner_uid
+                or os.path.lexists(Path(self.config.control_root) / "sf335.revoked")
+                or hashlib.sha256(_private_control(
+                    Path(self.config.scope_file), 64 * 1024,
+                )).hexdigest() != self.scope_digest):
+            raise AdapterUnavailable()
+        if now >= self.checked_until:
+            _check_comment(self.scope, self.get)
+            self.checked_until = min(
+                utc(self.scope.expires_at),
+                now + timedelta(seconds=self.scope.public_approval_lease_seconds),
+            )
+
+
+def _check_comment(scope: ApprovedScope, get: Callable[[str], dict[str, Any]]) -> None:
+    match = COMMENT.fullmatch(scope.decision_url)
+    if match is None:
+        raise AdapterUnavailable()
+    comment = get("/issues/comments/" + match[1])
+    body = comment.get("body")
+    if (not isinstance(body, str)
+            or comment.get("issue_url") != API + "/issues/335"
+            or comment.get("user", {}).get("login") != scope.owner_login
+            or hashlib.sha256(body.encode("utf-8")).hexdigest() != scope.decision_body_sha256):
+        raise AdapterUnavailable()
+    required = (
+        f"decision: {DECISION}",
+        f"software_revision: {scope.software_revision}",
+        f"implementation_pr: {scope.implementation_pr_number}",
+        f"approval_slot: {scope.approval_slot}",
+        "scope: ONE_PRIVATE_IS_DECISION",
+        "allow_mixed_saved_authentication: true",
+        "allow_full_saved_structure_checks: true",
+        "candle_binding: OWNER_RETAINED_ACCEPTED_ORIGINAL_AUDIT",
+        "display: OWNER_PRIVATE_LOOPBACK_ONLY",
+        "private_scope: OWNER_RETAINED_EXACT_FILES_FIELDS_LIMITS",
+    )
+    lines = body.splitlines()
+    for field in required:
+        key = field.split(":", 1)[0] + ":"
+        if [line for line in lines if line.startswith(key)] != [field]:
+            raise AdapterUnavailable()
+    pr = get(f"/pulls/{scope.implementation_pr_number}")
+    merged = pr.get("merged_at")
+    created = comment.get("created_at")
+    if (pr.get("merged") is not True or pr.get("merge_commit_sha") != scope.software_revision
+            or pr.get("base", {}).get("ref") != "develop"
+            or pr.get("base", {}).get("repo", {}).get("full_name") != "harishkamathuk/signalforge"
+            or not isinstance(merged, str) or not isinstance(created, str)
+            or datetime.fromisoformat(created) < datetime.fromisoformat(merged)):
+        raise AdapterUnavailable()
+
+
+def verify_authority(
+    config: LocalConfig, *, now: datetime, running_revision: str,
+    get: Callable[[str], dict[str, Any]] = github_get,
+) -> LiveAuthority:
+    """Authenticate exact owner scope and reviewed merged revision, before original IO."""
+    raw = _private_control(Path(config.scope_file), 64 * 1024)
+    scope = ApprovedScope.model_validate(strict_json(raw))
+    if scope.software_revision != running_revision or scope.owner_uid != os.getuid():
+        raise AdapterUnavailable()
+    live = LiveAuthority(config, scope, hashlib.sha256(raw).hexdigest(), now, get)
+    live.refresh(now)
+    return live
+
+
+def clean_revision(root: Path) -> str:
+    """Verify exact clean tracked software without synchronising the checkout."""
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(root), *args], check=True, capture_output=True,
+            text=True, timeout=5,
+        ).stdout.strip()
+
+    if git("status", "--porcelain", "--untracked-files=all"):
+        raise AdapterUnavailable()
+    revision = git("rev-parse", "HEAD")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise AdapterUnavailable()
+    return revision
