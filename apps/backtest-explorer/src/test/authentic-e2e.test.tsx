@@ -21,7 +21,7 @@ describe("built Atlas integration", () => {
       { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
     let node: ChildProcess | undefined;
     try {
-      const [raw] = await Promise.race([once(python.stdout, "data"), delay(10000).then(() => { throw new Error("Fixture startup timeout"); })]);
+      const [raw] = await Promise.race([once(python.stdout, "data"), delay(20000).then(() => { throw new Error("Fixture startup timeout"); })]);
       const port = String(raw).trim();
       expect(port).toMatch(/^\d{1,5}$/);
       node = spawn("node", [".output/server/index.mjs"], { env: {
@@ -45,9 +45,10 @@ describe("built Atlas integration", () => {
       expect(response.headers.get("cache-control")).toContain("no-store");
       const view = admitAuthenticPresentation(await response.json());
       const markup = renderToStaticMarkup(<ExplorerView fcase={view} path="OHLC" profile="REFERENCE"
-        onProfile={() => undefined} onPath={() => undefined} selector="Approved" />);
+        onProfile={() => undefined} onPath={() => undefined} selector="One approved IS decision" />);
       expect(markup).toContain("Admitted traded-source UTC candles");
-      expect(markup).toContain("102.2500");
+      expect(markup).toContain("One approved IS decision");
+      expect(view.outcomes.REFERENCE.OHLC.actionable).toBe(true);
       expect(markup).toContain("price-chart");
       const denied = await fetch(origin + "/api/atlas/evidence?file=anything", { headers: { "X-SF335-View": "1" } });
       expect(denied.status).toBe(404);
@@ -56,5 +57,5 @@ describe("built Atlas integration", () => {
       const unavailable = await fetch(origin + "/api/atlas/evidence", { headers: { "X-SF335-View": "1" } });
       expect(unavailable.status).toBe(503);
     } finally { stop(node); stop(python); }
-  }, 30000);
+  }, 45000);
 });

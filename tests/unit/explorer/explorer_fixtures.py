@@ -35,7 +35,9 @@ def pin(role: str, path: str, raw: bytes = b"fictional") -> dict[str, object]:
     return {"role": role, "relative_path": path, "size_bytes": len(raw), "sha256": digest(raw)}
 
 
-def chunk_fixture() -> tuple[dict[str, Any], bytes, bytes]:
+def chunk_fixture(
+    overrides: dict[int, tuple[str, str, str, str]] | None = None,
+) -> tuple[dict[str, Any], bytes, bytes]:
     stem = f"pass-1/chunk-{CHUNK.index:06d}"
     url = ("https://api.india.delta.exchange/v2/history/candles?"
            f"resolution=1m&symbol=BTCUSD&start={CHUNK.provider_start}&end={CHUNK.provider_end}")
@@ -44,6 +46,10 @@ def chunk_fixture() -> tuple[dict[str, Any], bytes, bytes]:
          "close": "101.00", "volume": 7}
         for t in range(int(CHUNK.start.timestamp()), int(CHUNK.end.timestamp()), 60)
     ]
+    for item in rows:
+        if overrides and item["time"] in overrides:
+            item.update(zip(("open", "high", "low", "close"),
+                            overrides[item["time"]], strict=True))
     raw = json.dumps({"success": True, "result": rows}).encode()
     acquired = datetime(2026, 11, 1, tzinfo=UTC)
     capture = DeltaRawCapture(url, acquired, digest(raw), raw)

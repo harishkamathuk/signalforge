@@ -71,6 +71,10 @@ def test_pinned_reader_checks_exact_bytes_and_scope(tmp_path: Path) -> None:
     reader = ApprovedReader(root, (alias,), ReadBudget(3, 1, 3))
     with pytest.raises(AdapterUnavailable):
         reader.read("alias")
+    (root / "hardlink").hardlink_to(root / "approved")
+    with pytest.raises(AdapterUnavailable):
+        ApprovedReader(root, (ref,), ReadBudget(3, 1, 3)).read("approved")
+    (root / "hardlink").unlink()
     (root / "approved").write_bytes(b"xyz")
     with pytest.raises(AdapterUnavailable):
         ApprovedReader(root, (ref,), ReadBudget(3, 1, 3)).read("approved")
@@ -203,7 +207,29 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
                 loaded, config_path=config_file, decision_url=decision_url, now=now,
                 running_revision="a" * 40, get=get,
             )
+    # Repin a fully self-consistent changed source and sidecar. The previously
+    # published approval commitment must still reject the new private scope.
+    original_chunk = raw["candle_binding"]["chunks"][0]
+    alternate, _, _ = chunk_fixture({
+        int(DECISION.timestamp()): ("100", "104", "98", "101"),
+    })
+    raw["candle_binding"]["chunks"][0] = alternate
+    write(file, json.dumps(raw).encode())
+    with pytest.raises(AdapterUnavailable):
+        authority.verify_authority(
+            loaded, config_path=config_file, decision_url=decision_url, now=now,
+            running_revision="a" * 40, get=get,
+        )
+    raw["candle_binding"]["chunks"][0] = original_chunk
     write(file, scope_raw)
+    lock = authority.claim_session(live)
+    try:
+        with pytest.raises((AdapterUnavailable, OSError)):
+            authority.claim_session(live)
+    finally:
+        os.close(lock)
+    with pytest.raises((AdapterUnavailable, OSError)):
+        authority.claim_session(live)
     for field, value in (("merged", False), ("merged_at", (now + timedelta(days=1)).isoformat())):
         original = pr[field]
         pr[field] = value
@@ -318,3 +344,46 @@ def test_service_clears_view_on_authority_failure() -> None:
     control.revoked = False
     with pytest.raises(AdapterUnavailable):
         approved.get_view()
+
+
+def test_runtime_fingerprint_rejects_alias_and_changed_entry(tmp_path: Path) -> None:
+    from signalforge.explorer.runtime_identity import Fingerprint
+
+    output = tmp_path / "output"
+    output.mkdir()
+    entry = output / "index.mjs"
+    entry.write_bytes(b"reviewed build")
+    first = Fingerprint(lambda: None)
+    first.tree("output", output)
+    entry.write_bytes(b"stale build")
+    changed = Fingerprint(lambda: None)
+    changed.tree("output", output)
+    assert changed.hash.hexdigest() != first.hash.hexdigest()
+    entry.unlink()
+    entry.symlink_to(tmp_path / "missing")
+    with pytest.raises((AdapterUnavailable, OSError)):
+        Fingerprint(lambda: None).tree("output", output)
+
+
+def test_guard_stops_reads_after_denial(tmp_path: Path) -> None:
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    ref = write(root / "approved", b"abc")
+    def deny() -> None:
+        raise AdapterUnavailable()
+    reader = ApprovedReader(root, (ref,), ReadBudget(3, 1, 3), check=deny)
+    with pytest.raises(AdapterUnavailable):
+        reader.read("approved")
+
+
+def test_admission_deadline_never_renews(monkeypatch: pytest.MonkeyPatch) -> None:
+    from signalforge.explorer.authority import AdmissionGuard
+
+    control = SimpleNamespace(scope=scope(), checked_until=datetime.now(UTC) + timedelta(seconds=2),
+                              _check_local=lambda _now: None)
+    guard = AdmissionGuard(control)
+    assert 0 < guard.seconds_left() <= 2
+    control.checked_until += timedelta(minutes=5)
+    monkeypatch.setattr(authority.time, "monotonic", lambda: guard.deadline + 1)
+    with pytest.raises(AdapterUnavailable):
+        guard.check()

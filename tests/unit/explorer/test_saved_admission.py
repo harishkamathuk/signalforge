@@ -6,18 +6,21 @@ lane. The production reader has no fixture flag, and no original files,
 historical permit, or user evidence are accessed.
 """
 
+import hashlib
+import os
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from explorer_fixtures import digest, pin, scope
+from explorer_fixtures import CONTEXT, chunk_fixture, digest, pin, scope
 
 from scripts import sf308_protected_v2_custody as custody
 from signalforge.explorer import saved_evidence as admission
+from signalforge.explorer.authority import LiveAuthority, scope_commitment
+from signalforge.explorer.service import ApprovedViewService, build_approved_view
 from signalforge.explorer.contracts import AdapterUnavailable
-from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
-from signalforge.explorer.scope import LANES, SavedSet
+from signalforge.explorer.scope import LANES, CandleBinding, LocalConfig, SavedSet
 from signalforge.research.historical_execution import (
     HistoricalBarExecutionRunner,
     HistoricalExecutionAssumptionProfile,
@@ -33,18 +36,25 @@ from signalforge.research.sf308_science_v2 import (
 from signalforge.research.strict_reference_producer import produce_strict_reference_evidence
 
 
-def test_four_lane_custody_and_saved_science(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def generated_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, oos_variant: bool = False,
+) -> tuple[ApprovedViewService, Path, SavedSet]:
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "research"))
-    from test_scenario_execution import _request, _runner, _source
+    import test_scenario_execution as scenario
 
-    source = _source(overrides={1255: ("100", "105", "98", "100")})
-    request = _request(source)
+    monkeypatch.setattr(scenario, "START", CONTEXT - timedelta(minutes=1250))
+    overrides = {1255: ("100", "105", "98", "100"),
+                 1280: ("100", "106", "98", "100") if oos_variant
+                 else ("100", "102", "98", "100")}
+    source = scenario._source(overrides=overrides)
+    request = scenario._request(source)
     revision, matrix, audit = "e" * 40, "f" * 64, "d" * 64
     base = replace(
-        request, oos_start=request.oos_start + timedelta(minutes=5),
+        request, oos_start=request.oos_start + timedelta(minutes=20),
         repository_revision=revision, engine_calculation_version="engine-v1",
     )
-    runner = _runner(251)
+    runner = scenario._runner(251, 256)
+    tmp_path.mkdir(mode=0o700, exist_ok=True)
     root = tmp_path / "invented"
     root.mkdir(mode=0o700)
     binding = scope().source_binding.model_copy(update={
@@ -59,8 +69,7 @@ def test_four_lane_custody_and_saved_science(tmp_path: Path, monkeypatch: pytest
         "dataset_content_hash": source.dataset.content_hash,
         "five_minute_close_sha256": "2" * 64,
     }
-    sets, anchors, membership = [], {}, {}
-    absent = {".sf308-protected-active.json", ".sf308-verifier-active.json"}
+    sets, anchors = [], {}
 
     def write(role: str, relative: str, data: bytes):
         path = root / relative
@@ -162,9 +171,7 @@ def test_four_lane_custody_and_saved_science(tmp_path: Path, monkeypatch: pytest
             "policy": policy, "profile": profile, "name": name,
             "components": components, "records": records,
         }))
-        membership[name] = frozenset((*custody.FILES, custody.RECEIPT))
-        membership[name + ".verified"] = frozenset({custody.ATTESTATION})
-        absent.add(name + ".staging")
+
 
     # Trust-edge substitution only in this test. The T1 verifier is exercised
     # in its genuine synthetic mode, not mocked to return success.
@@ -192,17 +199,106 @@ def test_four_lane_custody_and_saved_science(tmp_path: Path, monkeypatch: pytest
         "source_binding": binding, "sets": sets, "is_start": base.is_start.isoformat(),
         "is_end": base.oos_start.isoformat(), "selected_decision_end": decision,
     })
-    refs = tuple(PinnedFileRef(ref.relative_path, ref.sha256, ref.size_bytes)
-                 for lane in sets for ref in lane.refs())
-    def reader():
-        return ApprovedReader(
-            root, refs, ReadBudget(64 * 1024**2, 40, 16 * 1024**2),
-            membership=membership, absent=frozenset(absent),
+    # The exact selected chart uses the same invented one-minute OHLC rows as
+    # the generated scenario, not a second hand-authored trade presentation.
+    context_end = CONTEXT + timedelta(minutes=12)
+    chart_rows = {
+        int(bar.interval.start.timestamp()): tuple(
+            format(price.value, "f") for price in (bar.open, bar.high, bar.low, bar.close)
         )
-    cohorts, causes = admission.admit_saved_lanes(approved, reader())
-    assert set(cohorts) == set(causes) == LANES
-    assert all(membership == "CREATED" for membership, _ in causes.values())
-    changed = root / sets[0].records.verification_consumed.relative_path
-    changed.write_bytes(b"invalid")
-    with pytest.raises(AdapterUnavailable):
-        admission.admit_saved_lanes(approved, reader())
+        for bar in source.dataset.bars if CONTEXT <= bar.interval.start < context_end
+    }
+    ref, raw, sidecar = chunk_fixture(chart_rows)
+    candle_root = tmp_path / "candles"
+    candle_root.mkdir(mode=0o700)
+    (candle_root / "pass-1").mkdir(mode=0o700)
+    for item, data in ((ref["raw"], raw), (ref["sidecar"], sidecar)):
+        path = candle_root / item["relative_path"]
+        path.write_bytes(data)
+        path.chmod(0o600)
+    candle_binding = scope().candle_binding.model_dump()
+    candle_binding["chunks"] = [ref]
+    # Fixture source identity is deliberately non-original. Only the historical
+    # trust edge is substituted; the actual pinned reader/parser is used.
+    candles = CandleBinding.model_validate(candle_binding).model_copy(update={
+        "source_dataset_id": binding.dataset_id,
+        "source_content_hash": binding.content_hash,
+        "source_diagnostic_id": binding.diagnostic_id,
+    })
+    control = tmp_path / "control"
+    control.mkdir(mode=0o700)
+    config_path, scope_path = control / "config.json", control / "scope.json"
+    config = LocalConfig.model_validate({
+        "schema": "sf335-local-explorer-config-v1", "mode": "AUTHENTIC_IS_SINGLE_DECISION",
+        "control_root": str(control), "scope_file": str(scope_path),
+        "custody_root": str(root), "candle_source_root": str(candle_root), "web_port": 4174,
+    })
+    config_raw = config.model_dump_json(by_alias=True).encode()
+    config_path.write_bytes(config_raw)
+    config_path.chmod(0o600)
+    approved = approved.model_copy(update={
+        "candle_binding": candles, "config_sha256": hashlib.sha256(config_raw).hexdigest(),
+        "owner_uid": os.getuid(),
+    })
+    raw_scope = approved.model_dump_json(by_alias=True).encode()
+    scope_path.write_bytes(raw_scope)
+    scope_path.chmod(0o600)
+    now = datetime.now(UTC)
+    commitment = scope_commitment(raw_scope)
+    url = "https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-9999999999"
+    # No network: exact synthetic commitment and local controls remain checked.
+    from signalforge.explorer import authority
+    body = "\\n".join((
+        "decision: " + authority.DECISION,
+        "software_revision: " + approved.software_revision,
+        f"implementation_pr: {approved.implementation_pr_number}",
+        "approval_slot: " + approved.approval_slot,
+        "scope_commitment: " + commitment,
+        "scope: ONE_PRIVATE_IS_DECISION", "allow_mixed_saved_authentication: true",
+        "allow_full_saved_structure_checks: true",
+        "candle_binding: OWNER_RETAINED_ACCEPTED_ORIGINAL_AUDIT",
+        "display: OWNER_PRIVATE_LOOPBACK_ONLY",
+        "private_scope: OWNER_RETAINED_EXACT_FILES_FIELDS_LIMITS",
+    ))
+
+    def get(path: str) -> dict:
+        if "/comments/" in path:
+            return {"issue_url": authority.API + "/issues/335",
+                    "user": {"login": "harishkamathuk"}, "body": body,
+                    "created_at": (now - timedelta(minutes=1)).isoformat()}
+        return {"merged": True, "merge_commit_sha": approved.software_revision,
+                "base": {"ref": "develop", "repo": {"full_name": "harishkamathuk/signalforge"}},
+                "merged_at": (now - timedelta(minutes=2)).isoformat()}
+
+    live = LiveAuthority(config, config_path, approved, digest(raw_scope),
+                         commitment, url, now, get)
+    return build_approved_view(live), root, sets[0]
+
+
+def test_four_lane_custody_and_saved_science(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    service, root, first = generated_service(tmp_path, monkeypatch)
+    try:
+        payload = service.get_view()
+        assert b'"AUTHENTIC_SAVED_IS"' in payload
+        assert b'"execution_valid":false' in payload
+        assert b'private-' not in payload
+        # Re-admission after a consumed-record mutation cannot succeed.
+        changed = root / first.records.verification_consumed.relative_path
+        changed.write_bytes(b"invalid")
+        with pytest.raises(AdapterUnavailable):
+            build_approved_view(service._authority)
+    finally:
+        service.close()
+
+
+def test_valid_oos_noninterference(tmp_path: Path):
+    with pytest.MonkeyPatch.context() as first_patch:
+        first, _, _ = generated_service(tmp_path / "first", first_patch)
+        before = first.get_view()
+        first.close()
+    with pytest.MonkeyPatch.context() as second_patch:
+        second, _, _ = generated_service(tmp_path / "second", second_patch, oos_variant=True)
+        try:
+            assert second.get_view() == before
+        finally:
+            second.close()

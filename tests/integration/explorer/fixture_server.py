@@ -1,25 +1,24 @@
-"""Test-only transport entry; no real-data mode, config or source access."""
+"""Test-only connected saved-science admission. No original mode or data."""
 
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tests/unit/explorer"))
 
-from explorer_fixtures import view_bytes  # noqa: E402
+from test_saved_admission import generated_service  # noqa: E402
 
 from signalforge.explorer.server import bind_local_server  # noqa: E402
 
-
-class SyntheticService:
-    def __init__(self) -> None:
-        self.payload = view_bytes()
-
-    def get_snapshot(self) -> tuple[bytes, int]:
-        return self.payload, 15000
-
-
 if __name__ == "__main__":
-    with bind_local_server(SyntheticService(), "a" * 64) as server:
-        print(server.server_port, flush=True)
-        server.serve_forever()
+    with TemporaryDirectory() as temp, pytest.MonkeyPatch.context() as patch:
+        service, _, _ = generated_service(Path(temp), patch)
+        try:
+            with bind_local_server(service, "a" * 64) as server:
+                print(server.server_port, flush=True)
+                server.serve_forever()
+        finally:
+            service.close()
