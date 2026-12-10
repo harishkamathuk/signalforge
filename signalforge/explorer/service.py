@@ -4,7 +4,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from signalforge.explorer.authority import LiveAuthority
+from signalforge.explorer.authority import AdmissionGuard, LiveAuthority
 from signalforge.explorer.candles import read_candle_window
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
@@ -43,10 +43,14 @@ class ApprovedViewService:
             self._payload = b""
 
 
-def build_approved_view(authority: LiveAuthority) -> ApprovedViewService:
+def build_approved_view(
+    authority: LiveAuthority, guard: AdmissionGuard | None = None,
+) -> ApprovedViewService:
     """One admission under live authority; no automatic retry or alternate case."""
     try:
         authority.refresh(datetime.now(UTC))
+        guard = guard or AdmissionGuard(authority)
+        guard.check()
         scope = authority.scope
         check_anchors(scope)
         limits = scope.limits
@@ -66,22 +70,23 @@ def build_approved_view(authority: LiveAuthority) -> ApprovedViewService:
         custody = ApprovedReader(
             Path(authority.config.custody_root),
             tuple(_pin(ref) for lane in scope.sets for ref in lane.refs()), budget,
-            membership=membership, absent=frozenset(markers),
+            membership=membership, absent=frozenset(markers), check=guard.check,
         )
         lanes, causes = admit_saved_lanes(scope, custody)
-        authority.refresh(datetime.now(UTC))
+        guard.check()
         raw = ApprovedReader(
             Path(authority.config.candle_source_root),
             tuple(_pin(ref) for chunk in scope.candle_binding.chunks
                   for ref in (chunk.raw, chunk.sidecar)), budget,
-            accepted_modes=frozenset(scope.limits.accepted_raw_modes),
+            accepted_modes=frozenset(scope.limits.accepted_raw_modes), check=guard.check,
         )
         candles = read_candle_window(scope, raw)
+        guard.check()
         payload = project_approved_decision(lanes, causes, candles, scope).wire_bytes()
         del lanes, causes, candles
         if len(payload) > limits.max_view_bytes:
             raise AdapterUnavailable()
-        authority.refresh(datetime.now(UTC))
+        guard.check()
         return ApprovedViewService(authority, payload)
     except Exception:
         raise AdapterUnavailable() from None

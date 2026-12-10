@@ -28,7 +28,8 @@ LANES = frozenset(
 )
 FieldName = Literal[
     "membership", "state", "reason", "blocking_state", "terminal_event_bucket",
-    "entry_bucket", "exit_bucket", "valid_until_boundary", "entry_price",
+    "entry_bucket", "exit_bucket", "valid_until_boundary", "strategy_cutoff_boundary",
+    "entry_price",
     "modeled_stop_price", "modeled_target_price", "exit_price", "r",
 ]
 
@@ -226,11 +227,11 @@ class Limits(StrictModel):
     """Finite operator-approved bounds, further constrained by reviewed ceilings."""
 
     max_component_bytes: Annotated[int, Field(gt=0, le=512 * 1024**2)]
-    max_total_read_bytes: Annotated[int, Field(gt=0, le=44 * 512 * 1024**2)]
+    max_total_read_bytes: Annotated[int, Field(gt=0, le=2 * 1024**3)]
     max_original_file_count: Annotated[int, Field(ge=42, le=44)]
-    max_decoded_memory_bytes: Positive
-    max_startup_seconds: Positive
-    max_cpu_seconds: Positive
+    max_decoded_memory_bytes: Annotated[int, Field(gt=0, le=4 * 1024**3)]
+    max_startup_seconds: Annotated[int, Field(gt=0, le=120)]
+    max_cpu_seconds: Annotated[int, Field(gt=0, le=120)]
     max_view_bytes: Annotated[int, Field(gt=0, le=256 * 1024)]
     max_candle_rows: Annotated[int, Field(ge=6, le=120)]
     accepted_raw_modes: Annotated[list[Literal[384, 420]], Field(min_length=1, max_length=2)]
@@ -256,8 +257,8 @@ class ApprovedScope(StrictModel):
     owner_uid: Positive
     owner_login: Literal["harishkamathuk"]
     recipient: Literal["harishkamathuk"]
-    decision_url: str
-    decision_body_sha256: Hex64
+    commitment_nonce: Hex64
+    runtime_sha256: Hex64
     config_sha256: Hex64
     software_revision: Revision
     implementation_pr_number: Positive

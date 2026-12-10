@@ -113,6 +113,8 @@ class LiveAuthority:
     config_path: Path
     scope: ApprovedScope
     scope_digest: str
+    commitment: str
+    decision_url: str
     checked_until: datetime
     get: Callable[[str], dict[str, Any]]
 
@@ -134,7 +136,7 @@ class LiveAuthority:
         self._check_local(now)
         if now >= self.checked_until:
             started = time.monotonic()
-            _check_comment(self.scope, self.get)
+            _check_comment(self.scope, self.commitment, self.decision_url, self.get)
             finished = now + timedelta(seconds=time.monotonic() - started)
             # A local revocation during remote IO must not permit one last view.
             self._check_local(finished)
@@ -147,22 +149,30 @@ class LiveAuthority:
             self.checked_until = deadline
 
 
-def _check_comment(scope: ApprovedScope, get: Callable[[str], dict[str, Any]]) -> None:
-    match = COMMENT.fullmatch(scope.decision_url)
+def scope_commitment(raw: bytes) -> str:
+    """Commit exact scope bytes; a secret 256-bit nonce inside prevents guessing."""
+    return hashlib.sha256(b"SF335_PRIVATE_SCOPE_V1\x00" + raw).hexdigest()
+
+
+def _check_comment(
+    scope: ApprovedScope, commitment: str, decision_url: str,
+    get: Callable[[str], dict[str, Any]],
+) -> None:
+    match = COMMENT.fullmatch(decision_url)
     if match is None:
         raise AdapterUnavailable()
     comment = get("/issues/comments/" + match[1])
     body = comment.get("body")
     if (not isinstance(body, str)
             or comment.get("issue_url") != API + "/issues/335"
-            or comment.get("user", {}).get("login") != scope.owner_login
-            or hashlib.sha256(body.encode("utf-8")).hexdigest() != scope.decision_body_sha256):
+            or comment.get("user", {}).get("login") != scope.owner_login):
         raise AdapterUnavailable()
     required = (
         f"decision: {DECISION}",
         f"software_revision: {scope.software_revision}",
         f"implementation_pr: {scope.implementation_pr_number}",
         f"approval_slot: {scope.approval_slot}",
+        f"scope_commitment: {commitment}",
         "scope: ONE_PRIVATE_IS_DECISION",
         "allow_mixed_saved_authentication: true",
         "allow_full_saved_structure_checks: true",
@@ -187,7 +197,8 @@ def _check_comment(scope: ApprovedScope, get: Callable[[str], dict[str, Any]]) -
 
 
 def verify_authority(
-    config: LocalConfig, *, config_path: Path, now: datetime, running_revision: str,
+    config: LocalConfig, *, config_path: Path, decision_url: str,
+    now: datetime, running_revision: str,
     get: Callable[[str], dict[str, Any]] = github_get,
 ) -> LiveAuthority:
     """Authenticate exact owner scope and reviewed merged revision, before original IO."""
@@ -199,9 +210,38 @@ def verify_authority(
     if (scope.software_revision != running_revision or scope.owner_uid != os.getuid()
             or scope.config_sha256 != hashlib.sha256(config_raw).hexdigest()):
         raise AdapterUnavailable()
-    live = LiveAuthority(config, config_path, scope, hashlib.sha256(raw).hexdigest(), now, get)
+    live = LiveAuthority(
+        config, config_path, scope, hashlib.sha256(raw).hexdigest(),
+        scope_commitment(raw), decision_url, now, get,
+    )
     live.refresh(now)
     return live
+
+
+class AdmissionGuard:
+    """One nonrenewable admission budget, checked before and after every IO."""
+
+    def __init__(self, authority: LiveAuthority) -> None:
+        self.authority = authority
+        now = datetime.now(UTC)
+        self.until = min(utc(authority.scope.expires_at), authority.checked_until)
+        self.deadline = time.monotonic() + min(
+            authority.scope.limits.max_startup_seconds, (self.until - now).total_seconds(),
+        )
+        self.check()
+
+    def seconds_left(self) -> float:
+        """Conservative remaining budget without renewal."""
+        return min(self.deadline - time.monotonic(),
+                   (self.until - datetime.now(UTC)).total_seconds())
+
+    def check(self) -> None:
+        """Deny before or after IO when expiry, lease or revocation applies."""
+        if self.seconds_left() <= 0:
+            raise AdapterUnavailable()
+        self.authority._check_local(datetime.now(UTC))
+        if self.seconds_left() <= 0:
+            raise AdapterUnavailable()
 
 
 def clean_revision(root: Path) -> str:

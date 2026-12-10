@@ -132,7 +132,6 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
         "display: OWNER_PRIVATE_LOOPBACK_ONLY",
         "private_scope: OWNER_RETAINED_EXACT_FILES_FIELDS_LIMITS",
     ))
-    raw["decision_body_sha256"] = hashlib.sha256(body.encode()).hexdigest()
     raw["owner_uid"] = os.getuid()
     file = control / "scope.json"
     config_file = control / "config.json"
@@ -145,7 +144,11 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
     config_raw = json.dumps(config).encode()
     write(config_file, config_raw)
     raw["config_sha256"] = hashlib.sha256(config_raw).hexdigest()
-    write(file, json.dumps(raw).encode())
+    scope_raw = json.dumps(raw).encode()
+    write(file, scope_raw)
+    body += "\n" + f"scope_commitment: {authority.scope_commitment(scope_raw)}"
+    decision_url = ("https://github.com/harishkamathuk/signalforge/"
+                    "issues/335#issuecomment-9999999999")
     comment = {"issue_url": authority.API + "/issues/335",
                "user": {"login": "harishkamathuk"}, "body": body,
                "created_at": (now - timedelta(minutes=2)).isoformat()}
@@ -157,20 +160,23 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
     loaded = authority.load_config(config_file)
     assert isinstance(loaded, LocalConfig)
     live = authority.verify_authority(
-        loaded, config_path=config_file, now=now, running_revision="a" * 40, get=get,
+        loaded, config_path=config_file, decision_url=decision_url, now=now,
+            running_revision="a" * 40, get=get,
     )
     live.refresh(now + timedelta(seconds=1))
-    for field, value in (("body", body + "\nchanged"), ("user", {"login": "not-owner"})):
+    for field, value in (("body", body.replace("scope: ONE", "scope: OTHER")), ("user", {"login": "not-owner"})):
         original = comment[field]
         comment[field] = value
         with pytest.raises(AdapterUnavailable):
             authority.verify_authority(
-                loaded, config_path=config_file, now=now, running_revision="a" * 40, get=get,
+                loaded, config_path=config_file, decision_url=decision_url, now=now,
+            running_revision="a" * 40, get=get,
             )
         comment[field] = original
     with pytest.raises(AdapterUnavailable):
         authority.verify_authority(
-            loaded, config_path=config_file, now=now, running_revision="f" * 40, get=get,
+            loaded, config_path=config_file, decision_url=decision_url, now=now,
+            running_revision="f" * 40, get=get,
         )
     # Even an exactly pinned body must contain the exact approved scope fields.
     for invalid in (
@@ -179,21 +185,31 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
         body.replace("OWNER_PRIVATE_LOOPBACK_ONLY", "PUBLIC"),
     ):
         comment["body"] = invalid
-        raw["decision_body_sha256"] = hashlib.sha256(invalid.encode()).hexdigest()
-        write(file, json.dumps(raw).encode())
         with pytest.raises(AdapterUnavailable):
             authority.verify_authority(
-                loaded, config_path=config_file, now=now, running_revision="a" * 40, get=get,
+                loaded, config_path=config_file, decision_url=decision_url, now=now,
+            running_revision="a" * 40, get=get,
             )
     comment["body"] = body
-    raw["decision_body_sha256"] = hashlib.sha256(body.encode()).hexdigest()
-    write(file, json.dumps(raw).encode())
+    write(file, scope_raw)
+    # Same comment and slot cannot authorize replacement before first admission.
+    for key, value in (("allow_manual_same_scope_restart", True),
+                       ("runtime_sha256", "b" * 64), ("commitment_nonce", "a" * 64)):
+        changed = {**raw, key: value}
+        write(file, json.dumps(changed).encode())
+        with pytest.raises(AdapterUnavailable):
+            authority.verify_authority(
+                loaded, config_path=config_file, decision_url=decision_url, now=now,
+                running_revision="a" * 40, get=get,
+            )
+    write(file, scope_raw)
     for field, value in (("merged", False), ("merged_at", (now + timedelta(days=1)).isoformat())):
         original = pr[field]
         pr[field] = value
         with pytest.raises(AdapterUnavailable):
             authority.verify_authority(
-                loaded, config_path=config_file, now=now, running_revision="a" * 40, get=get,
+                loaded, config_path=config_file, decision_url=decision_url, now=now,
+            running_revision="a" * 40, get=get,
             )
         pr[field] = original
     write(config_file, config_raw + b" ")

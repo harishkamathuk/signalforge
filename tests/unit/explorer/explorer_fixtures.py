@@ -89,7 +89,8 @@ def scope_dict(now: datetime | None = None) -> dict[str, Any]:
             "records": {key: pin(key, path) for key, path in records.items()},
         })
         fields = ["membership", "state", "reason", "blocking_state", "terminal_event_bucket",
-                  "entry_bucket", "exit_bucket"]
+                  "entry_bucket", "exit_bucket", "valid_until_boundary",
+                  "strategy_cutoff_boundary"]
         if profile == "REFERENCE_RAW":
             fields += [
                 "entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r",
@@ -99,9 +100,8 @@ def scope_dict(now: datetime | None = None) -> dict[str, Any]:
         "schema": "sf335-is-single-decision-read-only-v1", "approval_slot": "fictional-slot-0001",
         "owner_uid": os.getuid() or 1000, "owner_login": "harishkamathuk",
         "recipient": "harishkamathuk", "software_revision": "a" * 40,
-        "decision_url": ("https://github.com/harishkamathuk/signalforge/"
-                         "issues/335#issuecomment-9999999999"),
-        "decision_body_sha256": "a" * 64, "config_sha256": "a" * 64,
+        "commitment_nonce": "9" * 64, "runtime_sha256": "a" * 64,
+        "config_sha256": "a" * 64,
         "implementation_pr_number": 99999,
         "not_before": (now - timedelta(minutes=1)).isoformat(),
         "expires_at": (now + timedelta(minutes=30)).isoformat(), "revoked": False,
@@ -150,6 +150,8 @@ def row(oid: str, at: datetime, terminal: datetime, reason: str = "TARGET") -> d
         "opportunity_id": oid, "signal_interval_start": (at - timedelta(minutes=5)).isoformat(),
         "signal_interval_end": at.isoformat(), "state": "CLOSED", "reason": reason,
         "terminal_event_bucket": terminal.isoformat(), "entry_bucket": at.isoformat(),
+        "valid_until_boundary": (at + timedelta(minutes=5)).isoformat(),
+        "strategy_cutoff_boundary": None,
         "exit_bucket": terminal.isoformat(), "entry_price": Decimal("100.0000"),
         "modeled_stop_price": Decimal("99"), "modeled_target_price": Decimal("101.5"),
         "exit_price": Decimal("102.2500"), "r": Decimal("2.2500"),
@@ -171,6 +173,7 @@ def lanes() -> dict[tuple[str, str], dict[str, object]]:
             }
         elif path == "BTC_OLHC_PATH_V1":
             later.update(state="EXPIRED", reason="VALIDITY_WINDOW_END",
+                         terminal_event_bucket=(DECISION + timedelta(minutes=5)).isoformat(),
                          entry_bucket=None, exit_bucket=None, entry_price=None, exit_price=None,
                          r=None, modeled_target_price=None)
             result[(path, profile)] = {"outcomes": [earlier, later], "blocked_decisions": []}

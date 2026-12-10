@@ -3,6 +3,7 @@
 import hashlib
 import os
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,6 +48,7 @@ class ApprovedReader:
         *, accepted_modes: frozenset[int] = frozenset({0o600}),
         membership: dict[str, frozenset[str]] | None = None,
         absent: frozenset[str] = frozenset(),
+        check: Callable[[], None] = lambda: None,
     ) -> None:
         if not root.is_absolute() or os.getuid() == 0:
             raise AdapterUnavailable()
@@ -60,6 +62,7 @@ class ApprovedReader:
         self._modes = accepted_modes
         self._membership = dict(membership or {})
         self._absent = absent
+        self._check = check
 
     @staticmethod
     def _parts(path: str) -> list[str]:
@@ -69,6 +72,7 @@ class ApprovedReader:
         return parts
 
     def _open_dir(self, parts: list[str]) -> int:
+        self._check()
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open("/", flags)
         try:
@@ -103,6 +107,7 @@ class ApprovedReader:
         try:
             fd = self._open_dir(self._parts(relative_path))
             try:
+                self._check()
                 if frozenset(os.listdir(fd)) != expected:
                     raise AdapterUnavailable()
             finally:
@@ -118,6 +123,7 @@ class ApprovedReader:
         try:
             fd = self._open_dir(parts[:-1])
             try:
+                self._check()
                 try:
                     os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:
@@ -146,7 +152,9 @@ class ApprovedReader:
                             or stat.S_IMODE(before.st_mode) not in self._modes
                             or before.st_nlink != 1 or before.st_size != ref.size_bytes):
                         raise AdapterUnavailable()
+                    self._check()
                     data = stream.read(ref.size_bytes + 1)
+                    self._check()
                     after = os.fstat(stream.fileno())
                     if (len(data) != ref.size_bytes or before.st_ino != after.st_ino
                             or before.st_dev != after.st_dev or before.st_size != after.st_size

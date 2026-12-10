@@ -71,7 +71,8 @@ def project_approved_decision(
             row = matches[0]
             if (utc(row["signal_interval_start"]) != start
                     or row["state"] not in ("CLOSED", "EXPIRED")
-                    or "terminal_event_bucket" not in fields):
+                    or not {"terminal_event_bucket", "valid_until_boundary",
+                            "strategy_cutoff_boundary"} <= fields):
                 raise AdapterUnavailable()
             # The wire validator enforces contained bucket chronology, including
             # selected CLOSED outcomes that eventually finish beyond the split.
@@ -84,14 +85,18 @@ def project_approved_decision(
             projected = {
                 "membership": "CREATED", "state": row["state"], "reason": row["reason"],
                 "terminal_event_bucket": row["terminal_event_bucket"],
+                "valid_until_boundary": row["valid_until_boundary"],
+                "strategy_cutoff_boundary": row["strategy_cutoff_boundary"],
                 "entry_bucket": row["entry_bucket"], "exit_bucket": row["exit_bucket"],
             }
             for field in ("entry_price", "modeled_stop_price", "modeled_target_price",
                           "exit_price", "r"):
-                projected[field] = (
-                    {"status": "NOT_APPLICABLE", "reason_code": "NO_FILL"}
-                    if row["state"] == "EXPIRED" else _economics(row, field, fields)
-                )
+                if (row["state"] == "EXPIRED" and field in fields
+                        and (field in ("entry_price", "exit_price", "r")
+                             or (field == "modeled_target_price" and row[field] is None))):
+                    projected[field] = {"status": "NOT_APPLICABLE", "reason_code": "NO_FILL"}
+                else:
+                    projected[field] = _economics(row, field, fields)
         else:
             raise AdapterUnavailable()
         display[permission.profile][permission.policy] = projected

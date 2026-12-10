@@ -246,6 +246,7 @@ def _retain_is(result: dict[str, Any], selected: str) -> dict[str, object]:
     causal_keys = (
         "opportunity_id", "signal_interval_start", "signal_interval_end", "state", "reason",
         "terminal_event_bucket", "entry_bucket", "exit_bucket",
+        "valid_until_boundary", "strategy_cutoff_boundary",
     )
     economic_keys = ("entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r")
 

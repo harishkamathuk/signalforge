@@ -147,6 +147,8 @@ class Created(StrictModel):
     state: Literal["CLOSED", "EXPIRED"]
     reason: Literal["STOP", "TARGET", "PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END"]
     terminal_event_bucket: Minute
+    valid_until_boundary: Minute
+    strategy_cutoff_boundary: Minute | None
     entry_bucket: Minute | None
     exit_bucket: Minute | None
     entry_price: Value
@@ -163,8 +165,12 @@ class Created(StrictModel):
         if self.state == "EXPIRED":
             if (self.reason not in ("PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END")
                     or self.entry_bucket is not None or self.exit_bucket is not None
-                    or any(not isinstance(v, NotApplicable) or v.reason_code != "NO_FILL"
-                           for v in economics)):
+                    or any(not isinstance(v, (NotApplicable, Withheld))
+                           or (isinstance(v, NotApplicable) and v.reason_code != "NO_FILL")
+                           for v in (self.entry_price, self.exit_price, self.r))
+                    or isinstance(self.modeled_stop_price, NotApplicable)
+                    or (isinstance(self.modeled_target_price, NotApplicable)
+                        and self.modeled_target_price.reason_code != "NO_FILL")):
                 raise AdapterUnavailable()
         else:
             if (self.reason not in ("STOP", "TARGET") or self.entry_bucket is None
@@ -172,9 +178,9 @@ class Created(StrictModel):
                     or self.entry_bucket > self.terminal_event_bucket
                     or any(isinstance(v, NotApplicable) for v in economics)):
                 raise AdapterUnavailable()
-            for price in economics[:4]:
-                if isinstance(price, Saved) and Decimal(price.value) <= 0:
-                    raise AdapterUnavailable()
+        for price in economics[:4]:
+            if isinstance(price, Saved) and Decimal(price.value) <= 0:
+                raise AdapterUnavailable()
         return self
 
 
@@ -227,6 +233,22 @@ class AuthenticView(StrictModel):
         for paths in (self.lanes.REFERENCE_RAW, self.lanes.ADVERSE_RAW):
             for lane in (paths.BTC_OHLC_PATH_V1, paths.BTC_OLHC_PATH_V1):
                 if isinstance(lane, Created):
+                    valid = minute(lane.valid_until_boundary)
+                    cutoff = (minute(lane.strategy_cutoff_boundary)
+                              if lane.strategy_cutoff_boundary is not None else None)
+                    terminal = minute(lane.terminal_event_bucket)
+                    if valid < end or valid.minute % 5:
+                        raise AdapterUnavailable()
+                    if lane.entry_bucket is not None:
+                        entry = minute(lane.entry_bucket)
+                        if not end <= entry < valid or (cutoff is not None and entry >= cutoff):
+                            raise AdapterUnavailable()
+                    elif lane.reason == "VALIDITY_WINDOW_END":
+                        if terminal < valid:
+                            raise AdapterUnavailable()
+                    elif lane.reason == "PRE_ENTRY_INVALIDATION":
+                        if terminal >= valid or (cutoff is not None and terminal >= cutoff):
+                            raise AdapterUnavailable()
                     for bucket in (lane.entry_bucket, lane.exit_bucket, lane.terminal_event_bucket):
                         if bucket is not None and not (
                             end <= minute(bucket) and minute(bucket) in times
