@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 IS_START = datetime(2025, 10, 31, tzinfo=UTC)
 IS_END = datetime(2026, 7, 1, tzinfo=UTC)
@@ -22,6 +22,16 @@ class AdapterUnavailable(ValueError):
 
     def __init__(self) -> None:
         super().__init__("SF335_EVIDENCE_UNAVAILABLE")
+
+
+def _exact_bool(value: object) -> object:
+    if type(value) is not bool:
+        raise AdapterUnavailable()
+    return value
+
+
+StrictTrue = Annotated[Literal[True], BeforeValidator(_exact_bool)]
+StrictFalse = Annotated[Literal[False], BeforeValidator(_exact_bool)]
 
 
 class StrictModel(BaseModel):
@@ -185,7 +195,7 @@ class AuthenticView(StrictModel):
     provenance: Literal["AUTHENTIC_SAVED_IS"]
     view_id: Literal["APPROVED_SINGLE_DECISION"]
     certainty: Literal["SCENARIO_CONDITIONED"]
-    execution_valid: Literal[False]
+    execution_valid: StrictFalse
     window: Literal["IS"]
     decision: Decision
     units: Units

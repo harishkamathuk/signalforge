@@ -91,7 +91,9 @@ def scope_dict(now: datetime | None = None) -> dict[str, Any]:
         fields = ["membership", "state", "reason", "blocking_state", "terminal_event_bucket",
                   "entry_bucket", "exit_bucket"]
         if profile == "REFERENCE_RAW":
-            fields += ["entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r"]
+            fields += [
+                "entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r",
+            ]
         permissions.append({"policy": policy, "profile": profile, "fields": fields})
     return {
         "schema": "sf335-is-single-decision-read-only-v1", "approval_slot": "fictional-slot-0001",
@@ -99,7 +101,8 @@ def scope_dict(now: datetime | None = None) -> dict[str, Any]:
         "recipient": "harishkamathuk", "software_revision": "a" * 40,
         "decision_url": ("https://github.com/harishkamathuk/signalforge/"
                          "issues/335#issuecomment-9999999999"),
-        "decision_body_sha256": "a" * 64, "implementation_pr_number": 99999,
+        "decision_body_sha256": "a" * 64, "config_sha256": "a" * 64,
+        "implementation_pr_number": 99999,
         "not_before": (now - timedelta(minutes=1)).isoformat(),
         "expires_at": (now + timedelta(minutes=30)).isoformat(), "revoked": False,
         "selected_decision_end": DECISION.isoformat(), "is_start": IS_START.isoformat(),
@@ -188,4 +191,6 @@ def view_bytes() -> bytes:
     causes = cross_lane_decision_causes(
         saved, {EARLIER.isoformat(), DECISION.isoformat()}, is_start=IS_START, oos_start=IS_END,
     )
-    return project_approved_decision(saved, causes[DECISION.isoformat()], chart(), scope()).wire_bytes()
+    return project_approved_decision(
+        saved, causes[DECISION.isoformat()], chart(), scope(),
+    ).wire_bytes()

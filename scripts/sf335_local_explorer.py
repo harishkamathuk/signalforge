@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         authority = verify_authority(
-            config, now=datetime.now(UTC), running_revision=clean_revision(ROOT),
+            config, config_path=args.config, now=datetime.now(UTC),
+            running_revision=clean_revision(ROOT),
         )
         check_anchors(authority.scope)
         if args.validate_config:

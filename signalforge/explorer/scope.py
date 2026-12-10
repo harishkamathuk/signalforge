@@ -6,7 +6,14 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, model_validator
 
-from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, StrictModel
+from signalforge.explorer.contracts import (
+    IS_END,
+    IS_START,
+    AdapterUnavailable,
+    StrictFalse,
+    StrictModel,
+    StrictTrue,
+)
 
 Hex64 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Revision = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
@@ -209,8 +216,8 @@ class LaneDisclosure(StrictModel):
 class Disclosure(StrictModel):
     """Explicit chart and economics permissions."""
 
-    allow_decision_times: Literal[True]
-    allow_context_ohlc: Literal[True]
+    allow_decision_times: StrictTrue
+    allow_context_ohlc: StrictTrue
     allow_context_volume: bool
     lanes: Annotated[list[LaneDisclosure], Field(min_length=4, max_length=4)]
 
@@ -251,11 +258,12 @@ class ApprovedScope(StrictModel):
     recipient: Literal["harishkamathuk"]
     decision_url: str
     decision_body_sha256: Hex64
+    config_sha256: Hex64
     software_revision: Revision
     implementation_pr_number: Positive
     not_before: str
     expires_at: str
-    revoked: Literal[False]
+    revoked: StrictFalse
     selected_decision_end: str
     is_start: str
     is_end: str
@@ -266,8 +274,8 @@ class ApprovedScope(StrictModel):
     candle_binding: CandleBinding
     disclosure: Disclosure
     limits: Limits
-    allow_mixed_saved_authentication: Literal[True]
-    allow_full_saved_structure_checks: Literal[True]
+    allow_mixed_saved_authentication: StrictTrue
+    allow_full_saved_structure_checks: StrictTrue
     public_approval_lease_seconds: Annotated[int, Field(gt=0, le=120)]
     allow_manual_same_scope_restart: bool
 

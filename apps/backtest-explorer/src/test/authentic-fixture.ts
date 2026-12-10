@@ -1,8 +1,8 @@
 // Invented wire values for tests only; never bundled as a production fallback.
+const when = (i: number) => new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString().replace(".000Z", "+00:00");
+const saved = (value: string) => ({ status: "SAVED", value });
 export function wireFixture() {
-  const when = (i: number) => new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString().replace(".000Z", "+00:00");
   const unavailable = { status: "UNAVAILABLE", reason_code: "NOT_PERSISTED" };
-  const saved = (value: string) => ({ status: "SAVED", value });
   const withheld = { status: "WITHHELD", reason_code: "NOT_APPROVED" };
   const noFill = { status: "NOT_APPLICABLE", reason_code: "NO_FILL" };
   const closed = {

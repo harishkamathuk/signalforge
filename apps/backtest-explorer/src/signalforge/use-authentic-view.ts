@@ -36,21 +36,23 @@ export function useAuthenticView(): AuthenticState {
         if (active && request === current) setState({ status: "UNAVAILABLE" });
       } finally { window.clearTimeout(timeout); }
     };
+    const hide = () => { clear(); setState({ status: "UNAVAILABLE" }); };
     const visibility = () => {
-      clear();
-      setState({ status: "UNAVAILABLE" });
+      hide();
       if (document.visibilityState === "visible") void load();
     };
     void load();
     const interval = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, 15000);
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("focus", visibility);
-    window.addEventListener("pagehide", visibility);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", visibility);
     return () => {
       active = false; clear(); window.clearInterval(interval);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("focus", visibility);
-      window.removeEventListener("pagehide", visibility);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", visibility);
     };
   }, []);
   return state;

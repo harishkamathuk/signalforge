@@ -44,6 +44,9 @@ def test_duplicate_json_and_scope_mutations() -> None:
         ("selected_decision_end", IS_END.isoformat()),
         ("sets", []),
         ("revoked", True),
+        ("revoked", 0),
+        ("allow_mixed_saved_authentication", 1),
+        ("allow_full_saved_structure_checks", 1),
         ("owner_login", "not-owner"),
     ):
         data = scope_dict()
@@ -132,7 +135,6 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
     raw["decision_body_sha256"] = hashlib.sha256(body.encode()).hexdigest()
     raw["owner_uid"] = os.getuid()
     file = control / "scope.json"
-    write(file, json.dumps(raw).encode())
     config_file = control / "config.json"
     config = {
         "schema": "sf335-local-explorer-config-v1", "mode": "AUTHENTIC_IS_SINGLE_DECISION",
@@ -140,7 +142,10 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
         "custody_root": str(tmp_path / "missing-original"),
         "candle_source_root": str(tmp_path / "missing-candles"), "web_port": 4174,
     }
-    write(config_file, json.dumps(config).encode())
+    config_raw = json.dumps(config).encode()
+    write(config_file, config_raw)
+    raw["config_sha256"] = hashlib.sha256(config_raw).hexdigest()
+    write(file, json.dumps(raw).encode())
     comment = {"issue_url": authority.API + "/issues/335",
                "user": {"login": "harishkamathuk"}, "body": body,
                "created_at": (now - timedelta(minutes=2)).isoformat()}
@@ -151,16 +156,26 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
         return comment if "/comments/" in path else pr
     loaded = authority.load_config(config_file)
     assert isinstance(loaded, LocalConfig)
-    live = authority.verify_authority(loaded, now=now, running_revision="a" * 40, get=get)
+    live = authority.verify_authority(
+        loaded, config_path=config_file, now=now, running_revision="a" * 40, get=get,
+    )
     live.refresh(now + timedelta(seconds=1))
     for field, value in (("body", body + "\nchanged"), ("user", {"login": "not-owner"})):
         original = comment[field]
         comment[field] = value
         with pytest.raises(AdapterUnavailable):
-            authority.verify_authority(loaded, now=now, running_revision="a" * 40, get=get)
+            authority.verify_authority(
+                loaded, config_path=config_file, now=now, running_revision="a" * 40, get=get,
+            )
         comment[field] = original
     with pytest.raises(AdapterUnavailable):
-        authority.verify_authority(loaded, now=now, running_revision="f" * 40, get=get)
+        authority.verify_authority(
+            loaded, config_path=config_file, now=now, running_revision="f" * 40, get=get,
+        )
+    write(config_file, config_raw + b" ")
+    with pytest.raises(AdapterUnavailable):
+        live.refresh(now + timedelta(seconds=2))
+    write(config_file, config_raw)
     write(control / "sf335.revoked", b"revoked")
     with pytest.raises(AdapterUnavailable):
         live.refresh(now + timedelta(seconds=2))
@@ -200,6 +215,10 @@ def test_projection_preserves_exact_gap_values_and_withholding() -> None:
     assert view.lanes.REFERENCE_RAW.BTC_OLHC_PATH_V1.state == "EXPIRED"
     assert view.execution_valid is False
     data = json.loads(payload)
+    data["execution_valid"] = 0
+    with pytest.raises(ValueError):
+        AuthenticView.model_validate(data)
+    data["execution_valid"] = False
     data["source_id"] = "forbidden"
     with pytest.raises(ValueError):
         AuthenticView.model_validate(data)

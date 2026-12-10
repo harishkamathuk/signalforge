@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -109,6 +110,7 @@ class LiveAuthority:
     """Keep only control state and bounded approval lease, never original bytes."""
 
     config: LocalConfig
+    config_path: Path
     scope: ApprovedScope
     scope_digest: str
     checked_until: datetime
@@ -121,11 +123,17 @@ class LiveAuthority:
                 or os.getuid() != self.scope.owner_uid
                 or os.path.lexists(Path(self.config.control_root) / "sf335.revoked")
                 or hashlib.sha256(_private_control(
+                    self.config_path, 16 * 1024,
+                )).hexdigest() != self.scope.config_sha256
+                or hashlib.sha256(_private_control(
                     Path(self.config.scope_file), 64 * 1024,
                 )).hexdigest() != self.scope_digest):
             raise AdapterUnavailable()
         if now >= self.checked_until:
+            started = time.monotonic()
             _check_comment(self.scope, self.get)
+            if now + timedelta(seconds=time.monotonic() - started) >= utc(self.scope.expires_at):
+                raise AdapterUnavailable()
             self.checked_until = min(
                 utc(self.scope.expires_at),
                 now + timedelta(seconds=self.scope.public_approval_lease_seconds),
@@ -172,15 +180,19 @@ def _check_comment(scope: ApprovedScope, get: Callable[[str], dict[str, Any]]) -
 
 
 def verify_authority(
-    config: LocalConfig, *, now: datetime, running_revision: str,
+    config: LocalConfig, *, config_path: Path, now: datetime, running_revision: str,
     get: Callable[[str], dict[str, Any]] = github_get,
 ) -> LiveAuthority:
     """Authenticate exact owner scope and reviewed merged revision, before original IO."""
+    config_raw = _private_control(config_path, 16 * 1024)
+    if LocalConfig.model_validate(strict_json(config_raw)) != config:
+        raise AdapterUnavailable()
     raw = _private_control(Path(config.scope_file), 64 * 1024)
     scope = ApprovedScope.model_validate(strict_json(raw))
-    if scope.software_revision != running_revision or scope.owner_uid != os.getuid():
+    if (scope.software_revision != running_revision or scope.owner_uid != os.getuid()
+            or scope.config_sha256 != hashlib.sha256(config_raw).hexdigest()):
         raise AdapterUnavailable()
-    live = LiveAuthority(config, scope, hashlib.sha256(raw).hexdigest(), now, get)
+    live = LiveAuthority(config, config_path, scope, hashlib.sha256(raw).hexdigest(), now, get)
     live.refresh(now)
     return live
 
@@ -219,7 +231,10 @@ def claim_session(authority: LiveAuthority) -> int:
         if not authority.scope.allow_manual_same_scope_restart:
             marker = root / ("sf335.consumed-" + authority.scope.approval_slot)
             used = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            os.close(used)
+            try:
+                os.fsync(used)
+            finally:
+                os.close(used)
             parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 os.fsync(parent)

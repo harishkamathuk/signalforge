@@ -13,11 +13,11 @@ describe("authentic loading", () => {
     await waitFor(() => expect(result.current.status).toBe("READY"));
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/atlas/evidence");
     visibility.mockReturnValue("hidden");
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     expect(result.current.status).toBe("UNAVAILABLE");
     fetchMock.mockResolvedValue(new Response("denied", { status: 503 }));
     visibility.mockReturnValue("visible");
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(result.current.status).toBe("UNAVAILABLE"));
   });
