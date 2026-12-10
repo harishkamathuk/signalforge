@@ -126,7 +126,8 @@ def _read_lane(
     for record, permit in ((worker, execution), (parent, verification)):
         for seen, value in zip(used, (record.get("scope"), record.get("nonce"), permit),
                                strict=True):
-            _require(isinstance(value, str) and bool(value) and value not in seen)
+            if not isinstance(value, str) or not value or value in seen:
+                raise AdapterUnavailable()
             seen.add(value)
     _require(worker == custody.worker_receipt(
         revision=s.producer_revision, policy=lane.policy, profile=lane.profile,

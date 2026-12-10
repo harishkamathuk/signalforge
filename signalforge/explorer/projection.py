@@ -40,7 +40,7 @@ def project_approved_decision(
         raise AdapterUnavailable()
     for permission in scope.disclosure.lanes:
         key = (permission.policy, permission.profile)
-        fields = set(permission.fields)
+        fields: set[str] = set(permission.fields)
         if not {"membership", "state", "reason"} <= fields:
             raise AdapterUnavailable()
         membership, opportunity = causes[key]

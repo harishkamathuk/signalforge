@@ -116,8 +116,7 @@ class LiveAuthority:
     checked_until: datetime
     get: Callable[[str], dict[str, Any]]
 
-    def refresh(self, now: datetime) -> None:
-        """Check live private scope and renew the short remote lease if due."""
+    def _check_local(self, now: datetime) -> None:
         if (now.tzinfo is None or not utc(self.scope.not_before) <= now
                 < utc(self.scope.expires_at)
                 or os.getuid() != self.scope.owner_uid
@@ -129,15 +128,23 @@ class LiveAuthority:
                     Path(self.config.scope_file), 64 * 1024,
                 )).hexdigest() != self.scope_digest):
             raise AdapterUnavailable()
+
+    def refresh(self, now: datetime) -> None:
+        """Check live private scope and renew the short remote lease if due."""
+        self._check_local(now)
         if now >= self.checked_until:
             started = time.monotonic()
             _check_comment(self.scope, self.get)
-            if now + timedelta(seconds=time.monotonic() - started) >= utc(self.scope.expires_at):
-                raise AdapterUnavailable()
-            self.checked_until = min(
+            finished = now + timedelta(seconds=time.monotonic() - started)
+            # A local revocation during remote IO must not permit one last view.
+            self._check_local(finished)
+            deadline = min(
                 utc(self.scope.expires_at),
                 now + timedelta(seconds=self.scope.public_approval_lease_seconds),
             )
+            if finished >= deadline:
+                raise AdapterUnavailable()
+            self.checked_until = deadline
 
 
 def _check_comment(scope: ApprovedScope, get: Callable[[str], dict[str, Any]]) -> None:

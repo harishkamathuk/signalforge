@@ -172,6 +172,30 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
         authority.verify_authority(
             loaded, config_path=config_file, now=now, running_revision="f" * 40, get=get,
         )
+    # Even an exactly pinned body must contain the exact approved scope fields.
+    for invalid in (
+        "GO", body.replace("ONE_PRIVATE_IS_DECISION", "G6"),
+        body + "\n" + f"approval_slot: {raw['approval_slot']}",
+        body.replace("OWNER_PRIVATE_LOOPBACK_ONLY", "PUBLIC"),
+    ):
+        comment["body"] = invalid
+        raw["decision_body_sha256"] = hashlib.sha256(invalid.encode()).hexdigest()
+        write(file, json.dumps(raw).encode())
+        with pytest.raises(AdapterUnavailable):
+            authority.verify_authority(
+                loaded, config_path=config_file, now=now, running_revision="a" * 40, get=get,
+            )
+    comment["body"] = body
+    raw["decision_body_sha256"] = hashlib.sha256(body.encode()).hexdigest()
+    write(file, json.dumps(raw).encode())
+    for field, value in (("merged", False), ("merged_at", (now + timedelta(days=1)).isoformat())):
+        original = pr[field]
+        pr[field] = value
+        with pytest.raises(AdapterUnavailable):
+            authority.verify_authority(
+                loaded, config_path=config_file, now=now, running_revision="a" * 40, get=get,
+            )
+        pr[field] = original
     write(config_file, config_raw + b" ")
     with pytest.raises(AdapterUnavailable):
         live.refresh(now + timedelta(seconds=2))
@@ -179,6 +203,15 @@ def test_exact_owner_comment_and_live_revocation(tmp_path: Path) -> None:
     write(control / "sf335.revoked", b"revoked")
     with pytest.raises(AdapterUnavailable):
         live.refresh(now + timedelta(seconds=2))
+    (control / "sf335.revoked").unlink()
+
+    def revoke_while_fetching(path: str) -> dict:
+        if "/pulls/" in path:
+            write(control / "sf335.revoked", b"revoked")
+        return get(path)
+    live.get = revoke_while_fetching
+    with pytest.raises(AdapterUnavailable):
+        live.refresh(live.checked_until)
 
 
 def test_bounded_candle_reader(tmp_path: Path) -> None:
