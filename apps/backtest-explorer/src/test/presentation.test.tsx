@@ -112,4 +112,33 @@ describe("fictional saved projection", () => {
       index === 2 ? { ...c, low: c.high + 1 } : c
     )))).toThrow();
   });
+
+  it("derives explanations from re-keyed admitted lanes, never stale case assertions", () => {
+    const original = fixture.S02;
+    const reference = original.lanes.REFERENCE_RAW;
+    const swapped = {
+      ...original,
+      lanes: { ...original.lanes, REFERENCE_RAW: {
+        BTC_OHLC_PATH_V1: reference.BTC_OLHC_PATH_V1,
+        BTC_OLHC_PATH_V1: reference.BTC_OHLC_PATH_V1,
+      } },
+    };
+    const admitted = admitPresentation("S02", swapped, getCase("S02").candles);
+    expect(admitted.outcomes.REFERENCE.OHLC.outcomeReason).toBe("STOP");
+    expect(admitted.explanation.REFERENCE).toContain("High before low: The saved lane closed at its stop.");
+    expect(admitted.explanation.REFERENCE).toContain("Low before high: The saved lane closed at its target.");
+    expect(admitted.explanation.REFERENCE).not.toContain("High before low: The saved lane closed at its target.");
+    expect(() => admitPresentation("S02", { ...swapped, explanation: "High before low hits target" }, getCase("S02").candles)).toThrow();
+  });
+
+  it.each(["r", "target"])("rejects numerically inconsistent saved Reference %s", (defect) => {
+    const original = fixture.S02;
+    const row = original.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1;
+    const forged = defect === "r" ? { ...row, r: "99" }
+      : { ...row, modeled_target_price: "99999", exit_price: "99999" };
+    const input = { ...original, lanes: { ...original.lanes,
+      REFERENCE_RAW: { ...original.lanes.REFERENCE_RAW, BTC_OHLC_PATH_V1: forged },
+    } };
+    expect(() => admitPresentation("S02", input, getCase("S02").candles)).toThrow();
+  });
 });

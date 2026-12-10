@@ -52,7 +52,7 @@ describe("fictional scenario outcomes", () => {
 
   it("S01 candles: only the event minute touches trigger and stop", () => {
     const c = getCase("S01").candles;
-    expect(c.slice(5, 10).every((x) => x.high < 90490.4 && x.low > 89500)).toBe(true);
-    expect(c.slice(11).every((x) => x.high < 90490.4)).toBe(true);
+    expect(c.slice(5, 9).every((x) => x.high < 90490.4 && x.low > 89500)).toBe(true);
+    expect(c.slice(10).every((x) => x.high < 90490.4)).toBe(true);
   });
 });

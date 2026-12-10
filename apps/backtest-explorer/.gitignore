@@ -30,3 +30,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# App source is not the repository-wide Python build lib directory.
+!src/lib/
+!src/lib/*.ts

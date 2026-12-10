@@ -5,7 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from project_fixture import IS_END, FixtureWithheld, project_fictional_decision
+from project_fixture import IS_END, IS_START, FixtureWithheld, project_fictional_decision
 from synthetic_fixture import CASE_DECISIONS, canonical, fixture_documents, presentation_fixtures
 
 from signalforge.config.identity import config_hash
@@ -192,3 +192,101 @@ def test_oos_selection_is_rejected():
     saved, oracle = fixture_documents()
     with pytest.raises(FixtureWithheld, match="^EXPLORER_FIXTURE_WITHHELD$"):
         project_fictional_decision(saved, oracle, IS_END)
+
+
+@pytest.mark.parametrize("case,defect", [
+    ("F1", "late_expiry"), ("F1", "missing_target"), ("F1", "bad_blocker_r"),
+    ("F1", "bad_blocker_target"), ("F1", "missing_validity"), ("F1", "missing_span"),
+    ("S01", "entry_at_expiry"), ("S01", "invalidation_at_expiry"),
+    ("S02", "r99"), ("S02", "target"), ("S02", "exit"),
+    ("S02", "adverse_r"), ("S02", "adverse_target"), ("S02", "adverse_exit"),
+])
+def test_rehashed_lifecycle_and_economics_forgery_is_denied(case, defect):
+    saved, oracle = fixture_documents(case)
+    lane = ADVERSE if (defect.startswith("adverse") or defect.startswith("bad_blocker")
+                       or defect == "invalidation_at_expiry") else REFERENCE
+    envelope = _decode_canonical(saved[lane])
+    row = envelope["result"]["outcomes"][0]
+    if defect == "late_expiry":
+        row = envelope["result"]["outcomes"][-1]
+        row["terminal_event_bucket"] = (CASE_DECISIONS[case] + timedelta(minutes=15)).isoformat()
+    elif defect == "missing_target":
+        row["modeled_target_price"] = None
+    elif defect == "bad_blocker_r" or defect == "r99" or defect == "adverse_r":
+        row["r"] = "99"
+    elif defect in ("bad_blocker_target", "target", "adverse_target"):
+        row["modeled_target_price"] = "99999"
+        if row["reason"] == "TARGET":
+            row["exit_price"] = "99999"
+    elif defect == "missing_validity":
+        del row["valid_until_boundary"]
+    elif defect == "missing_span":
+        del row["holding_span_1m_buckets"]
+    elif defect == "entry_at_expiry":
+        row["entry_bucket"] = row["exit_bucket"] = row["terminal_event_bucket"] = (
+            row["valid_until_boundary"]
+        )
+    elif defect == "invalidation_at_expiry":
+        row["terminal_event_bucket"] = row["valid_until_boundary"]
+    elif defect in ("exit", "adverse_exit"):
+        row["exit_price"] = "90000"
+    saved[lane] = _rebind(envelope)
+    with pytest.raises(FixtureWithheld, match="^EXPLORER_FIXTURE_WITHHELD$"):
+        project_fictional_decision(saved, oracle, CASE_DECISIONS[case])
+
+
+def test_decimal_validation_is_independent_of_ambient_context():
+    from decimal import ROUND_DOWN, localcontext
+
+    saved, oracle = fixture_documents("S02")
+    expected = project_fictional_decision(saved, oracle, CASE_DECISIONS["S02"])
+    with localcontext() as context:
+        context.prec = 6
+        context.rounding = ROUND_DOWN
+        assert project_fictional_decision(saved, oracle, CASE_DECISIONS["S02"]) == expected
+
+
+def test_distinct_fictional_post_split_outcomes_do_not_change_is_primitive():
+    """Existing IS arithmetic invariance and bounded adapter denial are distinct.
+
+    This does not qualify a future trusted single-decision projector. No mixed
+    input is passed through the browser adapter, and no new projector is built.
+    """
+    from copy import deepcopy
+
+    from signalforge.research.sf308_is_economic_report import _is_pair
+
+    saved, oracle = fixture_documents("S02")
+    baseline = _decode_canonical(saved[REFERENCE])
+    before = baseline["result"]["outcomes"][0]
+    projections, tails, denials = [], [], []
+    for reason, exit_price, gross_r in (("STOP", "89500", "-1"),
+                                       ("TARGET", "92000", "1.5")):
+        envelope = deepcopy(baseline)
+        post = deepcopy(before)
+        signal = IS_END + timedelta(minutes=5)
+        post.update(opportunity_id="synthetic-post-split", reason=reason,
+                    signal_interval_start=IS_END.isoformat(),
+                    signal_interval_end=signal.isoformat(),
+                    entry_bucket=signal.isoformat(), exit_bucket=signal.isoformat(),
+                    terminal_event_bucket=signal.isoformat(),
+                    valid_until_boundary=(signal + timedelta(minutes=5)).isoformat(),
+                    exit_price=exit_price, r=gross_r, holding_span_1m_buckets=1)
+        envelope["result"]["outcomes"].append(post)
+        envelope["result"]["oos_observed"] = 5
+        envelope["result"]["is_observed"] = int(
+            (IS_END - IS_START).total_seconds() / 300
+        )
+        tails.append(canonical(post))
+        assert canonical(envelope["result"]["outcomes"][0]) == canonical(before)
+        projections.append(_is_pair(envelope["manifest"], envelope["result"],
+                                   {"created_opportunities": 1, "blocked_actionable_signals": 0}))
+        changed = dict(saved)
+        changed[REFERENCE] = _rebind(envelope)
+        try:
+            project_fictional_decision(changed, oracle, CASE_DECISIONS["S02"])
+        except FixtureWithheld as error:
+            denials.append(str(error))
+    assert tails[0] != tails[1]
+    assert canonical(projections[0]) == canonical(projections[1])
+    assert denials == ["EXPLORER_FIXTURE_WITHHELD"] * 2

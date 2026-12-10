@@ -5,12 +5,15 @@ module. Canonical hashes protect fixture consistency, not historical custody.
 """
 
 from datetime import UTC, datetime, timedelta
+from decimal import Context, Decimal, localcontext
 from typing import Any
 
+from signalforge.config.btc_momentum_baseline_v0 import BtcMomentumBaselineV0Config
 from signalforge.config.identity import config_hash
 from signalforge.research.historical_execution import HistoricalExecutionAssumptionProfile
 from signalforge.research.scenario_execution import ScenarioAssumptionSet, ScenarioExecutionManifest
 from signalforge.research.scenario_reportability import (
+    FUTURE_FIELDS,
     _decode_canonical,
     _identity,
     _items,
@@ -34,6 +37,7 @@ PROFILES = {
     "REFERENCE_RAW": HistoricalExecutionAssumptionProfile.reference_raw(),
     "ADVERSE_RAW": HistoricalExecutionAssumptionProfile.adverse_raw(),
 }
+APPROVED_STRATEGY = BtcMomentumBaselineV0Config()
 MAX_DOCUMENT_BYTES = 256 * 1024
 FIXTURE_CASES = {
     "synthetic-atlas-s02": "S02",
@@ -93,9 +97,11 @@ def _result(raw: bytes, path: str, profile: str, oracle: dict[str, Any]) -> dict
         and strategy["synthetic_fixture_identity"] == oracle["synthetic_fixture_identity"]
         and source.get("dataset_id") == oracle["source_dataset_id"]
         and source.get("content_hash") == oracle["source_content_hash"]
-        and strategy.get("id") == oracle["strategy_id"]
+        and strategy.get("id") == oracle["strategy_id"] == APPROVED_STRATEGY.strategy_id
         and strategy.get("version") == oracle["strategy_version"]
+        == APPROVED_STRATEGY.strategy_version
         and strategy.get("config_hash") == oracle["strategy_config_hash"]
+        == APPROVED_STRATEGY.identify().config_hash
         and strategy.get("engine_calculation_version") == oracle["engine_calculation_version"]
         and implementation.get("revision") == oracle["repository_revision"]
         and _utc(windows.get("is_start")) == IS_START
@@ -116,6 +122,7 @@ def _result(raw: bytes, path: str, profile: str, oracle: dict[str, Any]) -> dict
     # This fixture path accepts a pre-bounded slice only. It never scans a
     # historical mixed-window container to find the rows eligible for display.
     for row in _items(result.get("outcomes"), "outcomes"):
+        _validate_outcome(row, profile)
         start = _bucket(row.get("signal_interval_start"))
         end = _bucket(row.get("signal_interval_end"))
         _require(
@@ -144,6 +151,61 @@ def _result(raw: bytes, path: str, profile: str, oracle: dict[str, Any]) -> dict
     return result
 
 
+def _validate_outcome(row: dict[str, Any], profile: str) -> None:
+    # Validate every causal row, including a hidden earlier blocker. Projection
+    # is a disclosure choice; it must never determine which rows are checked.
+    _require(set(FUTURE_FIELDS) <= set(row))
+    _require(all(key in row for key in (*PRICE_FIELDS, "r", "entry_bucket", "exit_bucket",
+                                        "holding_span_1m_buckets", "opportunity_id")))
+    state, reason = row["state"], row["reason"]
+    _require(row.get("certainty") == "SCENARIO_CONDITIONED")
+    _require(reason in TERMINAL_REASONS.get(state, set()))
+    start = _bucket(row["signal_interval_start"])
+    decision = _bucket(row["signal_interval_end"])
+    terminal = _bucket(row["terminal_event_bucket"])
+    valid = _bucket(row["valid_until_boundary"])
+    _require(decision - start == timedelta(minutes=5)
+             and valid == decision + timedelta(minutes=5) and terminal >= decision
+             and row["strategy_cutoff_boundary"] is None
+             and row["attempted_entry_bucket"] is None)
+    for field in PRICE_FIELDS:
+        if row[field] is not None:
+            number = _number(row[field])
+            _require(number > 0 and len(number.as_tuple().digits) <= 40
+                     and abs(number.adjusted()) <= 40)
+    if state == "CLOSED":
+        entry, exit_ = _bucket(row["entry_bucket"]), _bucket(row["exit_bucket"])
+        _require(decision <= entry < valid and entry <= exit_ == terminal)
+        _require(type(row["holding_span_1m_buckets"]) is int
+                 and row["holding_span_1m_buckets"] == 1 + int(
+                     (exit_ - entry).total_seconds() / 60))
+        entry_price, stop, target, exit_price = (_number(row[field]) for field in PRICE_FIELDS)
+        gross_r = _number(row["r"])
+        _require(len(gross_r.as_tuple().digits) <= 40 and abs(gross_r.adjusted()) <= 40)
+        _require(0 < stop < entry_price < target)
+        # BTC baseline post_fill_economics fixes target at entry + 1.5 * risk.
+        # Scenario _outcome and the saved verifier use 28-digit Decimal R.
+        # These are checks on persisted values, never replacements for missing
+        # fields. Opening-gap exits need source/trace proof and are unsupported
+        # by these transcribed crossing-only fixtures.
+        with localcontext(Context(prec=28)):
+            risk = entry_price - stop
+            _require(target == entry_price + Decimal("1.5") * risk)
+            fills = PROFILES[profile]
+            base = target if reason == "TARGET" else stop
+            bps = fills.target_slippage_bps if reason == "TARGET" else fills.stop_slippage_bps
+            _require(exit_price == base * (Decimal("1") - bps / Decimal("10000")))
+            _require(gross_r == (exit_price - entry_price) / risk)
+    else:
+        _require(all(row[k] is None for k in ("entry_price", "exit_price", "modeled_target_price",
+                                             "entry_bucket", "exit_bucket", "r",
+                                             "holding_span_1m_buckets")))
+        # Canonical EXPIRED outcomes retain their signal-owned stop even
+        # though no modeled entry or trade return exists.
+        _require(row["modeled_stop_price"] is not None)
+        _require(terminal == valid if reason == "VALIDITY_WINDOW_END" else terminal < valid)
+
+
 def _project_lane(
     result: dict[str, Any], decision: datetime, cause: tuple[str, str | None], profile: str
 ) -> dict[str, object]:
@@ -160,37 +222,7 @@ def _project_lane(
         }
     row = next(row for row in result["outcomes"] if row["opportunity_id"] == opportunity)
     state, reason = row["state"], row["reason"]
-    _require(row.get("certainty") == "SCENARIO_CONDITIONED")
-    _require(reason in TERMINAL_REASONS.get(state, set()))
-    start = _bucket(row.get("signal_interval_start"))
-    terminal = _bucket(row.get("terminal_event_bucket"))
-    _require(decision - start == timedelta(minutes=5) and terminal >= decision)
-    for field in PRICE_FIELDS:
-        _require(field in row)
-        if row[field] is not None:
-            _require(_number(row[field]) > 0)
-    if state == "CLOSED":
-        entry, exit_ = _bucket(row.get("entry_bucket")), _bucket(row.get("exit_bucket"))
-        _require(decision <= entry <= exit_ == terminal)
-        # Complete saved economics are mandatory even when this view withholds
-        # adverse numbers. That distinction prevents a partial CLOSED row passing.
-        entry_price, stop, target, exit_price = (_number(row[field]) for field in PRICE_FIELDS)
-        gross_r = _number(row["r"])
-        # Constrain presentation-size decimals before fixed-point formatting.
-        for number in (entry_price, stop, target, exit_price, gross_r):
-            _require(len(number.as_tuple().digits) <= 40 and abs(number.adjusted()) <= 40)
-        _require(stop < entry_price < target)
-        if reason == "TARGET":
-            _require(exit_price > entry_price and gross_r > 0)
-            if profile == "REFERENCE_RAW":
-                _require(exit_price == target)
-        else:
-            _require(exit_price <= stop and gross_r < 0)
-            if profile == "REFERENCE_RAW":
-                _require(exit_price == stop)
-    else:
-        _require(all(row[k] is None for k in (*PRICE_FIELDS, "entry_bucket", "exit_bucket", "r")))
-        _require(row.get("attempted_entry_bucket") is None)
+    terminal = _bucket(row["terminal_event_bucket"])
     disclose = state == "CLOSED" and profile == "REFERENCE_RAW"
     return {
         "membership": membership,

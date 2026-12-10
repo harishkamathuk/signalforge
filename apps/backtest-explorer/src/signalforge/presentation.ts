@@ -14,7 +14,7 @@ const bucket = z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+00:00$/)
       && date.toISOString().replace(".000Z", "+00:00") === value;
   });
 
-const decimal = z.string().regex(/^-?\d+(?:\.\d+)?$/)
+const decimal = z.string().max(84).regex(/^-?\d+(?:\.\d+)?$/)
   .refine((value) => Number.isFinite(Number(value)) && (Number(value) !== 0 || /^-?0+(?:\.0+)?$/.test(value)));
 const price = decimal.refine((value) => Number(value) > 0);
 const emptyEconomics = {
@@ -72,6 +72,17 @@ const value = (amount: string | null): Maybe<number> => amount === null
 
 function reject(): never {
   throw new Error("Fictional evidence presentation withheld.");
+}
+
+// Exact fixed-point check on saved Reference decimals; never infer a missing level.
+function hasApprovedTarget(entry: string, stop: string, target: string): boolean {
+  const values = [entry, stop, target];
+  const places = Math.max(...values.map((value) => value.split(".")[1]?.length ?? 0));
+  const scaled = values.map((value) => {
+    const [whole, fraction = ""] = value.split(".");
+    return BigInt(`${whole}${fraction.padEnd(places, "0")}`);
+  });
+  return 2n * (scaled[2]!) === 5n * scaled[0]! - 3n * scaled[1]!;
 }
 
 function mapLane(
@@ -139,6 +150,8 @@ function mapLane(
     const r = Number(lane.r);
     if (!(stopPrice < entryPrice && entryPrice < targetPrice)
       || (targetHit ? exitPrice !== targetPrice || r <= 0 : exitPrice !== stopPrice || r >= 0)) reject();
+    if (r !== (targetHit ? 1.5 : -1)
+      || !hasApprovedTarget(lane.entry_price, lane.modeled_stop_price, lane.modeled_target_price)) reject();
     // A single bucket supports a fill marker, not a line extending into the next minute.
     if (entryIndex < exitIndex) {
       levels.push(
@@ -191,7 +204,7 @@ export function admitPresentation(caseId: CaseId, input: unknown, candles: reado
   const decisionIndex = indexOf(projected.decision_end);
   if (Date.parse(projected.decision_end) % (5 * minute) !== 0 || decisionIndex < 5) reject();
   const { REFERENCE_RAW, ADVERSE_RAW } = projected.lanes;
-  return {
+  const admitted = {
     decision: {
       signalStartIndex: decisionIndex - 5, decisionIndex,
       decisionTimeUtc: `${projected.decision_end.slice(0, 16).replace("T", " ")} UTC`,
@@ -208,4 +221,15 @@ export function admitPresentation(caseId: CaseId, input: unknown, candles: reado
       },
     },
   };
+  const explain = (profile: ExecutionProfile) => {
+    const pair = admitted.outcomes[profile];
+    const describe = (path: PricePath) => {
+      const lane = pair[path];
+      const entry = lane.events.find((event) => event.state === "OPEN" && event.bucketIndex !== null)?.bucketIndex;
+      const terminal = lane.events.find((event) => event.state === "CLOSED")?.bucketIndex;
+      return `${path === "OHLC" ? "High before low" : "Low before high"}: ${lane.summary}${entry !== undefined && entry === terminal ? " Entry and exit share a modeled minute bucket; exact intraminute times are unavailable." : ""}`;
+    };
+    return `${describe("OHLC")} ${describe("OLHC")} These are transcribed fictional outcomes; the separately constructed chart candles did not produce them.`;
+  };
+  return { ...admitted, explanation: { REFERENCE: explain("REFERENCE"), ADVERSE: explain("ADVERSE") } };
 }

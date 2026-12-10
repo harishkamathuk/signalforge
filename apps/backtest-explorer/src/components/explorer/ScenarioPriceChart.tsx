@@ -214,7 +214,7 @@ export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; o
       <div className="flex flex-wrap items-start justify-between gap-2 px-4 pt-3">
         <div className="min-w-0">
           <h2 id="chart-heading" className="text-sm font-semibold">Price movement and modeled events</h2>
-          <p className="text-xs text-muted-foreground">Illustrative 1-minute candles and UTC timestamps · intraminute order assumed</p>
+          <p className="text-xs text-muted-foreground">Separate illustrative candles — these did not generate the transcribed outcomes. UTC bucket placement is illustrative; volume uses invented units. Intraminute order is assumed.</p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 text-xs">
           <span className="text-muted-foreground">Showing</span>

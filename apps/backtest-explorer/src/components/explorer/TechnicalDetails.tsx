@@ -6,7 +6,7 @@ const DEFS: Array<[string, string]> = [
   ["ARMED", "A created setup waiting for price to cross its raw trigger. No position exists yet."],
   ["OPEN", "A modeled position has been entered and has not yet exited."],
   ["EXPIRED", "The setup ended without a modeled fill, through invalidation or reaching its validity boundary. No return exists."],
-  ["BLOCKED", "An actionable decision did not create an opportunity because an earlier one was still OPEN. No trade exists."],
+  ["BLOCKED", "An actionable decision did not create an opportunity because an earlier one was still ARMED or OPEN. No trade exists."],
 ];
 
 export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; outcome: ScenarioOutcome }) {
@@ -51,7 +51,7 @@ export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; out
           </div>
           <div className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
             <p><span className="font-medium text-foreground">Price-path assumption.</span> One-minute candles record open, high, low and close but not the order in which the high and low occurred. High before low (O→H→L→C) and low before high (O→L→H→C) are alternative assumptions applied to the same candles.</p>
-            <p><span className="font-medium text-foreground">Execution assumption.</span> Reference fills at the raw crossing price. Adverse applies less favourable modeled fills, which change entry, exit and R, and can change position state. Adverse numeric adjustments are not specified in this prototype.</p>
+            <p><span className="font-medium text-foreground">Execution assumption.</span> Reference fills at the raw crossing price. Adverse applies less favourable modeled fills, which change entry, exit and R, and can change position state. Adverse saved economics are validated internally and withheld from this presentation.</p>
           </div>
         </div>
         <div className="min-w-0 space-y-4">
@@ -67,7 +67,7 @@ export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; out
             </dl>
           </div>
           <div className="rounded border border-pending/40 bg-pending-soft px-3 py-2 text-xs leading-relaxed">
-            <span className="font-medium">Fictional data and provenance.</span> Atlas displays a validated projection of fictional saved-format scenario outcomes. Candle and volume geometry is separate illustrative context. Saved event times identify modeled minute buckets. Raw trigger, independent signal stop, exact event trace, indicator snapshots and original volume provenance are unavailable. Results are scenario-conditioned and execution_valid=false.
+            <span className="font-medium">Fictional data and provenance.</span> Atlas displays a validated projection of fictional saved-format scenario outcomes. Candles did not generate the transcribed outcomes. Candle geometry, bucket placement and volume units are invented illustration. Saved event times identify modeled minute buckets. Raw trigger, independent signal stop, exact event trace, indicator snapshots and original volume provenance are unavailable. Results are scenario-conditioned and execution_valid=false.
           </div>
         </div>
       </div>

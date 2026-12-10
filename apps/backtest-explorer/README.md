@@ -78,3 +78,57 @@ receipt, parent acknowledgement and applicable source-replay and verifier
 attestations. It must supply only an allowlisted in-sample projection and
 separately admitted candle data to Atlas. See
 [SF-335](https://github.com/harishkamathuk/signalforge/issues/335).
+
+## Scientific-contract corrections and limits
+
+Every supplied outcome is checked, including earlier causal blockers. The
+fictional manifest is bound to the approved BTC baseline configuration.
+Canonical lifecycle fields must be present: validity is the five minutes
+following the completed decision, entry precedes validity end, unfilled expiry
+retains a saved stop, and CLOSED rows carry a target and inclusive holding span.
+F1 expires at its following-five-minute boundary; S01's invented event bucket
+is placed before that boundary. These bucket placements are illustrative,
+not historical event times or a replay of the original fictional candle set.
+
+Target and R checks follow the approved baseline and saved-verifier contract:
+target = entry + 1.5 × (entry − stop), and gross R = (exit − entry) /
+(entry − stop), under a fresh 28-digit Decimal context. Crossing-only exits
+must equal the stop or target base adjusted by the registered profile's exit
+slippage. Opening-gap exits need source/trace evidence and are unsupported by
+this bounded fixture path. Adverse values receive the same internal validation
+before being withheld. Missing values are never calculated into the output.
+
+The chart's candles did **not** generate the transcribed outcomes. Chart OHLC,
+volume and date/bucket placement are separately constructed illustrations.
+Volume uses invented units; it is neither BTC, contract nor monetary volume.
+No historical source, indicator snapshots or intraminute observations are
+available. OPEN means a modeled entry exists and no exit has yet occurred;
+ARMED means a created setup has not entered. Either state can block another
+decision. A BLOCKED decision is not an opportunity or a losing trade.
+Comparison explanations are derived from the admitted lane records.
+
+Noninterference evidence is deliberately separated:
+
+- The app adapter denies mixed-window input as a whole. Different rehashed
+  fictional post-split STOP/TARGET outcomes produce the same fixed denial.
+- The existing `_is_pair` IS-only calculation produces identical canonical
+  output for those genuinely different fictional post-split outcomes.
+- The existing four-lane fictional disclosure integration test exercises
+  complete saved/custody-shaped admission and different post-split outcomes.
+  It is research-boundary evidence, not an Atlas historical-projector test.
+- No future trusted single-decision projector is implemented or qualified.
+  Its authority, authentication and noninterference gates remain prerequisites
+  for authentic integration. Opaque-ID independence alone is not that proof.
+
+Operational restrictions: serve only on loopback using the commands above.
+Do not override the host to a public/Tailscale interface, upload evidence,
+enable telemetry or add exports. Any remote access needs a separate approved
+private-access design. Run with fictional inputs only; an installed dependency
+or readable file does not grant historical access. Generic server errors use
+fixed output rather than raw exception/evidence text.
+
+The dedicated `Backtest Explorer` GitHub workflow executes the saved-byte
+adapter suite, frontend suite, TypeScript, lint and production build. Python
+research CI alone does not establish execution of these application checks.
+The committed app `src/lib` helpers are explicitly exempted from the root
+Python `lib/` ignore rule so a clean checkout has its required modules.
