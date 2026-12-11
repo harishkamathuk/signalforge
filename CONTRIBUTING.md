@@ -53,8 +53,6 @@ operational logs. Use small deterministic public fixtures. Ignore rules are not
 a confidentiality boundary. Never run destructive migration tests against a
 development or operational database.
 
-Do not disclose sensitive vulnerability details publicly. A verified private
-security-reporting route is not yet documented; do not assume a particular
-reporting channel or support commitment. General non-sensitive engineering
-questions can use the issue tracker. See the contributor guide for evidence
-handling.
+Report suspected vulnerabilities privately through the channel in
+[SECURITY.md](SECURITY.md). General non-sensitive engineering questions can use
+the issue tracker. See the contributor guide for evidence handling.

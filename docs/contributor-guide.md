@@ -219,7 +219,7 @@ economics, database contents and unsanitized logs outside public Git and CI
 artifacts. Preserve small deterministic public fixtures. Do not start PAPER
 or access protected research as part of contributor setup.
 
-For security-sensitive findings, avoid public exploit details, secrets or
-private evidence. Do not assume an undocumented reporting mechanism or
-maintenance commitment. The current licence decision retains the absence of
-an explicit project licence; seek owner clarification for permission questions.
+Report suspected vulnerabilities privately using the
+[Security Policy](https://github.com/harishkamathuk/signalforge/blob/develop/SECURITY.md).
+The current licence decision retains the absence of an explicit project licence.
+Seek owner clarification for permission questions.
