@@ -6,15 +6,19 @@ export type LifecycleState = "CREATED" | "ARMED" | "OPEN" | "CLOSED" | "EXPIRED"
 
 /** A numeric value that may be intentionally unavailable. Never coerce to zero. */
 export type Maybe<T> =
-  | { kind: "value"; value: T }
-  | { kind: "unavailable"; reason: string };
+  | { kind: "value"; value: T; exact?: string }
+  | { kind: "unavailable"; reason: string; availability?: "UNAVAILABLE" | "WITHHELD" | "NOT_APPLICABLE" };
 
-export interface FictionalCandle {
+export interface ExplorerCandle {
   time: number; // UTC unix seconds, start of the one-minute bucket
   open: number;
   high: number;
   low: number;
   close: number;
+  volume: number | null;
+}
+
+export interface FictionalCandle extends ExplorerCandle {
   volume: number;
 }
 
@@ -75,11 +79,24 @@ export interface ScenarioOutcome {
   events: ModeledEvent[];
 }
 
-export interface FictionalCase {
-  id: CaseId;
+export interface EvidenceContext {
+  tier: "AUTHENTIC_IS";
+  priceUnit: "USD" | "SOURCE_QUOTE_UNITS" | "UNAVAILABLE";
+  volumeUnit: "CONTRACT_COUNT" | "UNAVAILABLE";
+}
+
+export interface ExplorerCase {
+  id: CaseId | "APPROVED";
+  evidence?: EvidenceContext;
   title: string;
   decision: CompletedDecision;
-  candles: FictionalCandle[];
+  candles: ExplorerCandle[];
   explanation: Record<ExecutionProfile, string>;
   outcomes: Record<ExecutionProfile, Record<PricePath, ScenarioOutcome>>;
+}
+
+export interface FictionalCase extends ExplorerCase {
+  id: CaseId;
+  candles: FictionalCandle[];
+  evidence?: never;
 }

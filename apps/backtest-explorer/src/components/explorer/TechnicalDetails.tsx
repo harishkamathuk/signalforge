@@ -1,5 +1,5 @@
 import { PATH_LABEL, PROFILE_LABEL, SCENARIO_IDS } from "@/signalforge/data";
-import type { FictionalCase, ScenarioOutcome } from "@/signalforge/types";
+import type { ExplorerCase, ScenarioOutcome } from "@/signalforge/types";
 
 const DEFS: Array<[string, string]> = [
   ["R", "Modeled return expressed as a multiple of the initial risk (entry minus signal-owned stop)."],
@@ -9,7 +9,7 @@ const DEFS: Array<[string, string]> = [
   ["BLOCKED", "An actionable decision did not create an opportunity because an earlier one was still ARMED or OPEN. No trade exists."],
 ];
 
-export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; outcome: ScenarioOutcome }) {
+export function TechnicalDetails({ fcase, outcome }: { fcase: ExplorerCase; outcome: ScenarioOutcome }) {
   const { path, profile } = outcome.assumptions;
   return (
     <details className="group rounded-md border bg-card">
@@ -41,7 +41,7 @@ export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; out
             <h3 className="mb-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">Selected scenario</h3>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
               <dt className="text-muted-foreground">Case</dt><dd>{fcase.id} — {fcase.title}</dd>
-              <dt className="text-muted-foreground">Illustrative decision time</dt><dd className="font-mono">{fcase.decision.decisionTimeUtc}</dd>
+              <dt className="text-muted-foreground">{fcase.evidence ? "Admitted decision time" : "Illustrative decision time"}</dt><dd className="font-mono">{fcase.decision.decisionTimeUtc}</dd>
               <dt className="text-muted-foreground">Direction</dt><dd>{fcase.decision.direction}</dd>
               <dt className="text-muted-foreground">Scenario</dt><dd className="break-all font-mono">{SCENARIO_IDS[path]} × {SCENARIO_IDS[profile]}</dd>
               <dt className="text-muted-foreground">Modeled state</dt><dd>{outcome.modeledState}</dd>
@@ -51,7 +51,7 @@ export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; out
           </div>
           <div className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
             <p><span className="font-medium text-foreground">Price-path assumption.</span> One-minute candles record open, high, low and close but not the order in which the high and low occurred. High before low (O→H→L→C) and low before high (O→L→H→C) are alternative assumptions applied to the same candles.</p>
-            <p><span className="font-medium text-foreground">Execution assumption.</span> Reference fills at the raw crossing price. Adverse applies less favourable modeled fills, which change entry, exit and R, and can change position state. Adverse saved economics are validated internally and withheld from this presentation.</p>
+            <p><span className="font-medium text-foreground">Execution assumption.</span> Reference fills at the raw crossing price. Adverse applies less favourable modeled fills, which change entry, exit and R, and can change position state. {fcase.evidence ? "Only explicitly approved saved values are shown; no observed fills or net profitability are implied." : "Adverse saved economics are validated internally and withheld from this presentation."}</p>
           </div>
         </div>
         <div className="min-w-0 space-y-4">
@@ -67,7 +67,7 @@ export function TechnicalDetails({ fcase, outcome }: { fcase: FictionalCase; out
             </dl>
           </div>
           <div className="rounded border border-pending/40 bg-pending-soft px-3 py-2 text-xs leading-relaxed">
-            <span className="font-medium">Fictional data and provenance.</span> Atlas displays a validated projection of fictional saved-format scenario outcomes. Candles did not generate the transcribed outcomes. Candle geometry, bucket placement and volume units are invented illustration. Saved event times identify modeled minute buckets. Raw trigger, independent signal stop, exact event trace, indicator snapshots and original volume provenance are unavailable. Results are scenario-conditioned and execution_valid=false.
+            {fcase.evidence ? <><span className="font-medium">Owner-private admitted IS evidence.</span> This view shows one approved decision, four separately modeled lanes and admitted traded-source candles. Raw trigger, independent signal stop, exact event trace and indicator snapshots are unavailable. Strict UNKNOWN is not PASS; T09b remains unproven. Results are scenario-conditioned and execution_valid=false. Prices and gross modeled R do not establish observed fills or net profitability.</> : <><span className="font-medium">Fictional data and provenance.</span> Atlas displays a validated projection of fictional saved-format scenario outcomes. Candles did not generate the transcribed outcomes. Candle geometry, bucket placement and volume units are invented illustration. Saved event times identify modeled minute buckets. Raw trigger, independent signal stop, exact event trace, indicator snapshots and original volume provenance are unavailable. Results are scenario-conditioned and execution_valid=false.</>}
           </div>
         </div>
       </div>

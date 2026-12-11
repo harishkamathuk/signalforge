@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { IChartApi, SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
 import { PATH_LABEL, PROFILE_LABEL } from "@/signalforge/data";
-import type { FictionalCase, ModeledEvent, PriceLevel, ScenarioOutcome } from "@/signalforge/types";
+import type { ExplorerCase, ModeledEvent, PriceLevel, ScenarioOutcome } from "@/signalforge/types";
 import { PriceLevelSummary } from "./PriceLevelSummary";
 
 // Canvas colours cannot read CSS variables, so they are fixed here to match the design tokens.
@@ -88,7 +88,7 @@ function LegendSwatch({ color, kind }: { color: string; kind: Swatch }) {
   return <span className="inline-block size-2.5 border" style={{ background: color, borderColor: color }} />;
 }
 
-export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; outcome: ScenarioOutcome }) {
+export function ScenarioPriceChart({ fcase, outcome }: { fcase: ExplorerCase; outcome: ScenarioOutcome }) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -100,8 +100,8 @@ export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; o
     void import("lightweight-charts").then((lc) => {
       if (cancelled) return;
       const toTime = (i: number): Time => {
-        const t = fcase.candles[Math.max(0, Math.min(i, fcase.candles.length - 1))]?.time ?? 0;
-        if (!isUtc(t)) throw new Error("Invalid candle time");
+        const t = fcase.candles[i]?.time;
+        if (t === undefined || !isUtc(t)) throw new Error("Invalid candle time");
         return t;
       };
       chart = lc.createChart(el, {
@@ -192,13 +192,16 @@ export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; o
       }
       lc.createSeriesMarkers(candles, markers.toSorted((a, b) => Number(a.time) - Number(b.time)));
 
-      const vol = chart.addSeries(
-        lc.HistogramSeries,
-        { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false },
-        1,
-      );
-      vol.setData(fcase.candles.map((c, i) => ({ time: toTime(i), value: c.volume, color: inSignal(i) ? C.volumeHi : C.volume })));
-      chart.panes()[1]?.setHeight(90);
+      if (fcase.candles.every((c) => c.volume !== null)) {
+        const vol = chart.addSeries(
+          lc.HistogramSeries,
+          { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false },
+          1,
+        );
+        vol.setData(fcase.candles.flatMap((c, i) => c.volume === null ? [] :
+          [{ time: toTime(i), value: c.volume, color: inSignal(i) ? C.volumeHi : C.volume }]));
+        chart.panes()[1]?.setHeight(90);
+      }
       chart.timeScale().fitContent();
     });
 
@@ -214,7 +217,9 @@ export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; o
       <div className="flex flex-wrap items-start justify-between gap-2 px-4 pt-3">
         <div className="min-w-0">
           <h2 id="chart-heading" className="text-sm font-semibold">Price movement and modeled events</h2>
-          <p className="text-xs text-muted-foreground">Separate illustrative candles — these did not generate the transcribed outcomes. UTC bucket placement is illustrative; volume uses invented units. Intraminute order is assumed.</p>
+          <p className="text-xs text-muted-foreground">{fcase.evidence
+            ? `Admitted traded-source UTC candles. Price unit: ${fcase.evidence.priceUnit}; volume: ${fcase.evidence.volumeUnit === "CONTRACT_COUNT" ? "contract count" : "unavailable (histogram hidden)"}. Axis values are rounded; fills and path order are modeled, not observed.`
+            : "Separate illustrative candles — these did not generate the transcribed outcomes. UTC bucket placement is illustrative; volume uses invented units. Intraminute order is assumed."}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 text-xs">
           <span className="text-muted-foreground">Showing</span>
