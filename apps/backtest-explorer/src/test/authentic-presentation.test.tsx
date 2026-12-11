@@ -42,8 +42,9 @@ describe("authentic one-decision presentation", () => {
   });
 });
 
+const at = (offset: number) => new Date(Date.UTC(2026, 0, 1, 0, 5 + offset)).toISOString().replace(".000Z", "+00:00");
+
 describe("frozen BTC lifecycle chronology", () => {
-  const at = (offset: number) => new Date(Date.UTC(2026, 0, 1, 0, 5 + offset)).toISOString().replace(".000Z", "+00:00");
   function context() {
     const fixture = wireFixture();
     const last = fixture.candles.at(-1)!;
