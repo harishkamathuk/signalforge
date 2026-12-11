@@ -90,18 +90,18 @@ function mapLane(row: Lane, path: PricePath, profile: ExecutionProfile, decision
   const valid = Date.parse(row.valid_until_boundary);
   const cutoff = row.strategy_cutoff_boundary === null ? Infinity : Date.parse(row.strategy_cutoff_boundary);
   const terminalAt = Date.parse(row.terminal_event_bucket);
-  if (valid < decisionAt || valid % (5 * minute)) reject();
+  // Frozen BTC arm_intent: precisely the next five minutes.
+  if (valid !== decisionAt + 5 * minute) reject();
   indexOf(row.valid_until_boundary);
   if (row.strategy_cutoff_boundary !== null) indexOf(row.strategy_cutoff_boundary);
   const values = [row.entry_price, row.modeled_stop_price, row.modeled_target_price, row.exit_price, row.r];
   if (row.state === "EXPIRED") {
     if (!["PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END"].includes(row.reason)
       || row.entry_bucket !== null || row.exit_bucket !== null
-      || [row.entry_price, row.exit_price, row.r].some((v) => v.status !== "WITHHELD" && (v.status !== "NOT_APPLICABLE" || v.reason_code !== "NO_FILL"))
+      || [row.entry_price, row.modeled_target_price, row.exit_price, row.r].some((v) => v.status !== "WITHHELD" && (v.status !== "NOT_APPLICABLE" || v.reason_code !== "NO_FILL"))
       || row.modeled_stop_price.status === "NOT_APPLICABLE"
-      || (row.modeled_target_price.status === "NOT_APPLICABLE" && row.modeled_target_price.reason_code !== "NO_FILL")
-      || (row.reason === "VALIDITY_WINDOW_END" ? terminalAt < valid : terminalAt >= valid || terminalAt >= cutoff)) reject();
-    for (const v of [row.modeled_stop_price, row.modeled_target_price]) if (v.status === "SAVED" && Number(v.value) <= 0) reject();
+      || (row.reason === "VALIDITY_WINDOW_END" ? terminalAt !== valid || cutoff < valid : terminalAt >= valid || terminalAt >= cutoff)) reject();
+    if (row.modeled_stop_price.status === "SAVED" && Number(row.modeled_stop_price.value) <= 0) reject();
     const headline = row.reason === "PRE_ENTRY_INVALIDATION" ? "Invalidated before entry" : "Expired without entry";
     return { assumptions, headline, tone: "pending", rMultiple: amount(row.r), outcomeReason: row.reason,
       summary: "The saved opportunity ended without a modeled fill.", lifecycle: ["CREATED", "ARMED", "EXPIRED"],

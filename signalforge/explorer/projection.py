@@ -89,11 +89,14 @@ def project_approved_decision(
                 "strategy_cutoff_boundary": row["strategy_cutoff_boundary"],
                 "entry_bucket": row["entry_bucket"], "exit_bucket": row["exit_bucket"],
             }
+            # Post-fill target/economics cannot exist on an unfilled setup,
+            # even when the corresponding field is not approved for disclosure.
+            no_fill_fields = ("entry_price", "modeled_target_price", "exit_price", "r")
+            if row["state"] == "EXPIRED" and any(row[f] is not None for f in no_fill_fields):
+                raise AdapterUnavailable()
             for field in ("entry_price", "modeled_stop_price", "modeled_target_price",
                           "exit_price", "r"):
-                if (row["state"] == "EXPIRED" and field in fields
-                        and (field in ("entry_price", "exit_price", "r")
-                             or (field == "modeled_target_price" and row[field] is None))):
+                if row["state"] == "EXPIRED" and field in fields and field in no_fill_fields:
                     projected[field] = {"status": "NOT_APPLICABLE", "reason_code": "NO_FILL"}
                 else:
                     projected[field] = _economics(row, field, fields)

@@ -136,10 +136,17 @@ one approved decision, source OHLC and four lanes. Support contained CLOSED
 STOP/TARGET, unfilled EXPIRED and causally proven BLOCKED. An IS decision at
 the exact split is scientifically IS but outside this first chart subset.
 Cross-window/unresolved lanes or unapproved required chronology deny the
-whole view. Entry must occur after the completed five-minute decision and
-before saved validity and any strategy cutoff; invalidation precedes these
-boundaries, validity expiry cannot precede validity end. Required validity
-and any cutoff boundary must be separately allowed and contained in context.
+whole view. The frozen BTC arm_intent sets validity exactly five minutes after the
+completed decision. Entry may start at that decision boundary but must
+precede validity and any saved cutoff; a filled position may close later.
+Pre-entry invalidation must precede both boundaries. VALIDITY_WINDOW_END
+must be exactly at the validity boundary, after the final minute Close;
+a strictly earlier cutoff precludes that reason, while an equal cutoff
+does not displace completed-candle expiry. The frozen BTC strategy has no
+daily entry cutoff. The optional saved cutoff is checked conservatively
+for chronology; STRATEGY_CUTOFF remains outside this V1 supported subset
+and is denied, not recategorised. Required validity and any cutoff boundary
+must be separately allowed and contained in context.
 No substitution or inferred trace.
 
 An expired setup can have a saved modeled stop; it is preserved when approved.

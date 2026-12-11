@@ -41,3 +41,54 @@ describe("authentic one-decision presentation", () => {
     ]) expect(() => admitAuthenticPresentation(invalid)).toThrow();
   });
 });
+
+describe("frozen BTC lifecycle chronology", () => {
+  const at = (offset: number) => new Date(Date.UTC(2026, 0, 1, 0, 5 + offset)).toISOString().replace(".000Z", "+00:00");
+  function context() {
+    const fixture = wireFixture();
+    const last = fixture.candles.at(-1)!;
+    for (let offset = 7; offset < 12; offset++) fixture.candles.push({ ...last, bucket_start: at(offset) });
+    return fixture;
+  }
+  function expired(patch: Record<string, unknown>) {
+    const fixture = context();
+    return { ...fixture, lanes: { ...fixture.lanes, REFERENCE_RAW: { ...fixture.lanes.REFERENCE_RAW,
+      BTC_OLHC_PATH_V1: { ...fixture.lanes.REFERENCE_RAW.BTC_OLHC_PATH_V1, ...patch } } } };
+  }
+  it.each([
+    { valid_until_boundary: at(0), terminal_event_bucket: at(0) },
+    { valid_until_boundary: at(10), terminal_event_bucket: at(10) },
+    { terminal_event_bucket: at(4) },
+    { terminal_event_bucket: at(6) },
+    { strategy_cutoff_boundary: at(2) },
+    { reason: "PRE_ENTRY_INVALIDATION", terminal_event_bucket: at(2), strategy_cutoff_boundary: at(2) },
+    { reason: "STRATEGY_CUTOFF", terminal_event_bucket: at(2), strategy_cutoff_boundary: at(2) },
+    { modeled_target_price: { status: "SAVED", value: "101.5" } },
+    { modeled_target_price: { status: "UNAVAILABLE", reason_code: "NOT_PERSISTED" } },
+  ])("rejects contradictory expired wire %j", patch => {
+    expect(() => admitAuthenticPresentation(expired(patch))).toThrow();
+  });
+  it.each([
+    {},
+    { strategy_cutoff_boundary: at(5) },
+    { strategy_cutoff_boundary: at(6) },
+    { reason: "PRE_ENTRY_INVALIDATION", terminal_event_bucket: at(1), strategy_cutoff_boundary: at(2) },
+    { modeled_target_price: { status: "WITHHELD", reason_code: "NOT_APPROVED" } },
+  ])("preserves approved unfilled stop %j", patch => {
+    const outcome = admitAuthenticPresentation(expired(patch)).outcomes.REFERENCE.OLHC;
+    expect(outcome.stop).toEqual({ kind: "value", value: 99, exact: "99" });
+    expect(outcome.target).toMatchObject({ availability: "modeled_target_price" in patch ? "WITHHELD" : "NOT_APPLICABLE" });
+  });
+  it("does not impose an armed-only cutoff or validity on an already filled position", () => {
+    const fixture = context();
+    const closed = fixture.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1;
+    function candidate(patch: Record<string, unknown>) {
+      return { ...fixture, lanes: { ...fixture.lanes, REFERENCE_RAW: { ...fixture.lanes.REFERENCE_RAW,
+        BTC_OHLC_PATH_V1: { ...closed, strategy_cutoff_boundary: at(1), exit_bucket: at(7),
+          terminal_event_bucket: at(7), ...patch } } } };
+    }
+    expect(admitAuthenticPresentation(candidate({})).outcomes.REFERENCE.OHLC.lifecycle).toContain("CLOSED");
+    expect(() => admitAuthenticPresentation(candidate({ entry_bucket: at(1) }))).toThrow();
+    expect(() => admitAuthenticPresentation(candidate({ valid_until_boundary: at(10) }))).toThrow();
+  });
+});

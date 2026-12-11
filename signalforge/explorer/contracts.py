@@ -167,10 +167,9 @@ class Created(StrictModel):
                     or self.entry_bucket is not None or self.exit_bucket is not None
                     or any(not isinstance(v, (NotApplicable, Withheld))
                            or (isinstance(v, NotApplicable) and v.reason_code != "NO_FILL")
-                           for v in (self.entry_price, self.exit_price, self.r))
-                    or isinstance(self.modeled_stop_price, NotApplicable)
-                    or (isinstance(self.modeled_target_price, NotApplicable)
-                        and self.modeled_target_price.reason_code != "NO_FILL")):
+                           for v in (self.entry_price, self.modeled_target_price,
+                                     self.exit_price, self.r))
+                    or isinstance(self.modeled_stop_price, NotApplicable)):
                 raise AdapterUnavailable()
         else:
             if (self.reason not in ("STOP", "TARGET") or self.entry_bucket is None
@@ -237,7 +236,8 @@ class AuthenticView(StrictModel):
                     cutoff = (minute(lane.strategy_cutoff_boundary)
                               if lane.strategy_cutoff_boundary is not None else None)
                     terminal = minute(lane.terminal_event_bucket)
-                    if (valid < end or valid.minute % 5 or valid not in times
+                    # Frozen BTC arm_intent: precisely the next five minutes.
+                    if (valid != end + timedelta(minutes=5) or valid not in times
                             or (cutoff is not None and cutoff not in times)):
                         raise AdapterUnavailable()
                     if lane.entry_bucket is not None:
@@ -245,7 +245,10 @@ class AuthenticView(StrictModel):
                         if not end <= entry < valid or (cutoff is not None and entry >= cutoff):
                             raise AdapterUnavailable()
                     elif lane.reason == "VALIDITY_WINDOW_END":
-                        if terminal < valid:
+                        # The final minute closes before validity expiry. A
+                        # strictly earlier cutoff would have ended ARMED first;
+                        # an equal cutoff does not displace completed-candle expiry.
+                        if terminal != valid or (cutoff is not None and cutoff < valid):
                             raise AdapterUnavailable()
                     elif lane.reason == "PRE_ENTRY_INVALIDATION":
                         if terminal >= valid or (cutoff is not None and terminal >= cutoff):
