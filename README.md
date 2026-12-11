@@ -48,6 +48,8 @@ Build documentation locally in the development environment with `mkdocs build --
 
 ## Contributing
 
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [Contributor Guide](docs/contributor-guide.md) for development setup, focused tests and safe repository practices. See the [changelog](CHANGELOG.md) for material development changes.
+
 Use feature branches and pull requests into `develop`. The repository convention reserves `main` for stable/released code, with `release/*` and `hotfix/*` for their respective purposes; this convention is not proof that a stable release exists.
 
 Follow the engineering Definition of Done, including tests, adversarial review and durable evidence. See [persistence development](docs/persistence-development.md) and [local agent output handoff](docs/operations/local-execution-handoff.md) where applicable.

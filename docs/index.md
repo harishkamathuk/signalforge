@@ -30,6 +30,8 @@ The documented PAPER workflow does not place broker orders.
 
 ## Developers and contributors
 
+Start with the [Contributor Guide](contributor-guide.md) for development setup, reference-strategy orientation and validation. See the [contribution entry point](https://github.com/harishkamathuk/signalforge/blob/develop/CONTRIBUTING.md) for the PR workflow.
+
 - [Engineering Definition of Done](engineering-definition-of-done.md): implementation and review gates.
 - [Python Documentation Standard](python-documentation-standard.md): source documentation requirements.
 - [Strategy runtime boundary](architecture/decisions/ADR-008-strategy-runtime-boundary.md): strategy extension architecture.
