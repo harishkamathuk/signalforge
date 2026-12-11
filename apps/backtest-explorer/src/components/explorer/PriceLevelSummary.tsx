@@ -23,7 +23,7 @@ export function PriceLevelSummary({ outcome, decision }: { outcome: ScenarioOutc
   const blocked = outcome.lifecycle.includes("BLOCKED");
   const signalLabel = (level: Maybe<number>) => {
     if (blocked) return "Not applicable";
-    return level.kind === "value" ? formatPrice(level) : "Not specified";
+    return level.kind === "value" ? formatPrice(level) : level.availability ? level.reason : "Not specified";
   };
 
   return (

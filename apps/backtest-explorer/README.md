@@ -169,3 +169,70 @@ adverse-value withholding or chart input. Its candle document needs an explicit
 frontend conversion/admission stage before a future app can load it. No SQLite,
 upload endpoint, arbitrary-path endpoint or evidence-serving mode is added.
 See [the extraction field and validation map](evidence/EXTRACTION.md).
+
+## Authentic one-decision local mode (not authorised by installation)
+
+The `/` route remains fictional; `/authentic` is unavailable without the
+separately approved local service. Read the
+[proposed V1 contract](../../docs/engineering/sf335-authentic-adapter-contract-v1.md).
+Do not open any original data merely because the software builds.
+
+After reviewed merge, manually sync the exact approved revision. Use a
+dedicated isolated WSL Python virtual environment (no system/user site
+packages). From the repository root, install/test using synthetic data:
+
+```sh
+python -m pip install -e '.[dev,research]'
+python -m pytest -q tests/unit/explorer tests/integration/explorer
+cd apps/backtest-explorer
+bun install --frozen-lockfile
+npm test
+npm run build
+npx tsc --noEmit
+npm run lint
+SF335_PRODUCTION_E2E=1 npm test -- src/test/authentic-e2e.test.tsx
+cd ../..
+```
+
+The connected Chromium proof is in CI; it uses only generated synthetic
+science. For actual local qualification, ensure the exact clean checkout,
+owner-private config and separate original roots. Move any existing
+`.output` software build aside manually (no original-file moves).
+Prepare the fresh software fingerprint using the dedicated venv:
+
+```sh
+python -I -B scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" --prepare-runtime
+```
+
+This control-only build never opens original sources. Retain its fingerprint
+in the private scope as runtime_sha256. With the exact scope and locally
+generated secret nonce, prepare the approval-time commitment:
+
+```sh
+python -I -B scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" --commit-scope
+```
+
+Only the nonce-protected scope commitment is publishable. After explicit 00
+approval of that exact scope and independent 04 acceptance, supply the new
+immutable owner comment URL via SF335_DECISION_URL. Validate control and
+actual runtime identity without original reads:
+
+```sh
+python -I -B scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" \
+  --decision-url "$SF335_DECISION_URL" --validate-config
+```
+
+The next command **does** open the exact approved original files; use only
+inside the separately valid grant. It consumes a nonrestartable scope before
+IO. Do not first run --check unless another admission is expressly allowed.
+
+```sh
+python -I -B scripts/sf335_local_explorer.py --config "$SF335_LOCAL_CONFIG" \
+  --decision-url "$SF335_DECISION_URL"
+```
+
+Open http://127.0.0.1:4174/authentic. Compare the selected decision and four
+lanes with the admitted saved fields and source candles, check loopback
+listeners and denial/expiry, and stop with Ctrl+C. Report only permitted
+coarse status. On any denial STOP; do not substitute a file, change
+permissions, rerun protected research or silently renew authority.
