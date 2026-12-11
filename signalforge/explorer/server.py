@@ -85,7 +85,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(server, _Server):
             self._reply(503)
             return
-        if (self.path != "/v1/view" or self.requestline.split(" ")[1:2] != ["/v1/view"]
+        if (self.path not in ("/v1/view", "/v1/ready")
+                or self.requestline.split(" ")[1:2] != [self.path]
                 or len(self.headers.get_all("Host", [])) != 1
                 or len(self.headers.get_all("Authorization", [])) != 1
                 or self.headers.get("Origin") is not None
@@ -95,6 +96,9 @@ class _Handler(BaseHTTPRequestHandler):
                 or not hmac.compare_digest(self.headers.get("Authorization", "").encode(),
                                            ("Bearer " + server.token).encode())):
             self._reply(404)
+            return
+        if self.path == "/v1/ready":
+            self._reply(200, b'{"schema":"sf335-backend-ready-v1"}')
             return
         try:
             payload, ttl = server.service.get_snapshot()

@@ -3,25 +3,16 @@
 No protected data, runtime approval or local owner credentials are used.
 """
 
-import os
 import select
+import signal
 import subprocess
 import sys
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-
-from signalforge.explorer.runtime_identity import (  # noqa: E402
-    output_fingerprint,
-    stage_output,
-)
 
 APP = ROOT / "apps/backtest-explorer"
 ORIGIN = "http://127.0.0.1:4174"
@@ -41,39 +32,15 @@ def stop(child: subprocess.Popen | None) -> None:
 def main() -> None:
     """Use real Chromium, production API, chart canvas and selection controls."""
     fixture = subprocess.Popen(
-        [sys.executable, str(ROOT / "tests/integration/explorer/fixture_server.py")],
+        [sys.executable, str(ROOT / "tests/integration/explorer/launcher_fixture.py")],
         cwd=ROOT, stdout=subprocess.PIPE,
     )
-    node = None
-    staging = TemporaryDirectory(prefix="sf335-synthetic-runtime-")
     try:
         assert fixture.stdout is not None
         readable, _, _ = select.select([fixture.stdout], [], [], 30)
         if not readable:
             raise RuntimeError("Synthetic provider startup timeout")
-        port = int(fixture.stdout.readline().decode().strip())
-        env = dict(os.environ)
-        env.update({
-            "HOST": "127.0.0.1", "PORT": "4174", "NODE_ENV": "production",
-            "SF335_BACKEND_ORIGIN": f"http://127.0.0.1:{port}",
-            "SF335_INTERNAL_TOKEN": "a" * 64,
-        })
-        output = APP / ".output"
-        entry = stage_output(output, Path(staging.name) / "output",
-                             output_fingerprint(output), lambda: None)
-        node = subprocess.Popen(
-            ["node", "--no-global-search-paths", str(entry)], cwd=entry.parent, env=env,
-        )
-        deadline = time.monotonic() + 15
-        while True:
-            try:
-                with urllib.request.urlopen(ORIGIN + "/authentic", timeout=1) as response:
-                    assert response.status == 200
-                break
-            except urllib.error.URLError:
-                if time.monotonic() >= deadline or node.poll() is not None:
-                    raise
-                time.sleep(0.1)
+        assert fixture.stdout.readline().decode().strip() == ORIGIN + "/authentic"
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -103,10 +70,10 @@ def main() -> None:
             expect(chart.locator("canvas").first).to_be_visible()
             expect(comparison.get_by_text("Withheld — not approved", exact=False).first
                    ).to_be_visible()
-            # Backend termination represents a denial while the view is visible.
+            # Closing the synthetic service represents denial while the view is visible.
             # The short client lease must clear the mounted chart even if polling
             # is delayed. No fictional fallback is acceptable.
-            stop(fixture)
+            fixture.send_signal(signal.SIGUSR1)
             expect(page.get_by_text("Authentic evidence unavailable.", exact=True)
                    ).to_be_visible(timeout=20_000)
             expect(chart).to_have_count(0)
@@ -114,9 +81,7 @@ def main() -> None:
             browser.close()
         print("SF335_SYNTHETIC_CHROMIUM_CONNECTED_PASS")
     finally:
-        stop(node)
         stop(fixture)
-        staging.cleanup()
 
 
 if __name__ == "__main__":

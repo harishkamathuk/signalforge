@@ -1,12 +1,15 @@
 """Admission orchestration and bounded memory-only serving."""
 
+import sys
 import threading
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
 from signalforge.explorer.authority import AdmissionGuard, LiveAuthority
 from signalforge.explorer.candles import read_candle_window
 from signalforge.explorer.contracts import AdapterUnavailable
+from signalforge.explorer.diagnostics import OperationalFailure, Stage, StartupDiagnostics
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
 from signalforge.explorer.projection import project_approved_decision
 from signalforge.explorer.saved_evidence import admit_saved_lanes, check_anchors
@@ -57,8 +60,10 @@ class ApprovedViewService:
 
 def build_approved_view(
     authority: LiveAuthority, guard: AdmissionGuard | None = None,
+    *, diagnostics: StartupDiagnostics | None = None,
 ) -> ApprovedViewService:
     """One admission under live authority; no automatic retry or alternate case."""
+    budget = None
     try:
         if guard is None:
             authority.refresh(datetime.now(UTC))
@@ -85,7 +90,14 @@ def build_approved_view(
             tuple(_pin(ref) for lane in scope.sets for ref in lane.refs()), budget,
             membership=membership, absent=frozenset(markers), check=guard.check,
         )
-        lanes, causes = admit_saved_lanes(scope, custody)
+        with diagnostics.stage(Stage.EVIDENCE) if diagnostics else nullcontext():
+            lanes, causes = admit_saved_lanes(scope, custody)
+        if diagnostics:
+            diagnostics.record(
+                "READ_BUDGET", Stage.EVIDENCE,
+                debited_bytes=limits.max_total_read_bytes - budget.remaining_bytes,
+                debited_reads=limits.max_original_file_count - budget.remaining_reads,
+            )
         guard.check()
         raw = ApprovedReader(
             Path(authority.config.candle_source_root),
@@ -93,13 +105,37 @@ def build_approved_view(
                   for ref in (chunk.raw, chunk.sidecar)), budget,
             accepted_modes=frozenset(scope.limits.accepted_raw_modes), check=guard.check,
         )
-        candles = read_candle_window(scope, raw)
+        with diagnostics.stage(Stage.CANDLES) if diagnostics else nullcontext():
+            candles = read_candle_window(scope, raw)
+        if diagnostics:
+            diagnostics.record(
+                "READ_BUDGET", Stage.CANDLES,
+                debited_bytes=limits.max_total_read_bytes - budget.remaining_bytes,
+                debited_reads=limits.max_original_file_count - budget.remaining_reads,
+            )
         guard.check()
-        payload = project_approved_decision(lanes, causes, candles, scope).wire_bytes()
-        del lanes, causes, candles
-        if len(payload) > limits.max_view_bytes:
-            raise AdapterUnavailable()
-        guard.check()
-        return ApprovedViewService(authority, payload)
+        with diagnostics.stage(Stage.PROJECTION) if diagnostics else nullcontext():
+            payload = project_approved_decision(lanes, causes, candles, scope).wire_bytes()
+            del lanes, causes, candles
+            if len(payload) > limits.max_view_bytes:
+                raise AdapterUnavailable()
+            guard.check()
+            return ApprovedViewService(authority, payload)
+    except OperationalFailure:
+        raise
+    except MemoryError:
+        raise
     except Exception:
         raise AdapterUnavailable() from None
+    finally:
+        if diagnostics is not None and budget is not None:
+            failing = sys.exception() is not None
+            try:
+                diagnostics.record(
+                    "READ_BUDGET", diagnostics.last,
+                    debited_bytes=limits.max_total_read_bytes - budget.remaining_bytes,
+                    debited_reads=limits.max_original_file_count - budget.remaining_reads,
+                )
+            except Exception:
+                if not failing:
+                    raise

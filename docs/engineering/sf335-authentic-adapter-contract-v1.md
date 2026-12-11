@@ -176,3 +176,25 @@ absence of original writes within separately approved scope. Report only
 authorised coarse status; no private payload, HAR, screenshots or logs leave
 WSL. Browsing, aggregate summary, exports and expansion beyond one decision
 remain outside this milestone.
+
+## Operational diagnostics and readiness
+
+Fixed stage and coarse operational failure categories are owner-local console
+status, not a scientific verdict or a public release of evidence. A bounded
+per-startup JSONL journal in the existing private control root retains stage
+wall/Python-process CPU, process peak RSS, debited read budget and safe child
+exit status. Records exclude all exception strings, payloads, private paths,
+identifiers and raw subprocess output. Numerical metrics are source-dependent;
+keep the journal private under the same owner-UID T2 model. fsync at stage
+boundaries preserves completed observations where the OS permits. Abrupt
+termination may leave only the last START; no cause can be inferred from that.
+
+Launcher-only readiness uses the private transport token and a fresh random
+instance challenge at `/api/atlas/ready`, which checks `/v1/ready` on the Python
+backend. Neither endpoint selects or returns evidence, renews authority or
+bypasses serving admission. The launcher additionally probes the actual HTML
+route and checks child liveness before announcing the URL. The readiness
+allowance is bounded by the existing nonrenewable admission deadline; no
+resource ceilings, session consumption, scientific checks or restart policy
+are changed. Ordinary SIGTERM/interrupt cleans up the owned process group,
+backend and stage copy; SIGKILL cannot guarantee cleanup.

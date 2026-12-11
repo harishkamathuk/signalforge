@@ -55,3 +55,30 @@ export async function localEvidence(request: Request): Promise<Response> {
     return new Response(body, { status: 200, headers: { ...headers, "X-SF335-View-TTL-Ms": String(remaining) } });
   } catch { return deny(503); }
 }
+
+// Launcher-only readiness: no evidence retrieval, payload or browser authority.
+export async function localReadiness(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const token = process.env["SF335_INTERNAL_TOKEN"];
+  const instance = process.env["SF335_STARTUP_ID"];
+  const backend = process.env["SF335_BACKEND_ORIGIN"];
+  if (process.env["NODE_ENV"] !== "production" || request.method !== "GET"
+    || url.origin !== origin || url.pathname !== "/api/atlas/ready" || url.search
+    || request.headers.get("host") !== "127.0.0.1:4174" || request.body !== null
+    || request.headers.has("origin") || request.headers.has("transfer-encoding")
+    || ![null, "0"].includes(request.headers.get("content-length"))
+    || !token || !/^[a-f0-9]{64}$/.test(token)
+    || request.headers.get("x-sf335-ready") !== token
+    || !instance || !/^[a-f0-9]{32}$/.test(instance)
+    || !backend || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(backend)) return deny(404);
+  try {
+    const result = await fetch(backend + "/v1/ready", {
+      headers: { Authorization: "Bearer " + token }, redirect: "error", cache: "no-store",
+      signal: AbortSignal.timeout(1000),
+    });
+    // Fixed backend health contains no admitted payload and does not refresh authority.
+    if (result.status !== 200) { await result.body?.cancel(); return deny(503); }
+    await result.body?.cancel();
+    return new Response(JSON.stringify({ schema: "sf335-ready-v1", instance }), { headers });
+  } catch { return deny(503); }
+}

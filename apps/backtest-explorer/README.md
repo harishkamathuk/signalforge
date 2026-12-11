@@ -236,3 +236,60 @@ lanes with the admitted saved fields and source candles, check loopback
 listeners and denial/expiry, and stop with Ctrl+C. Report only permitted
 coarse status. On any denial STOP; do not substitute a file, change
 permissions, rerun protected research or silently renew authority.
+
+### Startup progress and owner-local diagnostics
+
+The launcher prints fixed operational stages to stderr, then prints the URL
+**only after** the new Node process answers its private instance challenge,
+its Python backend responds and `/authentic` serves HTML. This establishes
+application readiness, not successful scientific reconciliation or a browser
+chart. Readiness never requests the approved evidence view. Chromium proof
+uses generated synthetic data through the actual launcher; original authority
+and installation identity are substituted only inside the test process.
+
+Each invocation creates a new `sf335-diagnostic-<random>.jsonl` in the existing
+private control directory (0600, exclusive creation). No exception text, raw
+child stderr, paths, identifiers, hashes, values or credentials are recorded.
+Stage wall time, **Python-process CPU** (excluding child CPU), process peak RSS
+(KiB on supported Linux), debited original bytes/read attempts and child exit
+status remain owner-private: they are source-dependent and must not be copied
+to GitHub, Cloud or shared reports. A debit is a budget reservation, not proof
+that a read completed. Read counters are retained after evidence/candle stages
+and on normal failure, without per-file logging. Diagnostic I/O time is also
+measured cumulatively. Already completed records are fsynced; a final START
+without completion establishes only the last reached stage, never a timeout.
+SIGKILL, hard OOM, power loss or a full disk can prevent a terminal record.
+
+Troubleshoot once, without retrying original admission:
+
+1. Retain the fixed console stage/category and the private diagnostic file.
+2. `AUTHORITY_UNAVAILABLE`: check the exact grant/expiry/revocation/network
+   locally. `CONFIGURATION_RUNTIME`: investigate software/configuration binding.
+3. `ADMISSION_CONSUMED` or `SESSION_UNAVAILABLE`: stop; never remove a marker
+   or infer permission to restart. A failed claim can also be a session lock.
+4. `ADMISSION_TIMEOUT` identifies an actual admission deadline/alarm;
+   `RESOURCE_EXHAUSTED` covers memory/CPU signals or resource setup. Stage wall,
+   Python CPU, RSS and budget debits help separate causes; a category alone
+   does not establish an invalid historical source.
+5. `EVIDENCE_VALIDATION`, `CANDLE_CONTEXT`, `PROJECTION_UNAVAILABLE` identify
+   the failing validation family. Do not repair, reselect or print source data.
+6. `BACKEND_STARTUP`, `FRONTEND_STARTUP`, `FRONTEND_EXIT` identify service
+   problems. Readiness has a bounded ten-second allowance **within** the same
+   nonrenewable admission deadline. Check local port 4174 and safe child status;
+   raw stderr remains discarded to avoid protected request/response leakage.
+7. On `DIAGNOSTICS_UNAVAILABLE` stop and resolve private diagnostic storage.
+   Earlier completed records may still be useful. No automated original retry.
+
+For adoption, use the reviewed merged correction in a separately qualified
+software checkout/runtime; run the documented synthetic suites and connected
+proof there. Do not update the frozen consumed-grant installation in place.
+Retain existing offline selection/qualification unchanged. Code-only diagnostic
+changes do not themselves invalidate immutable source/custody/candle evidence;
+04 must assess any affected assurance, and the changed software/build/runtime
+identity requires a new exact scope commitment and owner grant before a genuine
+attempt. No offline preparation repetition or new source read is authorised by
+installation. The original failure cause remains unknown.
+
+See the [correction scope and decision packet](../../docs/engineering/sf335-admission-diagnostics.md)
+for measured synthetic diagnostic overhead, retained qualification reuse and
+controls deferred to the proportionality review.
