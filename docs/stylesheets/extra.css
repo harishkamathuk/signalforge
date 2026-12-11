@@ -1,0 +1,60 @@
+:root {
+  --bs-link-color: #07517a;
+  --bs-link-color-rgb: 7, 81, 122;
+  --bs-link-hover-color: #053956;
+  --bs-link-hover-color-rgb: 5, 57, 86;
+}
+
+.navbar.bg-primary {
+  background: #07517a !important;
+  --bs-navbar-color: #fff;
+  --bs-navbar-hover-color: #fff;
+  --bs-navbar-active-color: #fff;
+  --bs-navbar-toggler-border-color: #fff;
+}
+
+.navbar .nav-link:hover,
+.navbar .nav-link:focus-visible,
+.navbar .nav-link.active,
+.navbar .nav-link[aria-expanded="true"] {
+  text-decoration: underline;
+}
+
+.navbar :focus-visible,
+.bs-sidebar .navbar-toggler:focus-visible,
+.col-md-9 pre:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+/* Let technical identifiers wrap in table cells while preserving every column. */
+.col-md-9 table {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.navbar .dropdown-menu {
+  --bs-dropdown-link-hover-bg: #07517a;
+  --bs-dropdown-link-hover-color: #fff;
+  --bs-dropdown-link-active-bg: #07517a;
+  --bs-dropdown-link-active-color: #fff;
+}
+
+.navbar .dropdown-submenu > a::after {
+  border-left-color: currentColor;
+}
+
+.navbar .dropdown-item:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Source listings include an unbreakable line-number and code table. */
+.mkdocstrings-source > .codehilite {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.mkdocstrings-source > .codehilite:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}

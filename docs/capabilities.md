@@ -1,6 +1,6 @@
 # Capability reference
 
-This page describes software availability, not approval to trade. Evidence links identify the audited development revision `da4fba3b8b2031e28f6fef5ea99d3a9e675e287a`; the documentation describes that baseline, not an independently qualified release.
+SignalForge is a developer preview. This page describes software availability and the limits of its evidence. Pinned links retain the revision audited for each capability. Many core claims cite `da4fba3b8b2031e28f6fef5ea99d3a9e675e287a`. Later changes have their own acceptance records. See [documentation provenance](documentation-maintenance.md#record-build-and-claim-provenance) for the distinction between package version, build revision and capability evidence.
 
 ## How to read the status
 
@@ -70,9 +70,19 @@ Evidence: [Operator guide](live-paper-operations.md); [CLI boundary tests](https
 
 ### Backtest Explorer
 
-Planned; do not assume availability.
+The local Atlas Explorer has a chart-enabled fictional implementation and a
+selected-decision adapter for separately approved saved evidence. Fictional
+qualification covers synthetic inputs. The adapter was accepted for its code
+and synthetic proof. Authentic evidence access requires separate owner
+authority and local operational qualification. Scientific qualification and
+general trader availability remain unestablished.
 
-Evidence: [Issue #335](https://github.com/harishkamathuk/signalforge/issues/335)
+Evidence: [Fictional implementation and acceptance](https://github.com/harishkamathuk/signalforge/pull/351),
+[adapter code-only acceptance](https://github.com/harishkamathuk/signalforge/pull/353#issuecomment-7627862918)
+and [current Explorer scope](https://github.com/harishkamathuk/signalforge/issues/335).
+[Scientific study](https://github.com/harishkamathuk/signalforge/issues/308) and
+[private reporting](https://github.com/harishkamathuk/signalforge/issues/334)
+remain separately governed.
 
 ### Live broker order execution
 

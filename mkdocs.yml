@@ -3,71 +3,91 @@ site_description: SignalForge architecture, engineering and generated Python API
 
 docs_dir: docs
 
+theme:
+  name: mkdocs
+  highlightjs: false
+
+markdown_extensions:
+  - codehilite:
+      noclasses: true
+
+extra_css:
+  - stylesheets/extra.css
+
+extra_javascript:
+  - javascripts/extra.js
+
 nav:
   - Home: index.md
-  - Getting Started: getting-started.md
-  - Capabilities: capabilities.md
-  - User Guides:
+  - Start here:
+      - Getting Started: getting-started.md
+      - Capabilities: capabilities.md
+  - Traders and researchers:
       - Trader and Research Guide: trader-research-guide.md
-      - Operator Guide: operator-guide.md
-  - Engineering Definition of Done: engineering-definition-of-done.md
-  - Python Documentation Standard: python-documentation-standard.md
-  - Engineering Guides:
-      - Contributor Guide: contributor-guide.md
-      - Persistence Development: persistence-development.md
       - Replay CLI: replay-cli.md
       - Research CLI: research-cli.md
-      - Scenario Research Runner: engineering/scenario-research-runner.md
-      - Stage 6 Gate D Preflight: engineering/stage6-gate-d-preflight.md
-      - Stage 6 Result Custody: engineering/stage6-result-custody.md
-      - Stage 6 Synthetic Full-Window Capacity: engineering/stage6-synthetic-full-window-probe.md
-      - SF-260 B3 Strict Eligibility Evidence: engineering/sf260-b3-strict-reference-coverage.md
-      - OpenAlgo Integration: openalgo-integration.md
+      - Strategies:
+          - RSI Mean-Reversion V1 Reference: strategies/rsi-mean-reversion-v1.md
+          - BTC Momentum Baseline V0: strategies/btc-momentum-baseline-v0.md
+  - Operators:
+      - Operator Guide: operator-guide.md
       - Live PAPER Operator: live-paper-operations.md
-  - Strategies:
-      - RSI Mean-Reversion V1 Reference: strategies/rsi-mean-reversion-v1.md
-      - BTC Momentum Baseline V0: strategies/btc-momentum-baseline-v0.md
-  - Validation:
-      - BTC Momentum Baseline V0 Validation Contract: validation/btc-momentum-baseline-v0-validation-v0.md
-      - BTC Momentum Baseline V0 Scenario Validation Proposal: validation/btc-momentum-baseline-v0-scenario-validation-v0-proposal.md
-      - SF-075 Free NSE Historical Data Evaluation: validation/sf-075-data-001-free-nse-historical-data.md
-      - Cross-Strategy Proof: validation/cross-strategy-proof.md
-      - SF-078 Historical Execution Proof: validation/sf-078-historical-execution-proof.md
-      - SF-079 Phase A Source Qualification: validation/sf-079-phase-a-source-qualification.md
-      - SF-087 Delta BTCUSD Historical Qualification: validation/sf-087-delta-btc-history-qualification.md
-      - SF-088 Delta BTCUSD One-Year Dataset: validation/sf-088-delta-btc-one-year-dataset.md
-      - M7 Recovery Golden: validation/m7-recovery-golden.md
-  - Architecture:
-      - ADR-001 — Single-Security MVP Runtime Architecture: architecture/decisions/ADR-001-single-security-mvp-runtime-architecture.md
-      - ADR-002 — Core Domain Models & State Machines: architecture/decisions/ADR-002-core-domain-models-state-machines.md
-      - ADR-003 — Persistence, Recovery & Idempotency Contract: architecture/decisions/ADR-003-persistence-recovery-idempotency-contract.md
-      - ADR-004 — Runtime Interfaces & Component Contracts: architecture/decisions/ADR-004-runtime-interfaces-component-contracts.md
-      - ADR-005 — Market Data & Candle Contract: architecture/decisions/ADR-005-market-data-candle-contract.md
-      - ADR-006 — Indicator Engine Contract: architecture/decisions/ADR-006-indicator-engine-contract.md
-      - ADR-007 — Paper Execution & Fill Model: architecture/decisions/ADR-007-paper-execution-fill-model.md
-      - ADR-008 — Strategy Runtime Boundary: architecture/decisions/ADR-008-strategy-runtime-boundary.md
-      - ADR-009 — Live Market-Data Continuity & Reconciliation Boundary: architecture/decisions/ADR-009-live-market-data-continuity-reconciliation-boundary.md
-      - ADR-010 — Canonical Historical OHLCV Dataset & Bar Boundary: architecture/decisions/ADR-010-canonical-historical-ohlcv-dataset-boundary.md
-      - ADR-011 — Historical Execution & Ambiguity Semantics: architecture/decisions/ADR-011-historical-execution-and-ambiguity-semantics.md
-  - API:
-      - Strategy Runtime: api/strategy-runtime.md
-      - Strategy Registry: api/strategy-registry.md
-      - Strategy Decision Persistence: api/strategy-decision-persistence.md
-      - Market-Input Recovery: api/market-input-recovery.md
-      - Research Identity Contracts: api/research-contracts.md
-      - Historical Bar Research Boundary: api/historical-bar-research.md
-      - Historical Bar Execution: api/historical-execution.md
-      - Scenario Research Execution: api/scenario-research.md
-      - Independent Strict-Reference Producer: api/strict-reference-producer.md
-      - Stage 6 Released Validation: engineering/stage6-released-validation.md
-      - Historical Source Qualification: api/source-qualification.md
-      - Per-Instrument Backtest Runner: api/backtest-runner.md
-      - Research Orchestration & Analytics: api/research-orchestration.md
-      - RSI Mean-Reversion Reference: api/rsi-mean-reversion-v1.md
-      - OpenAlgo Adapter: api/openalgo-adapter.md
-      - Live Runtime: api/live-runtime.md
-      - Live PAPER Runner: api/live-paper-runner.md
-      - Indicators: api/indicators.md
+      - OpenAlgo Integration: openalgo-integration.md
+  - Developers:
+      - Contributor Guide: contributor-guide.md
+      - Engineering Definition of Done: engineering-definition-of-done.md
+      - Python Documentation Standard: python-documentation-standard.md
+      - Persistence Development: persistence-development.md
+  - Technical reference:
+      - Architecture:
+          - ADR-001 — Single-Security MVP Runtime Architecture: architecture/decisions/ADR-001-single-security-mvp-runtime-architecture.md
+          - ADR-002 — Core Domain Models & State Machines: architecture/decisions/ADR-002-core-domain-models-state-machines.md
+          - ADR-003 — Persistence, Recovery & Idempotency Contract: architecture/decisions/ADR-003-persistence-recovery-idempotency-contract.md
+          - ADR-004 — Runtime Interfaces & Component Contracts: architecture/decisions/ADR-004-runtime-interfaces-component-contracts.md
+          - ADR-005 — Market Data & Candle Contract: architecture/decisions/ADR-005-market-data-candle-contract.md
+          - ADR-006 — Indicator Engine Contract: architecture/decisions/ADR-006-indicator-engine-contract.md
+          - ADR-007 — Paper Execution & Fill Model: architecture/decisions/ADR-007-paper-execution-fill-model.md
+          - ADR-008 — Strategy Runtime Boundary: architecture/decisions/ADR-008-strategy-runtime-boundary.md
+          - ADR-009 — Live Market-Data Continuity & Reconciliation Boundary: architecture/decisions/ADR-009-live-market-data-continuity-reconciliation-boundary.md
+          - ADR-010 — Canonical Historical OHLCV Dataset & Bar Boundary: architecture/decisions/ADR-010-canonical-historical-ohlcv-dataset-boundary.md
+          - ADR-011 — Historical Execution & Ambiguity Semantics: architecture/decisions/ADR-011-historical-execution-and-ambiguity-semantics.md
+      - API:
+          - Strategy Runtime: api/strategy-runtime.md
+          - Strategy Registry: api/strategy-registry.md
+          - Strategy Decision Persistence: api/strategy-decision-persistence.md
+          - Market-Input Recovery: api/market-input-recovery.md
+          - Research Identity Contracts: api/research-contracts.md
+          - Historical Bar Research Boundary: api/historical-bar-research.md
+          - Historical Bar Execution: api/historical-execution.md
+          - Scenario Research Execution: api/scenario-research.md
+          - Independent Strict-Reference Producer: api/strict-reference-producer.md
+          - Stage 6 Released Validation: engineering/stage6-released-validation.md
+          - Historical Source Qualification: api/source-qualification.md
+          - Per-Instrument Backtest Runner: api/backtest-runner.md
+          - Research Orchestration & Analytics: api/research-orchestration.md
+          - RSI Mean-Reversion Reference: api/rsi-mean-reversion-v1.md
+          - OpenAlgo Adapter: api/openalgo-adapter.md
+          - Live Runtime: api/live-runtime.md
+          - Live PAPER Runner: api/live-paper-runner.md
+          - Indicators: api/indicators.md
+      - Validation:
+          - BTC Momentum Baseline V0 Validation Contract: validation/btc-momentum-baseline-v0-validation-v0.md
+          - BTC Momentum Baseline V0 Scenario Validation Proposal: validation/btc-momentum-baseline-v0-scenario-validation-v0-proposal.md
+          - SF-075 Free NSE Historical Data Evaluation: validation/sf-075-data-001-free-nse-historical-data.md
+          - Cross-Strategy Proof: validation/cross-strategy-proof.md
+          - SF-078 Historical Execution Proof: validation/sf-078-historical-execution-proof.md
+          - SF-079 Phase A Source Qualification: validation/sf-079-phase-a-source-qualification.md
+          - SF-087 Delta BTCUSD Historical Qualification: validation/sf-087-delta-btc-history-qualification.md
+          - SF-088 Delta BTCUSD One-Year Dataset: validation/sf-088-delta-btc-one-year-dataset.md
+          - M7 Recovery Golden: validation/m7-recovery-golden.md
+      - Specialist engineering:
+          - Scenario Research Runner: engineering/scenario-research-runner.md
+          - Stage 6 Gate D Preflight: engineering/stage6-gate-d-preflight.md
+          - Stage 6 Result Custody: engineering/stage6-result-custody.md
+          - Stage 6 Synthetic Full-Window Capacity: engineering/stage6-synthetic-full-window-probe.md
+          - SF-260 B3 Strict Eligibility Evidence: engineering/sf260-b3-strict-reference-coverage.md
+  - Project information:
+      - Documentation maintenance: documentation-maintenance.md
 
 plugins:
   - search

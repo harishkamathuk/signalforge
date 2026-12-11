@@ -56,6 +56,9 @@ jobs:
       - name: Build documentation
         run: mkdocs build --strict
 
+      - name: Check documentation links and anchors
+        run: python scripts/check_docs_links.py --site site
+
   pytest:
     name: Pytest shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
