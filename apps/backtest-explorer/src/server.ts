@@ -1,5 +1,5 @@
 import { renderErrorPage } from "./lib/error-page";
-import { localEvidence } from "./signalforge/local-evidence.server";
+import { localEvidence, localReadiness } from "./signalforge/local-evidence.server";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -48,6 +48,7 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      if (new URL(request.url).pathname === "/api/atlas/ready") return await localReadiness(request);
       if (new URL(request.url).pathname === "/api/atlas/evidence") return await localEvidence(request);
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
