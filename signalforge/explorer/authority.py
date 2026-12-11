@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from signalforge.explorer.contracts import AdapterUnavailable
+from signalforge.explorer.diagnostics import Category, OperationalFailure
 from signalforge.explorer.scope import ApprovedScope, LocalConfig, strict_json, utc
 
 API = "https://api.github.com/repos/harishkamathuk/signalforge"
@@ -257,14 +258,19 @@ class AdmissionGuard:
     def check(self) -> None:
         """Deny before or after IO when expiry, lease or revocation applies."""
         try:
-            if self.failed or self.seconds_left() <= 0:
+            if self.failed:
                 raise AdapterUnavailable()
+            if self.seconds_left() <= 0:
+                raise OperationalFailure(Category.ADMISSION_TIMEOUT)
             self.authority._check_local(datetime.now(UTC))
             if self.seconds_left() <= 0:
-                raise AdapterUnavailable()
+                raise OperationalFailure(Category.ADMISSION_TIMEOUT)
+        except OperationalFailure:
+            self.failed = True
+            raise
         except Exception:
             self.failed = True
-            raise AdapterUnavailable() from None
+            raise OperationalFailure(Category.AUTHORITY_UNAVAILABLE) from None
 
 
 def clean_revision(root: Path) -> str:
@@ -300,7 +306,10 @@ def claim_session(authority: LiveAuthority) -> int:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not authority.scope.allow_manual_same_scope_restart:
             marker = root / ("sf335.consumed-" + authority.scope.approval_slot)
-            used = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                used = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            except FileExistsError:
+                raise OperationalFailure(Category.ADMISSION_CONSUMED) from None
             try:
                 os.fsync(used)
             finally:

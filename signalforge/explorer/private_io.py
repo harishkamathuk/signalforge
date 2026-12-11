@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from signalforge.explorer.contracts import AdapterUnavailable
+from signalforge.explorer.diagnostics import Category, OperationalFailure
 
 
 @dataclass(frozen=True)
@@ -29,9 +30,10 @@ class ReadBudget:
 
     def debit(self, size: int) -> None:
         """Reject a read before allocation if its budget is inadequate."""
-        if (type(size) is not int or not 0 < size <= self.max_component_bytes
-                or size > self.remaining_bytes or self.remaining_reads <= 0):
+        if type(size) is not int or not 0 < size <= self.max_component_bytes:
             raise AdapterUnavailable()
+        if size > self.remaining_bytes or self.remaining_reads <= 0:
+            raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
         self.remaining_bytes -= size
         self.remaining_reads -= 1
 

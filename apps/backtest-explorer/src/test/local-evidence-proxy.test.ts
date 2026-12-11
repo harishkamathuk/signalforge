@@ -36,3 +36,29 @@ describe("fixed loopback proxy", () => {
     expect(transport).not.toHaveBeenCalled();
   });
 });
+
+// Readiness does not retrieve the admitted payload or accept browser credentials.
+describe("launcher readiness", () => {
+  it("requires the private transport token and returns only a fresh instance", async () => {
+    const { localReadiness } = await import("@/signalforge/local-evidence.server");
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SF335_BACKEND_ORIGIN", "http://127.0.0.1:5555");
+    vi.stubEnv("SF335_INTERNAL_TOKEN", "a".repeat(64));
+    vi.stubEnv("SF335_STARTUP_ID", "b".repeat(32));
+    const transport = vi.fn().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", transport);
+    const readyEndpoint = origin + "/api/atlas/ready";
+    for (const request of [
+      new Request(readyEndpoint, { headers: { host: "127.0.0.1:4174" } }),
+      new Request(readyEndpoint + "?file=secret", { headers: { host: "127.0.0.1:4174", "X-SF335-Ready": "a".repeat(64) } }),
+      new Request(readyEndpoint, { headers: { host: "127.0.0.1:4174", "X-SF335-Ready": "a".repeat(64), origin } }),
+    ]) expect((await localReadiness(request)).status).toBe(404);
+    expect(transport).not.toHaveBeenCalled();
+    const response = await localReadiness(new Request(readyEndpoint, { headers: {
+      host: "127.0.0.1:4174", "X-SF335-Ready": "a".repeat(64),
+    } }));
+    expect(await response.json()).toEqual({ schema: "sf335-ready-v1", instance: "b".repeat(32) });
+    expect(transport.mock.calls[0]?.[0]).toBe("http://127.0.0.1:5555/v1/ready");
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  });
+});
