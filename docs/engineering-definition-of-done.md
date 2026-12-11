@@ -19,6 +19,7 @@ Issue-specific acceptance criteria remain authoritative for the work item. This 
 - New or materially changed public Python code must comply with the [Python Documentation Standard](python-documentation-standard.md).
 - Add mandatory rationale comments for non-obvious ordering, invariants, lifecycle safety, persistence/recovery sequencing and external-system constraints.
 - Update generated API documentation pages when a new public API surface should be discoverable.
+- The owner of a behaviour-changing PR identifies and updates affected capabilities, audience guides and evidence links. Apply the [documentation maintenance checks](documentation-maintenance.md) to material documentation or presentation changes.
 - Keep code, domain validation and persistence constraints mutually consistent.
 - Add or update tests for changed contracts, including negative/contradictory cases where relevant.
 

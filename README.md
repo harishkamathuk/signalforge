@@ -44,7 +44,7 @@ See [architecture decisions](docs/architecture/decisions/) and [historical execu
 - [Live PAPER operator](docs/live-paper-operations.md): prerequisites and operational restrictions.
 - [Engineering Definition of Done](docs/engineering-definition-of-done.md) and [Python documentation standard](docs/python-documentation-standard.md): development requirements.
 
-Build documentation locally in the development environment with `mkdocs build --strict` or browse with `mkdocs serve`.
+See [documentation maintenance](docs/documentation-maintenance.md) for the strict build, link checks, evidence and publication approval.
 
 ## Contributing
 
@@ -58,7 +58,7 @@ Never commit credentials, tokens, private keys, secret environment files, accoun
 
 ## Project status and limitations
 
-The current development package version is `0.0.0`. Treat `develop` as a developer preview, not a production-ready release. The multi-instrument research harness runs independent backtests, not a portfolio-capital simulation. Historical bar models are hypothetical and do not establish observed fills. Live PAPER is restricted to one configured NSE cash equity and the accepted NSE strategy; it does not place broker orders. The [Backtest Explorer](https://github.com/harishkamathuk/signalforge/issues/335) is planned.
+The current development package version is `0.0.0`. Treat `develop` as a developer preview, not a production-ready release. The multi-instrument research harness runs independent backtests, not a portfolio-capital simulation. Historical bar models are hypothetical and do not establish observed fills. Live PAPER is restricted to one configured NSE cash equity and the accepted NSE strategy; it does not place broker orders. The local [Backtest Explorer](docs/capabilities.md#backtest-explorer) has a fictional implementation and a code-accepted selected-decision adapter. Authentic evidence access and local qualification require separate authority.
 
 Strategy semantics, completed-candle ordering, reproducibility, recovery and auditability are first-class requirements. Successful software tests do not establish scientific qualification or trading readiness.
 
