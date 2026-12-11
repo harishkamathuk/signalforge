@@ -5,3 +5,10 @@ if (contentsToggle) {
   contentsToggle.setAttribute('aria-controls', 'toc-collapse');
   contentsToggle.setAttribute('aria-expanded', 'false');
 }
+
+// Long source lines scroll within a keyboard-focusable listing.
+document.querySelectorAll('.mkdocstrings-source > .codehilite').forEach((listing) => {
+  listing.tabIndex = 0;
+  listing.setAttribute('role', 'region');
+  listing.setAttribute('aria-label', 'Source code');
+});

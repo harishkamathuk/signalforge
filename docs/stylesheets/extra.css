@@ -34,10 +34,27 @@
 }
 
 .navbar .dropdown-menu {
+  --bs-dropdown-link-hover-bg: #07517a;
+  --bs-dropdown-link-hover-color: #fff;
   --bs-dropdown-link-active-bg: #07517a;
   --bs-dropdown-link-active-color: #fff;
 }
 
 .navbar .dropdown-submenu > a::after {
   border-left-color: currentColor;
+}
+
+.navbar .dropdown-item:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Source listings include an unbreakable line-number and code table. */
+.mkdocstrings-source > .codehilite {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.mkdocstrings-source > .codehilite:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
