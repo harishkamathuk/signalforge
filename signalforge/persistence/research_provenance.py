@@ -29,6 +29,7 @@ class StudyProvenance(StrictModel):
 
     schema_id: Literal["sf365-admitted-inventory-v1"] = "sf365-admitted-inventory-v1"
     qualification_id: Hex
+    status_authority_sha256: Hex
     dataset_id: Annotated[str, StringConstraints(min_length=1, max_length=512)]
     source_content_hash: Hex
     source_diagnostic_id: Hex
@@ -66,7 +67,7 @@ class StudyProvenance(StrictModel):
         Qualification and custody/result pins remain immutable publication metadata;
         changed pins for the same original runs conflict rather than overwrite.
         """
-        identity = self.model_dump(exclude={"qualification_id", "lanes"})
+        identity = self.model_dump(exclude={"qualification_id", "status_authority_sha256", "lanes"})
         identity["runs"] = [
             [lane.path, lane.profile, lane.run_id] for lane in self.lanes
         ]
