@@ -1,4 +1,4 @@
-"""PostgreSQL B1 proof using disposable fictional data and rolled-back writes."""
+"""PostgreSQL B1 proof using disposable fictional data and isolated transactions."""
 
 import os
 from datetime import timedelta
@@ -15,7 +15,8 @@ from signalforge.persistence.research_inventory import (
     invalidate_qualification,
     read_inventory,
 )
-from signalforge.persistence.research_models import outcomes, studies
+from signalforge.persistence.research_models import decisions, outcomes, qualifications, studies
+from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
 
 
 @pytest.fixture
@@ -191,3 +192,157 @@ def test_database_rejects_oos_and_duplicate_membership(connection):
             outcomes.c.study_id == "a" * 64, outcomes.c.decision_end == IS_END,
         ).values(category="TARGET"))
     assert read_inventory(connection, "a" * 64)["unique_actionable"] == 2
+
+
+def test_sf364_committed_publication_journey():
+    url = os.environ.get("DATABASE_URL")
+    if url is None:
+        pytest.skip("DATABASE_URL required for PostgreSQL integration")
+    parsed = make_url(url)
+    assert parsed.database == "signalforge_test"
+    assert parsed.host in ("localhost", "127.0.0.1")
+    assert os.environ.get("SIGNALFORGE_DESTRUCTIVE_MIGRATION_TESTS") == "1"
+    engine = sa.create_engine(url)
+    study_id, qual_id = "1" * 64, "2" * 64
+    failed_id, failed_qual = "3" * 64, "4" * 64
+    conflict_qual = "5" * 64
+
+    def residue(conn, sid, qid):
+        return tuple(conn.scalar(sa.select(sa.func.count()).select_from(table).where(
+            column == value,
+        )) for table, column, value in (
+            (qualifications, qualifications.c.qualification_id, qid),
+            (studies, studies.c.study_id, sid),
+            (decisions, decisions.c.study_id, sid),
+            (outcomes, outcomes.c.study_id, sid),
+        ))
+
+    a = IS_START + timedelta(minutes=5)
+    b = a + timedelta(minutes=5)
+    oracle = {a.isoformat(), b.isoformat()}
+    lanes = {}
+    for path, profile in LANES:
+        # In reference lanes the first opportunity closes before b; adverse
+        # lanes retain an open opportunity at b and must block that decision.
+        reference = profile == "REFERENCE_RAW"
+        terminal = a + timedelta(minutes=2) if reference else b + timedelta(minutes=2)
+        first = {
+            "opportunity_id": "first", "signal_interval_end": a.isoformat(),
+            "state": "CLOSED", "reason": "TARGET" if reference else "STOP",
+            "terminal_event_bucket": terminal.isoformat(),
+            "entry_bucket": a.isoformat(), "exit_bucket": terminal.isoformat(),
+        }
+        saved = {"outcomes": [first], "blocked_decisions": []}
+        if reference:
+            saved["outcomes"].append({
+                "opportunity_id": "second", "signal_interval_end": b.isoformat(),
+                "state": "EXPIRED", "reason": "VALIDITY_WINDOW_END",
+                "terminal_event_bucket": (b + timedelta(minutes=5)).isoformat(),
+                "entry_bucket": None, "exit_bucket": None,
+            })
+        else:
+            saved["blocked_decisions"].append({
+                "interval_start": a.isoformat(), "interval_end": b.isoformat(),
+                "blocking_opportunity_id": "first", "blocking_state": "OPEN",
+            })
+        lanes[path, profile] = saved
+    ledger = cross_lane_decision_causes(lanes, oracle, is_start=IS_START, oos_start=IS_END)
+    for lane in LANES:
+        assert ledger[a.isoformat()][lane] == ("CREATED", "first")
+        assert ledger[b.isoformat()][lane] == (
+            ("CREATED", "second") if lane[1] == "REFERENCE_RAW" else ("BLOCKED", "first")
+        )
+    rows = project_inventory(lanes, oracle)
+    try:
+        # Require the same database-owned disposable marker as migration tests.
+        with engine.connect() as reader:
+            assert reader.execute(sa.text("SELECT current_database(), current_user")).one() == (
+                "signalforge_test", "signalforge",
+            )
+            assert reader.scalar(sa.text(
+                "SELECT description FROM pg_shdescription WHERE objoid = "
+                "(SELECT oid FROM pg_database WHERE datname = current_database()) "
+                "AND classoid = 'pg_database'::regclass"
+            )) == "signalforge:disposable-migration-tests:v1"
+            assert residue(reader, study_id, qual_id) == (0, 0, 0, 0)
+            assert residue(reader, failed_id, failed_qual) == (0, 0, 0, 0)
+            assert reader.scalar(sa.select(sa.func.count()).select_from(qualifications).where(
+                qualifications.c.qualification_id == conflict_qual,
+            )) == 0
+        try:
+            with engine.begin() as publisher:
+                assert import_fictional_projection(publisher, study_id, qual_id, rows)
+                with engine.connect() as reader:
+                    assert residue(reader, study_id, qual_id) == (0, 0, 0, 0)
+                    with pytest.raises(AdapterUnavailable):
+                        read_inventory(reader, study_id)
+            with engine.connect() as reader:
+                before = read_inventory(reader, study_id)
+                assert residue(reader, study_id, qual_id) == (1, 1, 2, 8)
+                assert before["unique_actionable"] == 2
+                assert before["lifecycle_candidates_not_chart_qualified"] == 2
+                for scenario in before["scenarios"]:
+                    reference = scenario["profile"] == "REFERENCE_RAW"
+                    assert scenario["actionable"] == 2
+                    assert scenario["created"] == (2 if reference else 1)
+                    assert scenario["blocked"] == (0 if reference else 1)
+                    assert scenario["target"] == int(reference)
+                    assert scenario["stop"] == int(not reference)
+                    assert scenario["expired"] == int(reference)
+                    assert scenario["completed_modeled"] == 1
+                    assert scenario["censored"] == scenario["unsupported"] == 0
+                persisted = reader.execute(sa.select(
+                    outcomes.c.decision_end, outcomes.c.path, outcomes.c.profile,
+                    outcomes.c.category,
+                ).where(outcomes.c.study_id == study_id)).all()
+                assert tuple(sorted(
+                    (end.isoformat(), path, profile, category)
+                    for end, path, profile, category in persisted
+                )) == rows
+            with engine.begin() as publisher:
+                assert not import_fictional_projection(publisher, study_id, qual_id, rows)
+            with engine.begin() as publisher:
+                with pytest.raises(AdapterUnavailable):
+                    import_fictional_projection(publisher, study_id, conflict_qual, rows)
+            with engine.connect() as reader:
+                assert read_inventory(reader, study_id) == before
+                assert residue(reader, study_id, qual_id) == (1, 1, 2, 8)
+                assert reader.scalar(sa.select(sa.func.count()).select_from(qualifications).where(
+                    qualifications.c.qualification_id == conflict_qual,
+                )) == 0
+
+            def interrupt(conn, cursor, statement, parameters, context, executemany):
+                if statement.startswith("INSERT INTO research_outcomes"):
+                    raise RuntimeError("fictional interruption")
+
+            with engine.begin() as publisher:
+                sa.event.listen(publisher, "before_cursor_execute", interrupt)
+                try:
+                    with pytest.raises(RuntimeError, match="fictional interruption"):
+                        import_fictional_projection(publisher, failed_id, failed_qual, rows)
+                finally:
+                    sa.event.remove(publisher, "before_cursor_execute", interrupt)
+                assert residue(publisher, failed_id, failed_qual) == (0, 0, 0, 0)
+            with engine.connect() as reader:
+                assert residue(reader, failed_id, failed_qual) == (0, 0, 0, 0)
+                assert read_inventory(reader, study_id) == before
+            with engine.begin() as publisher:
+                invalidate_qualification(publisher, qual_id)
+            with engine.connect() as reader:
+                with pytest.raises(AdapterUnavailable):
+                    read_inventory(reader, study_id)
+                assert residue(reader, study_id, qual_id) == (1, 1, 2, 8)
+            with engine.begin() as publisher:
+                with pytest.raises(AdapterUnavailable):
+                    import_fictional_projection(publisher, study_id, qual_id, rows)
+        finally:
+            with engine.begin() as cleanup:
+                for table in (outcomes, decisions, studies):
+                    cleanup.execute(table.delete().where(
+                        table.c.study_id.in_((study_id, failed_id)),
+                    ))
+                cleanup.execute(qualifications.delete().where(
+                    qualifications.c.qualification_id.in_((qual_id, failed_qual, conflict_qual)),
+                ))
+    finally:
+        engine.dispose()
