@@ -37,8 +37,44 @@ owner and 04 as applicable. A coordinated stale rollback of both stores is
 outside automatic detection: the trusted owner must enforce monotonic status
 history and retain invalidation records outside any rollback set. SF-369 must
 prove the actual backup, restore, permissions and role procedures before
-authentic adoption. Ordinary restart with the same valid bound authority and
-committed database requires no original admission.
+authentic adoption, except for the bounded initial-adoption decision below.
+
+### Bounded initial adoption exception
+
+The [owner decision of 12 December 2026](https://github.com/harishkamathuk/signalforge/issues/369#issuecomment-7661552151)
+permits initial authentic SF-365 owner-local IS inventory publication and
+committed inventory reconciliation using the accepted implementation at
+`32a18157a8b258ce33ca59120c1a208653907b56`, subject to applicable independent
+acceptance and establishment of the controls below. The completed PostgreSQL
+deployment, restricted roles, isolation, migration validation, transactional
+publication and fictional database recovery evidence are accepted for this
+bounded initial adoption.
+
+Full coordinated filesystem/PostgreSQL restoration and interrupted invalidation
+recovery demonstrations are deferred under SF-369, not deemed passed.
+Before initial authentic publication, the owner must:
+
+- Preserve the existing canonical qualification authority.
+- Establish owner-private monotonic invalidation history outside any rollback
+  set.
+- Establish the coordinated backup procedure above, with publications/readers
+  stopped and all outstanding invalidations reconciled before each backup.
+- Prohibit restoration of superseded VALID status and automatic authority
+  rebinding.
+- Keep access denied whenever qualification or recovery integrity is uncertain.
+- Keep database credentials outside the frontend and prohibit external
+  transmission of private evidence.
+
+This exception does not authorise restoration of authentic inventory until
+coordinated recovery procedures are qualified. Existing file-first invalidation
+and retry obligations remain binding; deferral of their local demonstration
+does not defer their use. Ordinary restart with the same valid bound authority
+and committed database requires no original admission.
+
+SF-369 remains open until deferred recovery requirements are demonstrated or
+formally revised. SF-365 remains open until authentic import and reconciliation
+are accepted. No additional historical execution, scientific requalification
+or change to accepted scientific semantics is authorised.
 
 ## Operator outcomes
 
