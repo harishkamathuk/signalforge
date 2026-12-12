@@ -155,7 +155,7 @@ jobs:
               revision = conn.execute(
                   sa.text("SELECT version_num FROM alembic_version")
               ).scalar_one()
-              assert revision == "20261212_0011", revision
+              assert revision == "20261212_0012", revision
               conn.execute(
                   sa.text("COMMENT ON DATABASE signalforge_test IS "
                           "'signalforge:disposable-migration-tests:v1'")
