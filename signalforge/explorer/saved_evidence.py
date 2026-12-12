@@ -295,13 +295,16 @@ def _admit_cohort(
                 "classifications": provenance.get(lane.name),
                 "strategy": manifest["strategy"], "implementation": manifest["implementation"],
                 "source": manifest["source"], "session_and_window": manifest["session_and_window"],
+                "scenario_run_id": result["scenario_run_id"],
                 "result_sha256": lane.components.scenario_result.sha256,
                 "oracle_sha256": lane.components.actionable_decisions.sha256,
             }
         _require(base is None or invariant == base)
         _require(common is None or actions == common)
         base, common = invariant, actions
-        lanes[(lane.policy, lane.profile)] = _retain_is(result, scope.selected_decision_end if include_selected_economics else None)
+        lanes[(lane.policy, lane.profile)] = _retain_is(
+            result, scope.selected_decision_end if include_selected_economics else None,
+        )
         del manifest, result, oracle
     _require(all(len(s) == 8 for s in used) and common is not None)
     assert common is not None
