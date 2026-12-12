@@ -362,6 +362,7 @@ def test_sf364_committed_publication_journey():
 def _fictional_provenance():
     return StudyProvenance.model_validate({
         "qualification_id": "b" * 64, "dataset_id": "invented-source",
+        "status_authority_sha256": "5" * 64,
         "source_content_hash": "c" * 64, "source_diagnostic_id": "d" * 64,
         "original_audit_sha256": "e" * 64, "matrix_sha256": "f" * 64,
         "strategy_id": "btc_momentum_baseline_v0", "strategy_version": "0.1.0-experimental",
@@ -427,3 +428,25 @@ def test_sf365_provenance_and_rows_rollback_together(connection):
     assert connection.scalar(sa.select(sa.func.count()).select_from(qualifications).where(
         qualifications.c.qualification_id == qid,
     )) == 0
+
+
+def test_sf365_authentic_classification_cannot_lose_provenance(connection):
+    provenance = _fictional_provenance()
+    sid, qid = provenance.study_id(), provenance.qualification_id
+    assert _publish_projection(connection, sid, qid, _projection(), provenance)
+    for changes in (
+        {"provenance": None, "provenance_sha256": None},
+        {"classification": "FICTIONAL"},
+        {"classification": "INVALID"},
+    ):
+        with pytest.raises(sa.exc.IntegrityError), connection.begin_nested():
+            connection.execute(studies.update().where(studies.c.study_id == sid).values(
+                **changes,
+            ))
+    with pytest.raises(AdapterUnavailable):
+        read_inventory(connection, sid)
+    invalidate_qualification(connection, qid)
+    with pytest.raises(AdapterUnavailable):
+        _load(connection, sid)
+    with pytest.raises(AdapterUnavailable):
+        import_fictional_projection(connection, sid, qid, _projection())
