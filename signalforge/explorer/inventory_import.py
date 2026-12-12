@@ -1,21 +1,32 @@
-"""Bounded authenticated cohort preparation; no operator entry point yet.
+"""Bounded authenticated cohort preparation and owner-local publication."""
 
-Only retained scientific admission supplies the publication identity. Local
-deployment readiness and the shared qualification-status bridge are required
-before enabling authentic execution.
-"""
-
+import os
 from collections.abc import Callable
 from pathlib import Path
 
-from signalforge.explorer.artifact import digest, encoded
+from sqlalchemy.engine import Connection
+
+from signalforge.explorer.artifact import (
+    ArtifactStore,
+    QualificationStatus,
+    Registration,
+    digest,
+    encoded,
+    metadata,
+    read_private,
+)
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.create_artifact import validate_retained_qualification
 from signalforge.explorer.inspection_scope import InspectionSelection
 from signalforge.explorer.inventory_projection import project_inventory
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
 from signalforge.explorer.saved_evidence import admit_inventory_cohort
-from signalforge.persistence.research_inventory import Projection
+from signalforge.persistence.research_inventory import (
+    Projection,
+    _inventory,
+    _load,
+    _publish_projection,
+)
 from signalforge.persistence.research_provenance import OriginalLane, StudyProvenance
 
 
@@ -53,7 +64,7 @@ def prepare_inventory(
         lanes, common = admit_inventory_cohort(selection, reader, provenance=validated)
         rows = project_inventory(lanes, common)
         source = selection.source_binding
-        original = []
+        original: list[OriginalLane] = []
         config_hash: str | None = None
         for lane in sorted(selection.sets, key=lambda item: (item.policy, item.profile)):
             proof = validated[lane.name]
@@ -92,3 +103,62 @@ def prepare_inventory(
         raise
     except Exception:
         raise AdapterUnavailable() from None
+
+
+def require_current_qualification(store: ArtifactStore, case: str, qid: str) -> None:
+    """Use the existing private qualification authority, not original evidence.
+
+    Require the explicitly registered case and deny missing, revoked, invalid
+    or superseded registrations. The trusted owner retains the canonical store.
+    """
+    try:
+        key = store._key(case)
+        registration = Registration.model_validate(metadata(read_private(
+            store.root / "registrations" / (key + ".json"), 4096,
+        )))
+        if registration.qualification_sha256 != qid:
+            raise AdapterUnavailable()
+        store.load(case)
+        status = QualificationStatus.model_validate(metadata(read_private(
+            store.root / "qualifications" / (qid + ".json"), 4096,
+        )))
+        if (status.qualification_sha256 != qid or status.state != "VALID"
+                or os.path.lexists(store.root / "projection.revoked")):
+            raise AdapterUnavailable()
+    except Exception:
+        raise AdapterUnavailable() from None
+
+
+def publish_inventory(
+    connection: Connection, selection: InspectionSelection, custody_root: Path,
+    qualification_raw: bytes, store: ArtifactStore, case: str,
+    check: Callable[[], None],
+) -> tuple[str, bool]:
+    """Authenticate and stage a complete inventory; caller owns final commit."""
+    qid = digest(qualification_raw)
+
+    def guard() -> None:
+        check()
+        require_current_qualification(store, case, qid)
+
+    guard()
+    provenance, rows = prepare_inventory(selection, custody_root, qualification_raw, guard)
+    sid = provenance.study_id()
+    with connection.begin_nested():
+        guard()
+        created = _publish_projection(connection, sid, qid, rows, provenance)
+        guard()
+    return sid, created
+
+
+def read_admitted_inventory(
+    connection: Connection, study_id: str, store: ArtifactStore, case: str,
+) -> dict[str, object]:
+    """Read PostgreSQL plus small private status records, never original custody."""
+    rows, count, qid, provenance = _load(connection, study_id)
+    if provenance is None:
+        raise AdapterUnavailable()
+    require_current_qualification(store, case, qid)
+    result = _inventory(rows, count)
+    require_current_qualification(store, case, qid)
+    return result
