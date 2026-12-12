@@ -4,6 +4,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from signalforge.explorer.artifact import (
@@ -27,12 +28,13 @@ from signalforge.persistence.research_inventory import (
     _load,
     _publish_projection,
 )
+from signalforge.persistence.research_models import qualifications, studies
 from signalforge.persistence.research_provenance import OriginalLane, StudyProvenance
 
 
 def prepare_inventory(
     selection: InspectionSelection, custody_root: Path, qualification_raw: bytes,
-    check: Callable[[], None],
+    check: Callable[[], None], *, authority_sha256: str,
 ) -> tuple[StudyProvenance, Projection]:
     """Verify retained qualification and exact custody, then project IS categories.
 
@@ -83,6 +85,7 @@ def prepare_inventory(
             }))
         provenance = StudyProvenance.model_validate({
             "qualification_id": digest(qualification_raw),
+            "status_authority_sha256": authority_sha256,
             "dataset_id": source.dataset_id, "source_content_hash": source.content_hash,
             "source_diagnostic_id": source.diagnostic_id,
             "original_audit_sha256": source.independent_audit_sha256,
@@ -103,6 +106,24 @@ def prepare_inventory(
         raise
     except Exception:
         raise AdapterUnavailable() from None
+
+
+def authority_identity(store: ArtifactStore, case: str) -> str:
+    """Bind the canonical directory instance, location and immutable registration.
+
+    Copies and replacement directories are distinct authorities even when their
+    bytes match. The trusted owner must not restore status files in place without
+    the SF-369 recovery procedure.
+    """
+    key = store._key(case)
+    root = store.root
+    stat = root.stat()
+    registration = read_private(root / "registrations" / (key + ".json"), 4096)
+    return digest(encoded({
+        "domain": "sf365-status-authority-v1",
+        "root": str(root), "device": stat.st_dev, "inode": stat.st_ino,
+        "case": key, "registration": digest(registration),
+    }))
 
 
 def require_current_qualification(store: ArtifactStore, case: str, qid: str) -> None:
@@ -142,7 +163,10 @@ def publish_inventory(
         require_current_qualification(store, case, qid)
 
     guard()
-    provenance, rows = prepare_inventory(selection, custody_root, qualification_raw, guard)
+    authority = authority_identity(store, case)
+    provenance, rows = prepare_inventory(
+        selection, custody_root, qualification_raw, guard, authority_sha256=authority,
+    )
     sid = provenance.study_id()
     with connection.begin_nested():
         guard()
@@ -158,7 +182,58 @@ def read_admitted_inventory(
     rows, count, qid, provenance = _load(connection, study_id)
     if provenance is None:
         raise AdapterUnavailable()
+    identity = StudyProvenance.model_validate_json(provenance)
+    if identity.status_authority_sha256 != authority_identity(store, case):
+        raise AdapterUnavailable()
     require_current_qualification(store, case, qid)
     result = _inventory(rows, count)
     require_current_qualification(store, case, qid)
+    if identity.status_authority_sha256 != authority_identity(store, case):
+        raise AdapterUnavailable()
     return result
+
+
+def reconcile_inventory(
+    connection: Connection, store: ArtifactStore, case: str,
+) -> str:
+    """Find the unique committed authentic study for this registration, no originals."""
+    key = store._key(case)
+    reg = Registration.model_validate(metadata(read_private(
+        store.root / "registrations" / (key + ".json"), 4096,
+    )))
+    ids = connection.scalars(sa.select(studies.c.study_id).where(
+        studies.c.qualification_id == reg.qualification_sha256,
+        studies.c.classification == "AUTHENTIC",
+    )).all()
+    if len(ids) != 1:
+        raise AdapterUnavailable()
+    sid = ids[0]
+    read_admitted_inventory(connection, sid, store, case)
+    return sid
+
+
+def invalidate_admitted_qualification(
+    connection: Connection, store: ArtifactStore, case: str,
+) -> None:
+    """Durably deny via existing file authority first, then latch PostgreSQL.
+
+    Caller commits the database transaction. An interruption leaves the
+    canonical file denial effective; repeat reconciliation is safe.
+    """
+    key = store._key(case)
+    reg = Registration.model_validate(metadata(read_private(
+        store.root / "registrations" / (key + ".json"), 4096,
+    )))
+    qid = reg.qualification_sha256
+    rows = connection.execute(sa.select(studies.c.provenance).where(
+        studies.c.qualification_id == qid, studies.c.classification == "AUTHENTIC",
+    )).scalars().all()
+    if not rows or any(
+        raw is None or StudyProvenance.model_validate_json(raw).status_authority_sha256
+        != authority_identity(store, case) for raw in rows
+    ):
+        raise AdapterUnavailable()
+    store.set_status(case, permission="ACTIVE", qualification="INVALID")
+    connection.execute(qualifications.update().where(
+        qualifications.c.qualification_id == qid,
+    ).values(valid=False))
