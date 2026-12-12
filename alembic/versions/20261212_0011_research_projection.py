@@ -79,6 +79,11 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Refuse to discard persisted research during a schema downgrade."""
     connection = op.get_bind()
+    # A transaction-wide snapshot established before lock acquisition could
+    # miss a publisher that commits while we wait. Require a fresh statement
+    # snapshot for the post-lock emptiness check.
+    if connection.get_isolation_level() != "READ COMMITTED":
+        raise RuntimeError("Research downgrade requires READ COMMITTED isolation")
     # Serialize against publication before inspecting emptiness. Parent-first
     # order matches the importer; locks survive until the migration commits.
     connection.execute(sa.text(
