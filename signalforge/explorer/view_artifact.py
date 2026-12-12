@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from signalforge.explorer.artifact import ArtifactStore, ArtifactViewService
@@ -106,7 +107,7 @@ def serve_artifact(store: ArtifactStore, case: str, app: Path, logs: LocalLogs,
                 cleanup("SERVER_JOIN", lambda: worker.join(timeout=5))
             cleanup("SERVER_CLOSE", server.server_close)
         for capture in capture_threads:
-            cleanup("LOG_DRAIN", lambda capture=capture: capture.join(timeout=5))
+            cleanup("LOG_DRAIN", partial(capture.join, timeout=5))
             if capture.is_alive():
                 logs.failed.set()
         cleanup("RESTORE_TERM", lambda: signal.signal(signal.SIGTERM, previous_term))
