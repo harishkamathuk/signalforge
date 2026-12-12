@@ -22,7 +22,7 @@ from signalforge.domain.market import CandleQuality, CompletedCandle
 from signalforge.domain.money import Price
 from signalforge.domain.provenance import RunIdentity, StrategyIdentity
 from signalforge.domain.time import CandleInterval
-from signalforge.explorer.contracts import IS_START
+from signalforge.explorer.contracts import IS_END, IS_START
 from signalforge.explorer.scope import LANES
 from signalforge.persistence.mappers import indicator_checkpoint_record_from_state
 from signalforge.persistence.models import (
@@ -36,8 +36,14 @@ from signalforge.persistence.repositories import (
     PostgresRunProvenanceRepository,
     PostgresStrategyDecisionRepository,
 )
-from signalforge.persistence.research_inventory import import_fictional_projection, read_inventory
+from signalforge.persistence.research_inventory import (
+    _publish_projection,
+    import_fictional_projection,
+    invalidate_qualification,
+    read_inventory,
+)
 from signalforge.persistence.research_models import decisions, outcomes, qualifications, studies
+from signalforge.persistence.research_provenance import StudyProvenance
 from signalforge.runtime.indicators import V1_INDICATOR_REQUIREMENTS, IndicatorEngine
 
 EXPECTED_TABLES = {
@@ -1013,3 +1019,70 @@ def test_sf364_downgrade_rejects_transaction_wide_snapshot(
         assert reader.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
             "20261212_0012"
         )
+
+
+def test_sf365_invalidated_authentic_study_refuses_provenance_downgrade(
+    postgres_engine: Engine,
+) -> None:
+    """A committed invalidated study must retain all provenance and rows."""
+    config = Config("alembic.ini")
+    _reset_migrations(config, postgres_engine)
+    provenance = StudyProvenance.model_validate({
+        "qualification_id": "b" * 64, "dataset_id": "fictional-migration-test",
+        "status_authority_sha256": "5" * 64,
+        "source_content_hash": "c" * 64, "source_diagnostic_id": "d" * 64,
+        "original_audit_sha256": "e" * 64, "matrix_sha256": "f" * 64,
+        "strategy_id": "btc_momentum_baseline_v0", "strategy_version": "0.1.0-experimental",
+        "config_hash": "a" * 64, "engine_calculation_version": "engine-v1",
+        "producer_revision": "1" * 40, "verifier_revision": "1" * 40,
+        "is_start": IS_START.isoformat(), "is_end": IS_END.isoformat(),
+        "lanes": [
+            {"path": path, "profile": profile, "run_id": f"{index:064x}",
+             "result_sha256": "2" * 64, "oracle_sha256": "3" * 64,
+             "custody_sha256": "4" * 64}
+            for index, (path, profile) in enumerate(sorted(LANES))
+        ],
+    })
+    sid, qid = provenance.study_id(), provenance.qualification_id
+    key = (IS_START + timedelta(minutes=5)).isoformat()
+    rows = tuple(sorted((key, path, profile, "STOP") for path, profile in LANES))
+
+    def snapshot(connection):
+        return {
+            table.name: [dict(row) for row in connection.execute(
+                sa.select(table).where(
+                    table.c.qualification_id == qid if table is qualifications
+                    else table.c.study_id == sid,
+                ).order_by(*table.primary_key.columns)
+            ).mappings()]
+            for table in (qualifications, studies, decisions, outcomes)
+        }
+
+    try:
+        with postgres_engine.begin() as connection:
+            assert _publish_projection(connection, sid, qid, rows, provenance)
+            invalidate_qualification(connection, qid)
+        with postgres_engine.connect() as reader:
+            before = snapshot(reader)
+            assert before[studies.name][0]["classification"] == "AUTHENTIC"
+            assert before[studies.name][0]["provenance"] == provenance.canonical()
+            assert before[qualifications.name][0]["valid"] is False
+            assert [len(before[t.name]) for t in (
+                qualifications, studies, decisions, outcomes,
+            )] == [1, 1, 1, 4]
+        with pytest.raises(RuntimeError, match="Research provenance exists"):
+            command.downgrade(config, "20261212_0011")
+        with postgres_engine.connect() as reader:
+            assert reader.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "20261212_0012"
+            )
+            assert snapshot(reader) == before
+    finally:
+        # Restore schema before cleanup even if a broken downgrade succeeds.
+        command.upgrade(config, "head")
+        with postgres_engine.begin() as cleanup:
+            for table in (outcomes, decisions, studies):
+                cleanup.execute(table.delete().where(table.c.study_id == sid))
+            cleanup.execute(qualifications.delete().where(
+                qualifications.c.qualification_id == qid,
+            ))
