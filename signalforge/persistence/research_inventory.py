@@ -55,7 +55,8 @@ def _load(
     result = connection.execute(
         sa.select(
             studies.c.qualification_id, studies.c.projection_sha256,
-            studies.c.decision_count, studies.c.provenance, studies.c.provenance_sha256,
+            studies.c.decision_count, studies.c.classification,
+            studies.c.provenance, studies.c.provenance_sha256,
             decisions.c.decision_end,
             outcomes.c.path, outcomes.c.profile, outcomes.c.category,
         ).select_from(
@@ -69,6 +70,10 @@ def _load(
     if not result:
         raise AdapterUnavailable()
     first = result[0]
+    if first.classification not in ("FICTIONAL", "AUTHENTIC"):
+        raise AdapterUnavailable()
+    if (first.classification == "AUTHENTIC") != (first.provenance is not None):
+        raise AdapterUnavailable()
     if (first.provenance is None) != (first.provenance_sha256 is None):
         raise AdapterUnavailable()
     if first.provenance is not None:
@@ -137,6 +142,7 @@ def _publish_projection(
         created = connection.scalar(insert(studies).values(
             study_id=study_id, qualification_id=qualification_id,
             projection_sha256=_digest(rows), decision_count=len(keys),
+            classification="AUTHENTIC" if provenance is not None else "FICTIONAL",
             provenance=raw, provenance_sha256=provenance_hash,
         ).on_conflict_do_nothing().returning(studies.c.study_id))
         if created is None:
