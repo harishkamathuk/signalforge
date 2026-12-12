@@ -24,57 +24,52 @@ file-only invalidation still denies the inventory but must be reconciled to
 the database before backup or restore. Database-only invalidation denies the
 inventory; do not rely on it alone for the existing chart viewer.
 
-## Recovery and restore (#369)
+## Recovery and rebuild (#369)
 
-Before backup, stop publications/readers, reconcile all invalidations, and
-capture the database and status records as a coordinated owner-private set.
-Never restore older VALID status over current status in place, even if the
-directory inode stays unchanged. A whole-directory restore normally changes
-the identity and is denied; a stale copy at another path is denied. No
-automatic recovery of such a replacement or rebinding is authorised. If
-status history cannot be established, keep access denied and escalate to the
-owner and 04 as applicable. A coordinated stale rollback of both stores is
-outside automatic detection: the trusted owner must enforce monotonic status
-history and retain invalidation records outside any rollback set. SF-369 must
-prove the actual backup, restore, permissions and role procedures before
-authentic adoption, except for the bounded initial-adoption decision below.
+The database is a rebuildable projection of the original qualified scientific
+evidence, not authoritative trading state. The
+[owner rebuild-first decision](https://github.com/harishkamathuk/signalforge/issues/369#issuecomment-7661792836)
+supersedes the coordinated recovery prerequisite for initial adoption in
+[PR371](https://github.com/harishkamathuk/signalforge/pull/371).
 
-### Bounded initial adoption exception
+The completed local PostgreSQL deployment, role isolation, migration,
+transactional publication and fictional database recovery evidence are accepted
+for initial SF-365 publication using implementation
+`32a18157a8b258ce33ca59120c1a208653907b56`. No further installation tests or
+coordinated backup infrastructure are prerequisites. Before publication, the
+trusted owner must retain the original evidence and existing canonical
+qualification authority, preserve monotonic invalidation history privately
+outside any rollback set, and keep credentials out of the frontend and private
+evidence out of external systems. Ordinary owner-managed records suffice;
+no new automated ledger is required.
 
-The [owner decision of 12 December 2026](https://github.com/harishkamathuk/signalforge/issues/369#issuecomment-7661552151)
-permits initial authentic SF-365 owner-local IS inventory publication and
-committed inventory reconciliation using the accepted implementation at
-`32a18157a8b258ce33ca59120c1a208653907b56`, subject to applicable independent
-acceptance and establishment of the controls below. The completed PostgreSQL
-deployment, restricted roles, isolation, migration validation, transactional
-publication and fictional database recovery evidence are accepted for this
-bounded initial adoption.
+Ordinary restart with the same valid bound authority and committed database
+requires no original admission. Reconcile uncertain commits before retrying.
+If the projection is lost or unusable, keep access denied and rebuild only the
+dedicated research database, using the accepted migration chain and restricted
+roles. Reimport the same currently qualified saved evidence with the existing
+bounded importer and original canonical store/case, then reconcile committed
+inventory. This is re-admission of saved evidence, not historical execution.
+Do not rebuild or reimport to circumvent an invalidation, ambiguous commit,
+or a known database-only denial. If qualification history or the original
+canonical authority is missing, invalid, superseded or uncertain, deny access
+and escalate to the owner and 04 as applicable. No automatic reactivation,
+replacement-directory admission or authority rebinding is authorised.
 
-Full coordinated filesystem/PostgreSQL restoration and interrupted invalidation
-recovery demonstrations are deferred under SF-369, not deemed passed.
-Before initial authentic publication, the owner must:
+Coordinated backup is optional for the rebuild-first projection. If taken,
+stop publications/readers, reconcile all invalidations, and capture the
+database and status records as an owner-private set. Never restore superseded
+VALID status. Coordinated stale rollback of both stores is not automatically
+detectable. Restoration of authentic inventory remains prohibited until
+coordinated recovery is qualified. Existing file-first invalidation and retry
+obligations remain binding. The local demonstration of interrupted
+invalidation recovery remains deferred, not passed.
 
-- Preserve the existing canonical qualification authority.
-- Establish owner-private monotonic invalidation history outside any rollback
-  set.
-- Establish the coordinated backup procedure above, with publications/readers
-  stopped and all outstanding invalidations reconciled before each backup.
-- Prohibit restoration of superseded VALID status and automatic authority
-  rebinding.
-- Keep access denied whenever qualification or recovery integrity is uncertain.
-- Keep database credentials outside the frontend and prohibit external
-  transmission of private evidence.
-
-This exception does not authorise restoration of authentic inventory until
-coordinated recovery procedures are qualified. Existing file-first invalidation
-and retry obligations remain binding; deferral of their local demonstration
-does not defer their use. Ordinary restart with the same valid bound authority
-and committed database requires no original admission.
-
-SF-369 remains open until deferred recovery requirements are demonstrated or
-formally revised. SF-365 remains open until authentic import and reconciliation
-are accepted. No additional historical execution, scientific requalification
-or change to accepted scientific semantics is authorised.
+SF-369 remains open for practical rebuild evidence and remaining operational
+requirements; full coordinated restoration is not a prerequisite for the
+initial import or the rebuild-first path. SF-365 remains open until authentic
+import and committed reconciliation are accepted. No new historical execution,
+scientific requalification or change to scientific semantics is authorised.
 
 ## Operator outcomes
 
