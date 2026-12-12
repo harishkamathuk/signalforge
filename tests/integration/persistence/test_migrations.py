@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from threading import Event
+from time import monotonic, sleep
 
 import pytest
 import sqlalchemy as sa
@@ -19,6 +22,8 @@ from signalforge.domain.market import CandleQuality, CompletedCandle
 from signalforge.domain.money import Price
 from signalforge.domain.provenance import RunIdentity, StrategyIdentity
 from signalforge.domain.time import CandleInterval
+from signalforge.explorer.contracts import IS_START
+from signalforge.explorer.scope import LANES
 from signalforge.persistence.mappers import indicator_checkpoint_record_from_state
 from signalforge.persistence.models import (
     PRICE_PRECISION,
@@ -31,6 +36,8 @@ from signalforge.persistence.repositories import (
     PostgresRunProvenanceRepository,
     PostgresStrategyDecisionRepository,
 )
+from signalforge.persistence.research_inventory import import_fictional_projection, read_inventory
+from signalforge.persistence.research_models import decisions, outcomes, qualifications, studies
 from signalforge.runtime.indicators import V1_INDICATOR_REQUIREMENTS, IndicatorEngine
 
 EXPECTED_TABLES = {
@@ -911,3 +918,71 @@ def test_sf335_populated_research_refuses_downgrade(postgres_engine: Engine) -> 
             connection.execute(sa.text(
                 "DELETE FROM research_qualifications WHERE qualification_id = :id"
             ), {"id": "f" * 64})
+
+
+def test_sf364_concurrent_publication_refuses_downgrade(postgres_engine: Engine) -> None:
+    config = Config("alembic.ini")
+    _reset_migrations(config, postgres_engine)
+    study_id, qualification_id = "d" * 64, "e" * 64
+    key = (IS_START + timedelta(minutes=5)).isoformat()
+    rows = tuple(sorted((key, path, profile, "STOP") for path, profile in LANES))
+    started = Event()
+    migration_pid: list[int] = []
+
+    def capture_pid(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("LOCK TABLE research_qualifications"):
+            migration_pid.append(conn.connection.driver_connection.info.backend_pid)
+            started.set()
+
+    def downgrade():
+        command.downgrade(config, "20261101_0010")
+
+    # Alembic creates its own engine. Observe its actual backend waiting on
+    # the publisher through pg_blocking_pids, not a timing-based sleep.
+    # The event listener applies to all Connection instances, including Alembic.
+    sa.event.listen(Engine, "before_cursor_execute", capture_pid)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with postgres_engine.connect() as publisher:
+                tx = publisher.begin()
+                try:
+                    publisher_pid = publisher.scalar(sa.text("SELECT pg_backend_pid()"))
+                    assert import_fictional_projection(
+                        publisher, study_id, qualification_id, rows,
+                    )
+                    future = pool.submit(downgrade)
+                    assert started.wait(timeout=10), "downgrade did not reach lock"
+                    deadline = monotonic() + 10
+                    with postgres_engine.connect() as observer:
+                        while True:
+                            blocked = observer.scalar(sa.text(
+                                "SELECT :publisher = ANY(pg_blocking_pids(:migration))"
+                            ), {"publisher": publisher_pid, "migration": migration_pid[0]})
+                            if blocked:
+                                break
+                            assert not future.done(), "downgrade finished before publication"
+                            assert monotonic() < deadline, "downgrade did not wait for publisher"
+                            sleep(0.02)
+                    tx.commit()
+                finally:
+                    if tx.is_active:
+                        tx.rollback()
+            with pytest.raises(RuntimeError, match="Research projection exists"):
+                future.result(timeout=15)
+        with postgres_engine.connect() as reader:
+            assert reader.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "20261212_0011"
+            )
+            assert read_inventory(reader, study_id)["unique_actionable"] == 1
+            assert reader.scalar(sa.select(sa.func.count()).select_from(outcomes).where(
+                outcomes.c.study_id == study_id,
+            )) == 4
+    finally:
+        sa.event.remove(Engine, "before_cursor_execute", capture_pid)
+        # Only remove this test's fictional rows, in child-first order.
+        with postgres_engine.begin() as cleanup:
+            for table in (outcomes, decisions, studies):
+                cleanup.execute(table.delete().where(table.c.study_id == study_id))
+            cleanup.execute(qualifications.delete().where(
+                qualifications.c.qualification_id == qualification_id,
+            ))
