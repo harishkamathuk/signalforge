@@ -310,3 +310,63 @@ def test_valid_oos_noninterference(tmp_path: Path):
             assert second.get_view() == before
         finally:
             second.close()
+
+
+def test_inventory_admits_complete_cohort_without_economics(tmp_path, monkeypatch):
+    from signalforge.explorer import inspection_scope, inventory_projection
+    from signalforge.explorer.inspection_scope import InspectionSelection
+    from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
+    from signalforge.explorer.scope import utc
+
+    service, root, first = generated_service(tmp_path, monkeypatch)
+    try:
+        approved = service._authority.scope
+        for module in (inspection_scope, inventory_projection):
+            monkeypatch.setattr(module, "IS_START", utc(approved.is_start))
+            monkeypatch.setattr(module, "IS_END", utc(approved.is_end))
+        selection = InspectionSelection.from_retained_scope(approved)
+        limits = selection.limits
+
+        def reader():
+            return ApprovedReader(
+                root,
+                tuple(PinnedFileRef(ref.relative_path, ref.sha256, ref.size_bytes)
+                      for lane in selection.sets for ref in lane.refs()),
+                ReadBudget(limits.max_total_read_bytes, limits.max_original_file_count,
+                           limits.max_component_bytes),
+                membership={
+                    name: frozenset(files)
+                    for lane in selection.sets
+                    for name, files in (
+                        (lane.name, {"source-quality.json", "strict-reference.json",
+                                     "scenario-result.json", "actionable-decisions.json",
+                                     "science-worker-receipt.json"}),
+                        (lane.name + ".verified", {"source-replay-attestation.json"}),
+                    )
+                },
+                absent=frozenset({".sf308-protected-active.json",
+                                  ".sf308-verifier-active.json",
+                                  *(lane.name + ".staging" for lane in selection.sets)}),
+                check=lambda: None,
+            )
+
+        provenance = {}
+        lanes, common = admission.admit_inventory_cohort(
+            selection, reader(), provenance=provenance,
+        )
+        assert selection.selected_decision_end in common
+        assert set(provenance) == {lane.name for lane in selection.sets}
+        for lane in lanes.values():
+            for outcome in lane["outcomes"]:
+                assert not {"entry_price", "exit_price", "modeled_stop_price",
+                            "modeled_target_price", "r"} & outcome.keys()
+        rows = inventory_projection.project_inventory(lanes, common)
+        assert len(rows) == len(common) * 4
+        assert {row[0] for row in rows} == common
+        assert all(row[0] <= approved.is_end for row in rows)
+        assert service.get_view()
+        (root / first.records.verification_consumed.relative_path).write_bytes(b"invalid")
+        with pytest.raises(AdapterUnavailable):
+            admission.admit_inventory_cohort(selection, reader(), provenance={})
+    finally:
+        service.close()

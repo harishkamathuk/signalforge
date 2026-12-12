@@ -84,6 +84,17 @@ and [current Explorer scope](https://github.com/harishkamathuk/signalforge/issue
 [private reporting](https://github.com/harishkamathuk/signalforge/issues/334)
 remain separately governed.
 
+### Local research inventory
+
+Restricted operator implementation, accepted against fictional integration evidence.
+SF-365 imports the existing qualified IS categorical cohort into PostgreSQL,
+with immutable provenance, canonical qualification authority and recoverable
+publication. Authentic migration has not yet been demonstrated; applicable
+[SF-369 readiness](https://github.com/harishkamathuk/signalforge/issues/369) is required.
+No financial outcomes, new historical execution or general query API are provided.
+See the [local inventory recovery contract](engineering/sf365-inventory-recovery.md)
+and [independent acceptance](https://github.com/harishkamathuk/signalforge/pull/370#pullrequestreview-6315541608).
+
 ### Live broker order execution
 
 Unavailable through the documented PAPER operator; no real-capital approval implied.

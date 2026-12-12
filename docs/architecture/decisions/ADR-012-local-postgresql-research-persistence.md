@@ -1,7 +1,11 @@
 # ADR-012 — Local PostgreSQL research persistence
 
-Status: proposed implementation under owner direction, pending scoped scientific
-review and normal engineering acceptance.
+Status: owner-approved architecture; B1 foundation merged and accepted in
+[PR363](https://github.com/harishkamathuk/signalforge/pull/363).
+B2 importer independently accepted for the reviewed implementation in
+[PR370](https://github.com/harishkamathuk/signalforge/pull/370#pullrequestreview-6315541608),
+subject to normal engineering finalisation and SF-369 local readiness before
+actual migration.
 
 Owner direction: [SF-335 decision](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7652274684).
 PR361 remains the accepted single-decision viewer. PR362's JSON inventory
@@ -55,11 +59,22 @@ Downgrade denies when research qualification data exists. No automatic
 deletion or downgrade of an authentic database. Existing operational tables
 and migration semantics remain unchanged.
 
+## B2 implementation boundary
+
+Migration 0012 adds explicit authentic/fictional classification and canonical
+provenance. Authentic admission reuses bounded original evidence verification;
+ordinary reads use PostgreSQL plus the bound private qualification authority,
+not original custody. Both validity controls must permit access. No automatic
+rebinding or reactivation. File-first invalidation and uncertain-commit
+reconciliation follow the [inventory recovery contract](../../engineering/sf365-inventory-recovery.md).
+Coordinated stale restoration is not automatically detectable; monotonic
+invalidation history and recovery proof remain SF-369 requirements.
+
 ## Deferred gates
 
-B2 authentic importer requires reviewed bounded original admission, provenance,
-qualification linkage to PR361, private database/role/storage verification,
-failure handling and independent 04 scientific review. B3 API and later candles
+B2 authentic adoption requires private database/role/storage verification
+and owner-local import/reconciliation evidence. Reviewed bounded admission,
+provenance, qualification linkage and fictional failure handling are implemented. B3 API and later candles
 and financial values require explicit supported field contract. Preserve exact
 Decimal using PostgreSQL NUMERIC with verified fidelity when financial fields
 are introduced. No economics stored in B1. Backup/recovery, concurrency,

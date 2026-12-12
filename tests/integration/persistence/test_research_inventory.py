@@ -11,11 +11,14 @@ from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
 from signalforge.explorer.inventory_projection import project_inventory
 from signalforge.explorer.scope import LANES
 from signalforge.persistence.research_inventory import (
+    _load,
+    _publish_projection,
     import_fictional_projection,
     invalidate_qualification,
     read_inventory,
 )
 from signalforge.persistence.research_models import decisions, outcomes, qualifications, studies
+from signalforge.persistence.research_provenance import StudyProvenance
 from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
 
 
@@ -354,3 +357,96 @@ def test_sf364_committed_publication_journey():
                 ))
     finally:
         engine.dispose()
+
+
+def _fictional_provenance():
+    return StudyProvenance.model_validate({
+        "qualification_id": "b" * 64, "dataset_id": "invented-source",
+        "status_authority_sha256": "5" * 64,
+        "source_content_hash": "c" * 64, "source_diagnostic_id": "d" * 64,
+        "original_audit_sha256": "e" * 64, "matrix_sha256": "f" * 64,
+        "strategy_id": "btc_momentum_baseline_v0", "strategy_version": "0.1.0-experimental",
+        "config_hash": "a" * 64, "engine_calculation_version": "engine-v1",
+        "producer_revision": "1" * 40, "verifier_revision": "1" * 40,
+        "is_start": IS_START.isoformat(), "is_end": IS_END.isoformat(),
+        "lanes": [
+            {"path": path, "profile": profile, "run_id": f"{index:064x}",
+             "result_sha256": "2" * 64, "oracle_sha256": "3" * 64,
+             "custody_sha256": "4" * 64}
+            for index, (path, profile) in enumerate(sorted(LANES))
+        ],
+    })
+
+
+def test_sf365_atomic_provenance_publication(connection):
+    provenance = _fictional_provenance()
+    sid, qid = provenance.study_id(), provenance.qualification_id
+    rows = _projection()
+    assert _publish_projection(connection, sid, qid, rows, provenance)
+    assert not _publish_projection(connection, sid, qid, rows, provenance)
+    assert _load(connection, sid) == (rows, 2, qid, provenance.canonical())
+    # Same original study but different qualification must conflict, not
+    # create a replacement or leave a new qualification behind.
+    changed = provenance.model_copy(update={"qualification_id": "9" * 64})
+    assert changed.study_id() == sid
+    with pytest.raises(AdapterUnavailable):
+        _publish_projection(connection, sid, changed.qualification_id, rows, changed)
+    assert connection.scalar(sa.select(sa.func.count()).select_from(qualifications).where(
+        qualifications.c.qualification_id == changed.qualification_id,
+    )) == 0
+    # The fictional entry and reader cannot bypass the future status bridge.
+    with pytest.raises(AdapterUnavailable):
+        import_fictional_projection(connection, sid, qid, rows)
+    with pytest.raises(AdapterUnavailable):
+        read_inventory(connection, sid)
+    assert _load(connection, sid)[3] == provenance.canonical()
+    connection.execute(studies.update().where(studies.c.study_id == sid).values(
+        provenance_sha256="0" * 64,
+    ))
+    with pytest.raises(AdapterUnavailable):
+        _load(connection, sid)
+
+
+def test_sf365_provenance_and_rows_rollback_together(connection):
+    provenance = _fictional_provenance()
+    sid, qid = provenance.study_id(), provenance.qualification_id
+
+    def interrupt(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO research_outcomes"):
+            raise RuntimeError("fictional interruption")
+
+    sa.event.listen(connection, "before_cursor_execute", interrupt)
+    try:
+        with pytest.raises(RuntimeError, match="fictional interruption"):
+            _publish_projection(connection, sid, qid, _projection(), provenance)
+    finally:
+        sa.event.remove(connection, "before_cursor_execute", interrupt)
+    for table in (outcomes, decisions, studies):
+        assert connection.scalar(sa.select(sa.func.count()).select_from(table).where(
+            table.c.study_id == sid,
+        )) == 0
+    assert connection.scalar(sa.select(sa.func.count()).select_from(qualifications).where(
+        qualifications.c.qualification_id == qid,
+    )) == 0
+
+
+def test_sf365_authentic_classification_cannot_lose_provenance(connection):
+    provenance = _fictional_provenance()
+    sid, qid = provenance.study_id(), provenance.qualification_id
+    assert _publish_projection(connection, sid, qid, _projection(), provenance)
+    for changes in (
+        {"provenance": None, "provenance_sha256": None},
+        {"classification": "FICTIONAL"},
+        {"classification": "INVALID"},
+    ):
+        with pytest.raises(sa.exc.IntegrityError), connection.begin_nested():
+            connection.execute(studies.update().where(studies.c.study_id == sid).values(
+                **changes,
+            ))
+    with pytest.raises(AdapterUnavailable):
+        read_inventory(connection, sid)
+    invalidate_qualification(connection, qid)
+    with pytest.raises(AdapterUnavailable):
+        _load(connection, sid)
+    with pytest.raises(AdapterUnavailable):
+        import_fictional_projection(connection, sid, qid, _projection())

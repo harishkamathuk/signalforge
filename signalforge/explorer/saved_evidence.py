@@ -245,7 +245,7 @@ def _common_identity(
     return invariant, set(actions)
 
 
-def _retain_is(result: dict[str, Any], selected: str) -> dict[str, object]:
+def _retain_is(result: dict[str, Any], selected: str | None) -> dict[str, object]:
     # Retain only IS decision cohorts and the lifecycle fields needed by the
     # existing causal checker. Earlier IS blockers may terminate after split;
     # the terminal time is private checker input, never a browser field.
@@ -276,11 +276,10 @@ def _retain_is(result: dict[str, Any], selected: str) -> dict[str, object]:
     }
 
 
-def admit_saved_lanes(
+def _admit_cohort(
     scope: ApprovedScope | InspectionSelection, reader: ApprovedReader,
-    *, provenance: dict[str, object] | None = None,
-) -> tuple[dict[LaneKey, dict[str, object]], dict[LaneKey, tuple[str, str | None]]]:
-    """Authenticate complete saved cohorts before selecting the approved exact key."""
+    *, provenance: dict[str, object] | None, include_selected_economics: bool,
+) -> tuple[dict[LaneKey, dict[str, object]], set[str]]:
     check_anchors(scope)
     reader.require_absent(".sf308-protected-active.json")
     reader.require_absent(".sf308-verifier-active.json")
@@ -296,16 +295,31 @@ def admit_saved_lanes(
                 "classifications": provenance.get(lane.name),
                 "strategy": manifest["strategy"], "implementation": manifest["implementation"],
                 "source": manifest["source"], "session_and_window": manifest["session_and_window"],
+                "scenario_run_id": result["scenario_run_id"],
                 "result_sha256": lane.components.scenario_result.sha256,
                 "oracle_sha256": lane.components.actionable_decisions.sha256,
             }
         _require(base is None or invariant == base)
         _require(common is None or actions == common)
         base, common = invariant, actions
-        lanes[(lane.policy, lane.profile)] = _retain_is(result, scope.selected_decision_end)
+        lanes[(lane.policy, lane.profile)] = _retain_is(
+            result, scope.selected_decision_end if include_selected_economics else None,
+        )
         del manifest, result, oracle
     _require(all(len(s) == 8 for s in used) and common is not None)
     assert common is not None
+    reader.require_absent(".sf308-protected-active.json")
+    reader.require_absent(".sf308-verifier-active.json")
+    return lanes, common
+
+
+def admit_saved_lanes(
+    scope: ApprovedScope | InspectionSelection, reader: ApprovedReader,
+    *, provenance: dict[str, object] | None = None,
+) -> tuple[dict[LaneKey, dict[str, object]], dict[LaneKey, tuple[str, str | None]]]:
+    """Authenticate complete saved cohorts before selecting the approved exact key."""
+    lanes, common = _admit_cohort(scope, reader, provenance=provenance,
+                                  include_selected_economics=True)
     ledger = cross_lane_decision_causes(lanes, common, is_start=IS_START, oos_start=IS_END)
     selected = ledger.get(scope.selected_decision_end)
     if selected is None:
@@ -313,3 +327,18 @@ def admit_saved_lanes(
     reader.require_absent(".sf308-protected-active.json")
     reader.require_absent(".sf308-verifier-active.json")
     return lanes, selected
+
+
+def admit_inventory_cohort(
+    scope: InspectionSelection, reader: ApprovedReader,
+    *, provenance: dict[str, object],
+) -> tuple[dict[LaneKey, dict[str, object]], set[str]]:
+    """Retain authenticated IS causal inputs only; caller must project and reconcile."""
+    lanes, common = _admit_cohort(scope, reader, provenance=provenance,
+                                  include_selected_economics=False)
+    if scope.selected_decision_end not in common:
+        raise AdapterUnavailable()
+    cross_lane_decision_causes(lanes, common, is_start=IS_START, oos_start=IS_END)
+    reader.require_absent(".sf308-protected-active.json")
+    reader.require_absent(".sf308-verifier-active.json")
+    return lanes, common

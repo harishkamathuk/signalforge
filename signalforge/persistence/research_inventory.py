@@ -1,8 +1,4 @@
-"""Transactional research inventory storage for the fictional B1 proof.
-
-Production admission, local role provisioning and authenticated import are
-separate gates. These internal functions do not establish scientific authority.
-"""
+"""Transactional research inventory; identity metadata is not scientific authority."""
 
 import hashlib
 import json
@@ -18,6 +14,7 @@ from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
 from signalforge.explorer.inventory_projection import CATEGORIES
 from signalforge.explorer.scope import LANES, utc
 from signalforge.persistence.research_models import decisions, outcomes, qualifications, studies
+from signalforge.persistence.research_provenance import StudyProvenance, parse_provenance
 
 Projection = tuple[tuple[str, str, str, str], ...]
 
@@ -52,13 +49,15 @@ def _require_identity(value: str) -> None:
 
 def _load(
     connection: Connection, study_id: str,
-) -> tuple[Projection, int, str, str]:
+) -> tuple[Projection, int, str, str | None]:
     # All reads use one statement snapshot: concurrent invalidation cannot
     # produce a mixture of status and counts from different statements.
     result = connection.execute(
         sa.select(
             studies.c.qualification_id, studies.c.projection_sha256,
-            studies.c.decision_count, decisions.c.decision_end,
+            studies.c.decision_count, studies.c.classification,
+            studies.c.provenance, studies.c.provenance_sha256,
+            decisions.c.decision_end,
             outcomes.c.path, outcomes.c.profile, outcomes.c.category,
         ).select_from(
             studies.join(qualifications).outerjoin(decisions).outerjoin(
@@ -71,6 +70,16 @@ def _load(
     if not result:
         raise AdapterUnavailable()
     first = result[0]
+    if first.classification not in ("FICTIONAL", "AUTHENTIC"):
+        raise AdapterUnavailable()
+    if (first.classification == "AUTHENTIC") != (first.provenance is not None):
+        raise AdapterUnavailable()
+    if (first.provenance is None) != (first.provenance_sha256 is None):
+        raise AdapterUnavailable()
+    if first.provenance is not None:
+        identity = parse_provenance(first.provenance, first.provenance_sha256)
+        if identity.study_id() != study_id or identity.qualification_id != first.qualification_id:
+            raise AdapterUnavailable()
     rows: list[tuple[str, str, str, str]] = []
     for row in result:
         if row.decision_end is None:
@@ -86,7 +95,7 @@ def _load(
         raise AdapterUnavailable()
     if _digest(projection) != first.projection_sha256:
         raise AdapterUnavailable()
-    return projection, first.decision_count, first.qualification_id, first.projection_sha256
+    return projection, first.decision_count, first.qualification_id, first.provenance
 
 
 def import_fictional_projection(
@@ -98,11 +107,28 @@ def import_fictional_projection(
     failure. The IDs are synthetic test pins, not evidence of qualification.
     Returns True for a new import, False for an exact existing import.
     """
+    return _publish_projection(connection, study_id, qualification_id, rows, None)
+
+
+def _publish_projection(
+    connection: Connection, study_id: str, qualification_id: str, rows: Projection,
+    provenance: StudyProvenance | None,
+) -> bool:
+    # Internal storage primitive; authentic admission and current qualification
+    # checks must be established by the caller, not by a supplied identity.
     if connection.dialect.name != "postgresql" or not connection.in_transaction():
         raise AdapterUnavailable()
     _require_identity(study_id)
     _require_identity(qualification_id)
     keys = _validate(rows)
+    raw = provenance.canonical() if provenance is not None else None
+    provenance_hash = hashlib.sha256(raw.encode()).hexdigest() if raw is not None else None
+    if provenance is not None:
+        if provenance_hash is None or raw is None:
+            raise AdapterUnavailable()
+        checked = parse_provenance(raw, provenance_hash)
+        if checked.study_id() != study_id or checked.qualification_id != qualification_id:
+            raise AdapterUnavailable()
     with connection.begin_nested():
         connection.execute(insert(qualifications).values(
             qualification_id=qualification_id, valid=True,
@@ -116,10 +142,12 @@ def import_fictional_projection(
         created = connection.scalar(insert(studies).values(
             study_id=study_id, qualification_id=qualification_id,
             projection_sha256=_digest(rows), decision_count=len(keys),
+            classification="AUTHENTIC" if provenance is not None else "FICTIONAL",
+            provenance=raw, provenance_sha256=provenance_hash,
         ).on_conflict_do_nothing().returning(studies.c.study_id))
         if created is None:
-            old, _, qualification, _ = _load(connection, study_id)
-            if old != rows or qualification != qualification_id:
+            old, _, qualification, old_provenance = _load(connection, study_id)
+            if old != rows or qualification != qualification_id or old_provenance != raw:
                 raise AdapterUnavailable()
             return False
         if keys:
@@ -143,7 +171,15 @@ def read_inventory(connection: Connection, study_id: str) -> dict[str, object]:
     increment, not a measured performance claim.
     """
     _require_identity(study_id)
-    rows, count, _, _ = _load(connection, study_id)
+    rows, count, _, provenance = _load(connection, study_id)
+    # Until the shared qualification-status boundary is wired, the existing
+    # B1 reader must never expose authentic publications.
+    if provenance is not None:
+        raise AdapterUnavailable()
+    return _inventory(rows, count)
+
+
+def _inventory(rows: Projection, count: int) -> dict[str, object]:
     counts = Counter((path, profile, category) for _, path, profile, category in rows)
     candidates = {key for key, _, _, _ in rows if utc(key) < IS_END}
     candidates.difference_update(
