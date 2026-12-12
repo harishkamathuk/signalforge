@@ -131,7 +131,12 @@ def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys):
                 qualifications.c.qualification_id == qid,
             )) is None
         try:
-            assert run() == 0
+            result = run()
+            assert result == 0, "\n".join(
+                item.read_text() for item in sorted((store.root / "logs").glob(
+                    "session-*/operations.jsonl",
+                ))
+            )
             assert "SF365_PUBLISHED" in capsys.readouterr().out
             with engine.connect() as reader:
                 sid, = registered_ids(reader)
