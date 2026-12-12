@@ -5,13 +5,14 @@ import os
 import resource
 import signal
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
 from scripts import sf365_inventory
-from signalforge.explorer import inspection_scope, inventory_projection
+from signalforge.explorer import inspection_scope, inventory_import, inventory_projection
 from signalforge.explorer.artifact import ArtifactStore, digest, encoded, write_new
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.create_artifact import create_artifact
@@ -52,6 +53,17 @@ def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys):
                        research_provenance):
             monkeypatch.setattr(module, "IS_START", utc(scope.is_start))
             monkeypatch.setattr(module, "IS_END", utc(scope.is_end))
+        # The genuine synthetic runner requires a synthetic-prefixed diagnostic
+        # identity, whereas authentic provenance requires a SHA-256 identity.
+        # Preserve the actual fictional source ID and substitute just its field
+        # contract in this test; all other provenance validation stays real.
+        assert scope.source_binding.diagnostic_id == "synthetic-sf258"
+
+        class FictionalProvenance(research_provenance.StudyProvenance):
+            source_diagnostic_id: Literal["synthetic-sf258"]
+
+        monkeypatch.setattr(research_provenance, "StudyProvenance", FictionalProvenance)
+        monkeypatch.setattr(inventory_import, "StudyProvenance", FictionalProvenance)
         qualification = encoded({
             "schema": "sf335-private-preparation-record-v1", "four_lane_structure": "PASS",
             "candle_window": "PASS", "custody_anchors_matched": 16, "execution_valid": False,
