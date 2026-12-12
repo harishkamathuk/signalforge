@@ -78,7 +78,14 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Refuse to discard persisted research during a schema downgrade."""
-    if op.get_bind().execute(sa.text(
+    connection = op.get_bind()
+    # Serialize against publication before inspecting emptiness. Parent-first
+    # order matches the importer; locks survive until the migration commits.
+    connection.execute(sa.text(
+        "LOCK TABLE research_qualifications, research_studies, "
+        "research_decisions, research_outcomes IN ACCESS EXCLUSIVE MODE"
+    ))
+    if connection.execute(sa.text(
         "SELECT EXISTS (SELECT 1 FROM research_qualifications)"
     )).scalar_one():
         raise RuntimeError("Research projection exists; back up and retire it explicitly")
