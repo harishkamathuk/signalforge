@@ -6,6 +6,13 @@ no authority to trade real capital. Use [Getting Started](getting-started.md) fo
 the offline example and the [capability reference](capabilities.md#live-paper-operation)
 for current availability.
 
+## Local research inventory (separate from PAPER)
+
+The restricted SF-365 importer and recovery workflow is documented in the
+[local inventory recovery contract](engineering/sf365-inventory-recovery.md).
+It is not a trading session or a new backtest. Do not perform an authentic
+import until applicable SF-369 readiness and owner-local authority are established.
+
 ## Before the session
 
 Operate only within the approved session and access arrangements. The current
