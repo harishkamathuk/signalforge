@@ -201,13 +201,15 @@ def reconcile_inventory(
     reg = Registration.model_validate(metadata(read_private(
         store.root / "registrations" / (key + ".json"), 4096,
     )))
-    ids = connection.scalars(sa.select(studies.c.study_id).where(
+    ids: list[object] = list(connection.scalars(sa.select(studies.c.study_id).where(
         studies.c.qualification_id == reg.qualification_sha256,
         studies.c.classification == "AUTHENTIC",
-    )).all()
+    )).all())
     if len(ids) != 1:
         raise AdapterUnavailable()
     sid = ids[0]
+    if not isinstance(sid, str):
+        raise AdapterUnavailable()
     read_admitted_inventory(connection, sid, store, case)
     return sid
 
@@ -225,11 +227,11 @@ def invalidate_admitted_qualification(
         store.root / "registrations" / (key + ".json"), 4096,
     )))
     qid = reg.qualification_sha256
-    rows = connection.execute(sa.select(studies.c.provenance).where(
+    rows: list[object] = list(connection.execute(sa.select(studies.c.provenance).where(
         studies.c.qualification_id == qid, studies.c.classification == "AUTHENTIC",
-    )).scalars().all()
+    )).scalars().all())
     if not rows or any(
-        raw is None or StudyProvenance.model_validate_json(raw).status_authority_sha256
+        not isinstance(raw, str) or StudyProvenance.model_validate_json(raw).status_authority_sha256
         != authority_identity(store, case) for raw in rows
     ):
         raise AdapterUnavailable()
