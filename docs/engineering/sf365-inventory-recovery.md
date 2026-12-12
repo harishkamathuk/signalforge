@@ -1,6 +1,9 @@
 # SF-365 — Local inventory publication and recovery
 
-Candidate contract for #365, subject to targeted 04 acceptance and applicable #369 readiness. No change to accepted scientific admission, original evidence or chart viewer.
+Contract for SF-365, independently accepted for the reviewed implementation
+in [PR370](https://github.com/harishkamathuk/signalforge/pull/370#pullrequestreview-6315541608).
+Actual adoption remains subject to SF-369 readiness. No change to accepted
+scientific admission, original evidence or chart viewer.
 
 ## Qualification authority
 
