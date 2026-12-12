@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
+from signalforge.explorer.inventory_projection import project_inventory
 from signalforge.explorer.scope import LANES
 from signalforge.persistence.research_inventory import (
     import_fictional_projection,
@@ -99,3 +100,94 @@ def test_outer_rollback_removes_completed_import(connection):
         staged.rollback()
     with pytest.raises(AdapterUnavailable):
         read_inventory(connection, "a" * 64)
+
+
+def test_projection_to_database_end_to_end(connection):
+    # Exercise the actual projection -> transactional import -> inventory path.
+    # Two valid continuations agree on all admitted IS facts but differ in
+    # their eventual OOS terminal economics and reason.
+    a = IS_START + timedelta(minutes=5)
+    b = a + timedelta(minutes=5)
+    c = IS_END - timedelta(minutes=5)
+    oracle = {key.isoformat() for key in (a, b, c)}
+    lanes = {}
+    for lane in LANES:
+        lanes[lane] = {
+            "outcomes": [
+                {
+                    "opportunity_id": "first", "signal_interval_end": a.isoformat(),
+                    "state": "CLOSED", "reason": "STOP",
+                    "terminal_event_bucket": (b + timedelta(minutes=1)).isoformat(),
+                    "entry_bucket": a.isoformat(),
+                    "exit_bucket": (b + timedelta(minutes=1)).isoformat(),
+                },
+                {
+                    "opportunity_id": "last", "signal_interval_end": c.isoformat(),
+                    "state": "CLOSED", "reason": "TARGET",
+                    "terminal_event_bucket": (IS_END + timedelta(minutes=1)).isoformat(),
+                    "entry_bucket": c.isoformat(),
+                    "exit_bucket": (IS_END + timedelta(minutes=1)).isoformat(),
+                    "r": "999.123",
+                },
+            ],
+            "blocked_decisions": [{
+                "interval_start": a.isoformat(), "interval_end": b.isoformat(),
+                "blocking_opportunity_id": "first", "blocking_state": "OPEN",
+            }],
+        }
+    rows = project_inventory(lanes, oracle)
+    assert import_fictional_projection(connection, "a" * 64, "b" * 64, rows)
+    before = read_inventory(connection, "a" * 64)
+    for saved in lanes.values():
+        saved["outcomes"][1].update(
+            reason="STOP", r="-99.123",
+            terminal_event_bucket=(IS_END + timedelta(minutes=2)).isoformat(),
+            exit_bucket=(IS_END + timedelta(minutes=2)).isoformat(),
+        )
+    alternative = project_inventory(lanes, oracle)
+    assert alternative == rows
+    assert not import_fictional_projection(connection, "a" * 64, "b" * 64, alternative)
+    assert read_inventory(connection, "a" * 64) == before
+    assert before["unique_actionable"] == 3
+    assert before["lifecycle_candidates_not_chart_qualified"] == 2
+    for scenario in before["scenarios"]:
+        assert scenario["blocked"] == 1
+        assert scenario["stop"] == 1
+        assert scenario["censored"] == 1
+        assert scenario["target"] == 0
+
+
+def test_mid_import_database_failure_rolls_back_savepoint(connection):
+    # Fail the outcomes insertion after qualification/study/decision writes.
+    def fail_outcomes(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO research_outcomes"):
+            raise RuntimeError("fictional interruption")
+
+    sa.event.listen(connection, "before_cursor_execute", fail_outcomes)
+    try:
+        with pytest.raises(RuntimeError, match="fictional interruption"):
+            import_fictional_projection(connection, "a" * 64, "b" * 64, _projection())
+    finally:
+        sa.event.remove(connection, "before_cursor_execute", fail_outcomes)
+    assert connection.scalar(sa.select(sa.func.count()).select_from(studies).where(
+        studies.c.study_id == "a" * 64,
+    )) == 0
+    assert import_fictional_projection(connection, "a" * 64, "b" * 64, _projection())
+
+
+def test_database_rejects_oos_and_duplicate_membership(connection):
+    from sqlalchemy.exc import IntegrityError
+
+    assert import_fictional_projection(connection, "a" * 64, "b" * 64, _projection())
+    path, profile = sorted(LANES)[0]
+    row = {
+        "study_id": "a" * 64, "decision_end": IS_END,
+        "path": path, "profile": profile, "category": "CENSORED",
+    }
+    with pytest.raises(IntegrityError), connection.begin_nested():
+        connection.execute(outcomes.insert(), row)
+    with pytest.raises(IntegrityError), connection.begin_nested():
+        connection.execute(outcomes.update().where(
+            outcomes.c.study_id == "a" * 64, outcomes.c.decision_end == IS_END,
+        ).values(category="TARGET"))
+    assert read_inventory(connection, "a" * 64)["unique_actionable"] == 2
