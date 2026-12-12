@@ -3,6 +3,7 @@
 import io
 import os
 import resource
+import shutil
 import signal
 from pathlib import Path
 from typing import Literal
@@ -110,7 +111,7 @@ def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys):
                 str(qualification_path), "--confirm-local-readiness"]
         # The command is normally a dedicated process. Preserve pytest's
         # own process resource ceilings and signal handlers around main().
-        def run():
+        def run(arguments=None):
             ceilings = {kind: resource.getrlimit(kind) for kind in (
                 resource.RLIMIT_CORE, resource.RLIMIT_AS, resource.RLIMIT_CPU,
             )}
@@ -125,7 +126,7 @@ def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys):
             with monkeypatch.context() as patch:
                 patch.setattr(resource, "setrlimit", set_limit)
                 try:
-                    return sf365_inventory.main(args)
+                    return sf365_inventory.main(args if arguments is None else arguments)
                 finally:
                     for kind, value in ceilings.items():
                         original(kind, value)
@@ -143,13 +144,36 @@ def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys):
                 qualifications.c.qualification_id == qid,
             )) is None
         try:
+            # Fail only the postcommit read; all earlier verification and the
+            # real transaction complete. Preserve the publication for recovery.
+            actual_read = sf365_inventory.read_admitted_inventory
+
+            def fail_after_commit(connection, *read_args):
+                if not connection.in_transaction():
+                    raise AdapterUnavailable()
+                return actual_read(connection, *read_args)
+
+            with monkeypatch.context() as fault:
+                fault.setattr(sf365_inventory, "read_admitted_inventory", fail_after_commit)
+                result = run()
+            assert result == 2
+            assert "SF365_COMMITTED_UNVERIFIED" in capsys.readouterr().out
+            recovery_args = ["--store", str(store.root), "--case", "case",
+                             "--confirm-local-readiness", "--reconcile"]
+            with monkeypatch.context() as fault:
+                def no_originals(*args, **kwargs):
+                    pytest.fail("reconciliation reopened original evidence")
+                fault.setattr(sf365_inventory, "retained_selection", no_originals)
+                fault.setattr(inventory_import, "prepare_inventory", no_originals)
+                assert run(recovery_args) == 0
+            assert "SF365_RECONCILED" in capsys.readouterr().out
             result = run()
             assert result == 0, "\n".join(
                 item.read_text() for item in sorted((store.root / "logs").glob(
                     "session-*/operations.jsonl",
                 ))
             )
-            assert "SF365_PUBLISHED" in capsys.readouterr().out
+            assert "SF365_ALREADY_PUBLISHED" in capsys.readouterr().out
             with engine.connect() as reader:
                 sid, = registered_ids(reader)
                 before = read_admitted_inventory(reader, sid, store, "case")
@@ -178,8 +202,25 @@ def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys):
             assert "SF365_UNAVAILABLE" in capsys.readouterr().out
             with engine.connect() as reader:
                 assert read_admitted_inventory(reader, sid, store, "case") == before
+            backup = tmp_path / "stale-store"
+            shutil.copytree(store.root, backup)
+            stale = ArtifactStore(backup)
+            with engine.connect() as reader:
+                with pytest.raises(AdapterUnavailable):
+                    read_admitted_inventory(reader, sid, stale, "case")
+            # File-first invalidation remains effective before DB reconciliation.
             store.set_status("case", permission="ACTIVE", qualification="INVALID")
             assert run() == 1
+            with engine.connect() as reader:
+                with pytest.raises(AdapterUnavailable):
+                    read_admitted_inventory(reader, sid, stale, "case")
+            invalidate_args = ["--store", str(store.root), "--case", "case",
+                               "--confirm-local-readiness", "--invalidate"]
+            assert run(invalidate_args) == 0
+            with engine.connect() as reader:
+                assert reader.scalar(sa.select(qualifications.c.valid).where(
+                    qualifications.c.qualification_id == qid,
+                )) is False
             with engine.connect() as reader:
                 with pytest.raises(AdapterUnavailable):
                     read_admitted_inventory(reader, sid, store, "case")
