@@ -871,3 +871,18 @@ def test_sf095_interval_presence_check_rejects_invalid_records(
                         )
     finally:
         _reset_migrations(config, postgres_engine)
+
+
+def test_sf335_research_schema_upgrade_and_downgrade(postgres_engine: Engine) -> None:
+    config = Config("alembic.ini")
+    _reset_migrations(config, postgres_engine)
+    research = {
+        "research_qualifications", "research_studies", "research_decisions",
+        "research_outcomes",
+    }
+    assert research <= set(sa.inspect(postgres_engine).get_table_names())
+    command.downgrade(config, "20261101_0010")
+    assert not research & set(sa.inspect(postgres_engine).get_table_names())
+    assert EXPECTED_TABLES <= set(sa.inspect(postgres_engine).get_table_names())
+    command.upgrade(config, "head")
+    assert research <= set(sa.inspect(postgres_engine).get_table_names())
