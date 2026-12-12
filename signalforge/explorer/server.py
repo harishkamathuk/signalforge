@@ -2,6 +2,7 @@
 
 import hmac
 import threading
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Protocol
 
@@ -21,7 +22,9 @@ class _Server(ThreadingHTTPServer):
     block_on_close = False
     request_queue_size = 4
 
-    def __init__(self, service: ViewService, token: str) -> None:
+    def __init__(self, service: ViewService, token: str,
+                 observe: Callable[[str, int], None] | None = None) -> None:
+        self.observe = observe
         self.service = service
         self.token = token
         self.slots = threading.BoundedSemaphore(4)
@@ -58,6 +61,9 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
     def _reply(self, status: int, payload: bytes = ERROR, ttl_ms: int | None = None) -> None:
+        if isinstance(self.server, _Server) and self.server.observe is not None:
+            route = self.path if self.path in ("/v1/view", "/v1/ready") else "INVALID_ROUTE"
+            self.server.observe(route, status)
         self.send_response(status)
         for name, value in (
             ("Content-Type", "application/json"),
@@ -120,8 +126,10 @@ class _Handler(BaseHTTPRequestHandler):
     do_OPTIONS = do_POST
 
 
-def bind_local_server(service: ViewService, token: str) -> ThreadingHTTPServer:
+def bind_local_server(
+    service: ViewService, token: str, observe: Callable[[str, int], None] | None = None,
+) -> ThreadingHTTPServer:
     """Bind only loopback; no original paths or arbitrary request selection."""
     if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
         raise ValueError("SF335_EVIDENCE_UNAVAILABLE")
-    return _Server(service, token)
+    return _Server(service, token, observe)

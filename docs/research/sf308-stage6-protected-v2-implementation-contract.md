@@ -48,3 +48,13 @@ The prior `sf296`/v4 `sf308_guarded_diagnostic` implementation, receipt, origina
 **Implementation DoD (NOT YET CLAIMED):** Exact PR HEAD passes Ruff/mypy/MkDocs, deterministic fictional positive and N01–N09 negatives, full CI and all relevant existing regressions, independently reviewed 04 exact-head implementation ACCEPT, repo DoD and delegated FIN. A new grant/host/source/readiness/IS release needs its own later owner approval. Do not infer protected readiness or economic release from draft CI or a GitHub merge.
 
 **Hard boundary:** #308 OPEN/HOLD for historical execution; v1–v4 immutable, 365-day primary / 90-day deferred, T09b UNPROVEN_NOT_PASS, IS economics WITHHELD, OOS SEALED. No Gate E/PAPER/live.
+
+
+## Standing LOCAL inspection boundary
+
+Owner decision #357 / 7636000049 and SF-335 standing-local inspection V1 permit
+reuse of accepted qualification and bounded private IS artifacts. This is not a
+new Stage 6 execution/verifier grant or a G6 repeat. All producer/verifier
+one-use permits, immutable original custody, resource controls and consumption
+semantics in this historical contract remain unchanged. Ordinary artifact
+viewing/restart performs no original reads or protected research invocation.

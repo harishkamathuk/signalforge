@@ -17,6 +17,7 @@ from scripts.sf308_is_private_disclosure import (
 )
 from signalforge.config.identity import config_hash
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
+from signalforge.explorer.inspection_scope import InspectionSelection
 from signalforge.explorer.private_io import ApprovedReader
 from signalforge.explorer.scope import ApprovedScope, LaneKey, SavedSet, strict_json, utc
 from signalforge.research.btc_raw_diagnostic_input import (
@@ -60,7 +61,7 @@ def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def check_anchors(scope: ApprovedScope) -> None:
+def check_anchors(scope: ApprovedScope | InspectionSelection) -> None:
     """Check independent accepted original identities before any original IO."""
     s = scope.source_binding
     _require(
@@ -91,8 +92,9 @@ def _check_consumed(raw: bytes, kind: str, permit: str, nonce: str) -> None:
 
 
 def _read_lane(
-    scope: ApprovedScope, lane: SavedSet, reader: ApprovedReader,
+    scope: ApprovedScope | InspectionSelection, lane: SavedSet, reader: ApprovedReader,
     used: tuple[set[str], set[str], set[str]],
+    provenance: dict[str, object] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     s, c, r, name = scope.source_binding, lane.components, lane.records, lane.name
     reader.require_absent(name + ".staging")
@@ -179,11 +181,15 @@ def _read_lane(
         "COMPLETE", "ASSESSED_ZERO_ELIGIBLE", "ELIGIBLE_UNASSESSED",
         "ELIGIBILITY_INDETERMINATE",
     ))
+    if provenance is not None:
+        provenance[name] = {"strict_is_assessment": _map(strict["IS"], "strict_is")["assessment"],
+                            "source_quality": "VALIDATED_IS", "execution_valid": False}
     return manifest, result, oracle
 
 
 def _common_identity(
-    scope: ApprovedScope, lane: SavedSet, manifest: dict[str, Any], oracle: dict[str, Any],
+    scope: ApprovedScope | InspectionSelection, lane: SavedSet,
+    manifest: dict[str, Any], oracle: dict[str, Any],
 ) -> tuple[dict[str, Any], set[str]]:
     s = scope.source_binding
     strategy, source = manifest["strategy"], manifest["source"]
@@ -271,7 +277,8 @@ def _retain_is(result: dict[str, Any], selected: str) -> dict[str, object]:
 
 
 def admit_saved_lanes(
-    scope: ApprovedScope, reader: ApprovedReader,
+    scope: ApprovedScope | InspectionSelection, reader: ApprovedReader,
+    *, provenance: dict[str, object] | None = None,
 ) -> tuple[dict[LaneKey, dict[str, object]], dict[LaneKey, tuple[str, str | None]]]:
     """Authenticate complete saved cohorts before selecting the approved exact key."""
     check_anchors(scope)
@@ -282,8 +289,16 @@ def admit_saved_lanes(
     base: dict[str, Any] | None = None
     common: set[str] | None = None
     for lane in scope.sets:
-        manifest, result, oracle = _read_lane(scope, lane, reader, used)
+        manifest, result, oracle = _read_lane(scope, lane, reader, used, provenance)
         invariant, actions = _common_identity(scope, lane, manifest, oracle)
+        if provenance is not None:
+            provenance[lane.name] = {
+                "classifications": provenance.get(lane.name),
+                "strategy": manifest["strategy"], "implementation": manifest["implementation"],
+                "source": manifest["source"], "session_and_window": manifest["session_and_window"],
+                "result_sha256": lane.components.scenario_result.sha256,
+                "oracle_sha256": lane.components.actionable_decisions.sha256,
+            }
         _require(base is None or invariant == base)
         _require(common is None or actions == common)
         base, common = invariant, actions

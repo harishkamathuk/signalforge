@@ -194,7 +194,8 @@ def test_service_diagnostic_failure_preserves_primary(monkeypatch, error):
         raise OperationalFailure(Category.DIAGNOSTICS_UNAVAILABLE)
     monkeypatch.setattr(diagnostics, "record", broken_record)
     from explorer_fixtures import scope
-    live = SimpleNamespace(scope=scope(), config=SimpleNamespace(custody_root="/invented"))
+    live = SimpleNamespace(scope=scope(), config=SimpleNamespace(custody_root="/invented",
+                                                                      candle_source_root="/candles"))
     monkeypatch.setattr(service, "check_anchors", lambda scope: None)
     def deny(*a, **k):
         raise error

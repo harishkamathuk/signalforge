@@ -20,6 +20,23 @@ The three legacy standalone source references (01 charter, 02 technical context,
 - Prefer simple modular engineering over speculative infrastructure. Paper before controlled live execution.
 - Preserve scientific restrictions, confidentiality and explicit authorisation boundaries.
 
+### Standing owner-private LOCAL IS inspection
+
+Owner decision [#357 / 7636000049](https://github.com/harishkamathuk/signalforge/issues/357#issuecomment-7636000049)
+authorises trusted local IS research access, qualification reuse, bounded IS-only
+projection/persistence, ordinary application restart, diagnostics and technical
+recovery. Use the versioned SF-335 standing-local inspection contract. Routine
+viewing is distinct from protected research execution and formal/external
+release; do not impose per-view GitHub grants or protected attempt consumption.
+Mixed containers require the reviewed bounded local projector; never inspect,
+log or expose OOS economics. Original integrity, scientific validation,
+anti-selection and strategy semantics remain binding. No new historical
+execution, replay, permit reuse, G6 retry, PAPER/live or external disclosure.
+Private data/diagnostics stay outside hosted model transcripts and remote
+agents. Preserve credentials. Material scientific/security boundary changes
+require targeted independent verification; routine local engineering does not
+require repeated owner approval. Project settings remain manually synchronised.
+
 ## 3. Commands
 
 Commands are case-insensitive and context-aware. Explicit targets override the current work item. Apply these definitions, relevant accessible Project Sources and repository standards.

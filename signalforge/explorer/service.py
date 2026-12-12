@@ -2,6 +2,7 @@
 
 import sys
 import threading
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,10 +11,11 @@ from signalforge.explorer.authority import AdmissionGuard, LiveAuthority
 from signalforge.explorer.candles import read_candle_window
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.diagnostics import OperationalFailure, Stage, StartupDiagnostics
+from signalforge.explorer.inspection_scope import InspectionSelection
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
 from signalforge.explorer.projection import project_approved_decision
 from signalforge.explorer.saved_evidence import admit_saved_lanes, check_anchors
-from signalforge.explorer.scope import FileRef, utc
+from signalforge.explorer.scope import ApprovedScope, FileRef, utc
 
 
 def _pin(ref: FileRef) -> PinnedFileRef:
@@ -63,13 +65,29 @@ def build_approved_view(
     *, diagnostics: StartupDiagnostics | None = None,
 ) -> ApprovedViewService:
     """One admission under live authority; no automatic retry or alternate case."""
+    if guard is None:
+        authority.refresh(datetime.now(UTC))
+        guard = AdmissionGuard(authority)
+    payload = extract_pinned_view(
+        authority.scope, Path(authority.config.custody_root),
+        Path(authority.config.candle_source_root), guard.check, diagnostics=diagnostics,
+    )
+    return ApprovedViewService(authority, payload)
+
+
+def extract_pinned_view(
+    scope: ApprovedScope | InspectionSelection, custody_root: Path, candle_root: Path,
+    check: Callable[[], None], *, diagnostics: StartupDiagnostics | None = None,
+    provenance: dict[str, object] | None = None,
+) -> bytes:
+    """Authenticate pinned inputs once; caller supplies its explicit authority boundary.
+
+    Legacy admission and standing artifact creation have distinct policies.
+    This callable never creates authority, consumes a session or runs research.
+    """
     budget = None
     try:
-        if guard is None:
-            authority.refresh(datetime.now(UTC))
-            guard = AdmissionGuard(authority)
-        guard.check()
-        scope = authority.scope
+        check()
         check_anchors(scope)
         limits = scope.limits
         budget = ReadBudget(
@@ -86,24 +104,24 @@ def build_approved_view(
             membership[lane.name + ".verified"] = frozenset({"source-replay-attestation.json"})
             markers.add(lane.name + ".staging")
         custody = ApprovedReader(
-            Path(authority.config.custody_root),
+            custody_root,
             tuple(_pin(ref) for lane in scope.sets for ref in lane.refs()), budget,
-            membership=membership, absent=frozenset(markers), check=guard.check,
+            membership=membership, absent=frozenset(markers), check=check,
         )
         with diagnostics.stage(Stage.EVIDENCE) if diagnostics else nullcontext():
-            lanes, causes = admit_saved_lanes(scope, custody)
+            lanes, causes = admit_saved_lanes(scope, custody, provenance=provenance)
         if diagnostics:
             diagnostics.record(
                 "READ_BUDGET", Stage.EVIDENCE,
                 debited_bytes=limits.max_total_read_bytes - budget.remaining_bytes,
                 debited_reads=limits.max_original_file_count - budget.remaining_reads,
             )
-        guard.check()
+        check()
         raw = ApprovedReader(
-            Path(authority.config.candle_source_root),
+            candle_root,
             tuple(_pin(ref) for chunk in scope.candle_binding.chunks
                   for ref in (chunk.raw, chunk.sidecar)), budget,
-            accepted_modes=frozenset(scope.limits.accepted_raw_modes), check=guard.check,
+            accepted_modes=frozenset(scope.limits.accepted_raw_modes), check=check,
         )
         with diagnostics.stage(Stage.CANDLES) if diagnostics else nullcontext():
             candles = read_candle_window(scope, raw)
@@ -113,14 +131,14 @@ def build_approved_view(
                 debited_bytes=limits.max_total_read_bytes - budget.remaining_bytes,
                 debited_reads=limits.max_original_file_count - budget.remaining_reads,
             )
-        guard.check()
+        check()
         with diagnostics.stage(Stage.PROJECTION) if diagnostics else nullcontext():
             payload = project_approved_decision(lanes, causes, candles, scope).wire_bytes()
             del lanes, causes, candles
             if len(payload) > limits.max_view_bytes:
                 raise AdapterUnavailable()
-            guard.check()
-            return ApprovedViewService(authority, payload)
+            check()
+            return payload
     except OperationalFailure:
         raise
     except MemoryError:

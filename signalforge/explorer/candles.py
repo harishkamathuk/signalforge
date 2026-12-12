@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, Candle
+from signalforge.explorer.inspection_scope import InspectionSelection
 from signalforge.explorer.private_io import ApprovedReader
 from signalforge.explorer.scope import ApprovedScope, strict_json, utc
 from signalforge.research.delta_historical_dataset_acquisition import (
@@ -18,7 +19,9 @@ from signalforge.research.delta_historical_qualification import (
 )
 
 
-def read_candle_window(scope: ApprovedScope, reader: ApprovedReader) -> list[Candle]:
+def read_candle_window(
+    scope: ApprovedScope | InspectionSelection, reader: ApprovedReader,
+) -> list[Candle]:
     """Validate the approved original chunk identity and return the exact context.
 
     Audit-to-chunk pins are independently retained by the approved owner, not
