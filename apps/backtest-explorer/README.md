@@ -293,3 +293,19 @@ installation. The original failure cause remains unknown.
 See the [correction scope and decision packet](../../docs/engineering/sf335-admission-diagnostics.md)
 for measured synthetic diagnostic overhead, retained qualification reuse and
 controls deferred to the proportionality review.
+
+## Standing LOCAL artifact inspection
+
+The preferred ordinary workflow is now the separate
+[standing-local inspection V1](../../docs/engineering/sf335-standing-local-inspection-v1.md)
+under owner decision #357 / 7636000049. It reuses retained qualification and
+publishes the same private IS case once. `scripts/sf335_inspection.py view`
+then starts/restarts from that artifact with no original research reads,
+remote grants, runtime closure hashing or protected consumption. Legacy commands
+above retain their historical contract and must not reuse consumed slots.
+
+Every new command preserves its private session logs under the artifact store,
+including redacted Node stdout/stderr and detailed software failures. These
+logs survive application shutdown and must stay local; mixed-container failures
+retain frames only, never raw exception/payload or OOS values. See the contract
+for exact commands, retention, recovery and operational limits.

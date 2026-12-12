@@ -4,6 +4,15 @@ Status: code-only implementation proposal. Not an owner grant, scientific
 approval or original-source authentication. #335 remains open after the first
 authentic demonstration.
 
+## Standing-local successor
+
+The historical grant/lease/fingerprint/nonrestartability path below remains
+unchanged for its archived grants; never reuse consumed slots. Ordinary local
+inspection now follows [standing-local inspection V1](sf335-standing-local-inspection-v1.md)
+under owner decision #357 / 7636000049. It creates a private IS-only artifact
+once and restarts the artifact-only viewer without per-session research grants.
+This explicit successor does not alter historical producer/verifier permits.
+
 ## Scientific scope and trust
 
 Reuse preserved four-lane original saved evidence, not a new backtest. Admit
