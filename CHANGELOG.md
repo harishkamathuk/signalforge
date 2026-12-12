@@ -12,6 +12,12 @@ current package version and branch conventions are described in the
 - Contributor entry point and development guide, including focused validation,
   reference-strategy orientation and database safety boundaries.
 
+- Authenticated local IS research inventory importer with categorical PostgreSQL
+  persistence, qualification-bound access and explicit publication reconciliation.
+  Synthetic integration and independent scientific review accepted; actual migration
+  remains gated by local database readiness ([SF-365](https://github.com/harishkamathuk/signalforge/issues/365),
+  [SF-369](https://github.com/harishkamathuk/signalforge/issues/369)).
+
 ## Maintenance convention
 
 For future material changes, add a concise entry to Unreleased in the same
