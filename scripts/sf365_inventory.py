@@ -20,7 +20,9 @@ from signalforge.explorer.create_artifact import (  # noqa: E402
     retained_selection,
 )
 from signalforge.explorer.inventory_import import (  # noqa: E402
+    invalidate_admitted_qualification,
     publish_inventory,
+    reconcile_inventory,
     read_admitted_inventory,
     require_current_qualification,
 )
@@ -33,12 +35,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--case", required=True)
-    parser.add_argument("--retained-config", type=Path, required=True)
-    parser.add_argument("--qualification", type=Path, required=True)
+    parser.add_argument("--retained-config", type=Path)
+    parser.add_argument("--qualification", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reconcile", action="store_true")
+    mode.add_argument("--invalidate", action="store_true")
     parser.add_argument("--confirm-local-readiness", action="store_true", required=True)
     args = parser.parse_args(argv)
     logs = None
     engine = None
+    phase = "PRECOMMIT"
+    if not (args.reconcile or args.invalidate) and (
+        args.retained_config is None or args.qualification is None
+    ):
+        parser.error("import requires --retained-config and --qualification")
+    if (args.reconcile or args.invalidate) and (
+        args.retained_config is not None or args.qualification is not None
+    ):
+        parser.error("status operations do not accept original evidence inputs")
     try:
         # Explicit local readiness acknowledgement is not scientific approval.
         # SF-369 and targeted 04 acceptance remain external adoption gates.
@@ -46,14 +60,35 @@ def main(argv: list[str] | None = None) -> int:
         if (url.drivername != "postgresql+psycopg" or url.host not in ("localhost", "127.0.0.1")
                 or url.query or not url.database or not url.username):
             raise AdapterUnavailable()
+        store = ArtifactStore(args.store)
+        logs = LocalLogs(store.root / "logs")
+        engine = sa.create_engine(
+            url, hide_parameters=True, poolclass=sa.pool.NullPool,
+            connect_args={
+                "connect_timeout": 5,
+                "options": "-c statement_timeout=60000 -c lock_timeout=10000",
+            },
+        )
+        if args.reconcile or args.invalidate:
+            with publication_lock(store.root):
+                if args.invalidate:
+                    phase = "INVALIDATION_PENDING"
+                    with engine.begin() as connection:
+                        invalidate_admitted_qualification(connection, store, args.case)
+                    logs.event("SF365_INVALIDATED")
+                    print("SF365_INVALIDATED")
+                else:
+                    with engine.connect() as connection:
+                        reconcile_inventory(connection, store, args.case)
+                    logs.event("SF365_RECONCILED")
+                    print("SF365_RECONCILED")
+            return 0
         selection, custody, candles, raw = retained_selection(
             args.retained_config, args.qualification,
         )
-        store = ArtifactStore(args.store)
         require_disjoint(store.root, (custody, candles, args.retained_config.parent,
                                       args.qualification.parent, ROOT))
         require_current_qualification(store, args.case, digest(raw))
-        logs = LocalLogs(store.root / "logs")
         limits = selection.limits
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         for kind, ceiling in (
@@ -69,10 +104,6 @@ def main(argv: list[str] | None = None) -> int:
         for sig in (signal.SIGALRM, signal.SIGXCPU):
             signal.signal(sig, interrupted)
         signal.setitimer(signal.ITIMER_REAL, limits.wall_seconds)
-        engine = sa.create_engine(
-            url, hide_parameters=True, poolclass=sa.pool.NullPool,
-            connect_args={"connect_timeout": 5},
-        )
         with publication_lock(store.root):
             logs.event("SF365_IMPORT_START")
             with engine.begin() as connection:
@@ -82,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
                     connection, selection, custody, raw, store, args.case, logs.check,
                 )
                 before = read_admitted_inventory(connection, sid, store, args.case)
+                phase = "COMMIT_UNCERTAIN"
+            phase = "COMMITTED_UNVERIFIED"
             with engine.connect() as reader:
                 if read_admitted_inventory(reader, sid, store, args.case) != before:
                     raise AdapterUnavailable()
@@ -94,6 +127,15 @@ def main(argv: list[str] | None = None) -> int:
                 logs.event("SF365_IMPORT_UNAVAILABLE", error=exc, mixed=True)
             except Exception:
                 pass
+        if phase == "COMMITTED_UNVERIFIED":
+            print("SF365_COMMITTED_UNVERIFIED — reconcile without originals")
+            return 2
+        if phase == "COMMIT_UNCERTAIN":
+            print("SF365_COMMIT_UNCERTAIN — reconcile without originals")
+            return 2
+        if phase == "INVALIDATION_PENDING":
+            print("SF365_INVALIDATION_PENDING — reconcile invalidation locally")
+            return 2
         print("SF365_UNAVAILABLE — inspect private local diagnostics")
         return 1
     finally:
