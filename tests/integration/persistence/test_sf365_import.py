@@ -26,7 +26,8 @@ from signalforge.persistence import research_inventory, research_provenance
 from signalforge.persistence.research_models import decisions, outcomes, qualifications, studies
 
 
-def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("commit_fault", ["postcommit", "ack_lost", "not_committed"])
+def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys, commit_fault):
     url = os.environ.get("DATABASE_URL")
     if url is None:
         pytest.skip("DATABASE_URL required for PostgreSQL integration")
@@ -153,20 +154,77 @@ def test_sf365_actual_entry_committed_journey(tmp_path, monkeypatch, capsys):
                     raise AdapterUnavailable()
                 return actual_read(connection, *read_args)
 
-            with monkeypatch.context() as fault:
-                fault.setattr(sf365_inventory, "read_admitted_inventory", fail_after_commit)
-                result = run()
-            assert result == 2
-            assert "SF365_COMMITTED_UNVERIFIED" in capsys.readouterr().out
+            if commit_fault == "postcommit":
+                with monkeypatch.context() as fault:
+                    fault.setattr(sf365_inventory, "read_admitted_inventory", fail_after_commit)
+                    result = run()
+                assert result == 2
+                assert "SF365_COMMITTED_UNVERIFIED" in capsys.readouterr().out
+            else:
+                # Intercept the actual dialect COMMIT for only the importer's
+                # engine. Model a lost acknowledgement after real DBAPI commit,
+                # or a connection failure before DBAPI commit. No mocked rows.
+                create_engine = sa.create_engine
+                commits = []
+
+                def engine_with_commit_fault(*args, **kwargs):
+                    importer_engine = create_engine(*args, **kwargs)
+                    real_commit = importer_engine.dialect.do_commit
+
+                    def fail_commit(dbapi_connection):
+                        commits.append(True)
+                        if commit_fault == "ack_lost":
+                            real_commit(dbapi_connection)
+                        else:
+                            importer_engine.dialect.do_rollback(dbapi_connection)
+                        raise RuntimeError("fictional commit acknowledgement unavailable")
+
+                    importer_engine.dialect.do_commit = fail_commit
+                    return importer_engine
+
+                with monkeypatch.context() as fault:
+                    fault.setattr(sa, "create_engine", engine_with_commit_fault)
+                    result = run()
+                assert commits == [True]
+                assert result == 2
+                output = capsys.readouterr().out
+                assert "SF365_COMMIT_UNCERTAIN" in output
+                assert "SF365_COMMITTED_UNVERIFIED" not in output
+                assert "SF365_PUBLISHED" not in output
+                assert "ROLLBACK" not in output
             recovery_args = ["--store", str(store.root), "--case", "case",
                              "--confirm-local-readiness", "--reconcile"]
+            with engine.connect() as reader:
+                ids = registered_ids(reader)
+                if commit_fault == "not_committed":
+                    assert ids == []
+                    assert reader.scalar(sa.select(qualifications.c.valid).where(
+                        qualifications.c.qualification_id == qid,
+                    )) is None
+                else:
+                    assert len(ids) == 1
+                    assert read_admitted_inventory(reader, ids[0], store, "case")[
+                        "unique_actionable"
+                    ] == 1
             with monkeypatch.context() as fault:
                 def no_originals(*args, **kwargs):
                     pytest.fail("reconciliation reopened original evidence")
                 fault.setattr(sf365_inventory, "retained_selection", no_originals)
                 fault.setattr(inventory_import, "prepare_inventory", no_originals)
-                assert run(recovery_args) == 0
-            assert "SF365_RECONCILED" in capsys.readouterr().out
+                fault.setattr(inventory_import, "ApprovedReader", no_originals)
+                assert run(recovery_args) == (1 if commit_fault == "not_committed" else 0)
+            output = capsys.readouterr().out
+            if commit_fault == "not_committed":
+                assert "SF365_UNAVAILABLE" in output
+                assert "SF365_RECONCILED" not in output
+                assert "ROLLBACK" not in output
+                with engine.connect() as reader:
+                    assert not registered_ids(reader)
+                # Explicit retry only after the independent absence proof above.
+                assert run() == 0
+                assert "SF365_PUBLISHED" in capsys.readouterr().out
+            else:
+                assert "SF365_RECONCILED" in output
             result = run()
             assert result == 0, "\n".join(
                 item.read_text() for item in sorted((store.root / "logs").glob(
