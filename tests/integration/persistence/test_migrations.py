@@ -991,3 +991,25 @@ def test_sf364_concurrent_publication_refuses_downgrade(postgres_engine: Engine)
                 ))
         # Keep later tests isolated even if the regression destroys the schema.
         command.upgrade(config, "head")
+
+
+def test_sf364_downgrade_rejects_transaction_wide_snapshot(
+    postgres_engine: Engine,
+) -> None:
+    config = Config("alembic.ini")
+    _reset_migrations(config, postgres_engine)
+    # Set isolation on the actual Alembic connection before its first SQL.
+    # Do not change the database defaults or other test connections.
+    def on_connect(conn):
+        conn.execution_options(isolation_level="REPEATABLE READ")
+
+    sa.event.listen(Engine, "engine_connect", on_connect)
+    try:
+        with pytest.raises(RuntimeError, match="requires READ COMMITTED"):
+            command.downgrade(config, "20261101_0010")
+    finally:
+        sa.event.remove(Engine, "engine_connect", on_connect)
+    with postgres_engine.connect() as reader:
+        assert reader.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+            "20261212_0011"
+        )
