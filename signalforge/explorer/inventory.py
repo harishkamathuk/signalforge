@@ -78,6 +78,8 @@ def decision_inventory(
             if membership == "BLOCKED":
                 counts["BLOCKED"] += 1
                 continue
+            if membership != "CREATED" or oid is None:
+                raise AdapterUnavailable()
             category = _category(by_id[oid])
             counts[category] += 1
             if category not in ("TARGET", "STOP", "EXPIRED"):
