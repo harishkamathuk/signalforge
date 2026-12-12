@@ -908,7 +908,7 @@ def test_sf335_populated_research_refuses_downgrade(postgres_engine: Engine) -> 
             command.downgrade(config, "20261101_0010")
         with postgres_engine.connect() as connection:
             assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-                "20261212_0011"
+                "20261212_0012"
             )
             assert connection.scalar(sa.text(
                 "SELECT count(*) FROM research_qualifications WHERE qualification_id = :id"
@@ -973,7 +973,7 @@ def test_sf364_concurrent_publication_refuses_downgrade(postgres_engine: Engine)
                 future.result(timeout=15)
         with postgres_engine.connect() as reader:
             assert reader.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-                "20261212_0011"
+                "20261212_0012"
             )
             assert read_inventory(reader, study_id)["unique_actionable"] == 1
             assert reader.scalar(sa.select(sa.func.count()).select_from(outcomes).where(
@@ -1011,5 +1011,5 @@ def test_sf364_downgrade_rejects_transaction_wide_snapshot(
         sa.event.remove(Engine, "engine_connect", on_connect)
     with postgres_engine.connect() as reader:
         assert reader.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-            "20261212_0011"
+            "20261212_0012"
         )
