@@ -886,3 +886,28 @@ def test_sf335_research_schema_upgrade_and_downgrade(postgres_engine: Engine) ->
     assert EXPECTED_TABLES <= set(sa.inspect(postgres_engine).get_table_names())
     command.upgrade(config, "head")
     assert research <= set(sa.inspect(postgres_engine).get_table_names())
+
+
+def test_sf335_populated_research_refuses_downgrade(postgres_engine: Engine) -> None:
+    config = Config("alembic.ini")
+    _reset_migrations(config, postgres_engine)
+    # Committed fictional marker is necessary: Alembic uses another connection.
+    with postgres_engine.begin() as connection:
+        connection.execute(sa.text(
+            "INSERT INTO research_qualifications (qualification_id, valid) VALUES (:id, true)"
+        ), {"id": "f" * 64})
+    try:
+        with pytest.raises(RuntimeError, match="Research projection exists"):
+            command.downgrade(config, "20261101_0010")
+        with postgres_engine.connect() as connection:
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "20261212_0011"
+            )
+            assert connection.scalar(sa.text(
+                "SELECT count(*) FROM research_qualifications WHERE qualification_id = :id"
+            ), {"id": "f" * 64}) == 1
+    finally:
+        with postgres_engine.begin() as connection:
+            connection.execute(sa.text(
+                "DELETE FROM research_qualifications WHERE qualification_id = :id"
+            ), {"id": "f" * 64})
