@@ -68,3 +68,6 @@ jobs:
       - name: Connected saved-science Chromium proof
         if: ${{ !cancelled() && steps.frontend-build.conclusion == 'success' && steps.browser-tooling.conclusion == 'success' }}
         run: python tests/integration/explorer/browser_proof.py
+      - name: Standing artifact restart Chromium proof
+        if: ${{ !cancelled() && steps.frontend-build.conclusion == 'success' && steps.browser-tooling.conclusion == 'success' }}
+        run: python tests/integration/explorer/artifact_browser_proof.py

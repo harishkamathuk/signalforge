@@ -75,6 +75,21 @@ Reconcile `B_s` separately by immutable actionable decision identity and reasons
 
 **G6 — confidentiality and separate owner economic release:** G1–G5 determine **scientific qualification** independently of the recipient's right to see economics. A privately scientifically qualified result may remain **economically WITHHELD** until a distinct authenticated 00 disclosure decision/grant passes. Scientific `QUALIFIED` is never itself permission to publish, and absent disclosure approval is not a scientific failure or `INCONCLUSIVE` classification. No raw outcomes, trade tape, source masks, OOS-derived proxies or partial summaries on a failed gate. OOS remains SEALED, with separately admissible OOS source/integrity checks allowed to deny report availability at the protected gate without leaking OOS economic information. Only approved coarse authenticated operator status may be emitted on denial. Protect all four v1–v4 original roots.
 
+**Standing LOCAL inspection reconciliation:** Owner decision [#357 / 7636000049](https://github.com/harishkamathuk/signalforge/issues/357#issuecomment-7636000049)
+supplies distinct standing authority for bounded owner-private IS projection,
+persistence and ordinary inspection under the versioned SF-335 successor
+contract. Scientific qualification is still mandatory; it is not itself access
+authority. This standing decision supplies that private-local access authority
+without renewing the consumed G6 aggregate release. G6 formal protected release,
+external publication, OOS quarantine and producer/verifier execution conditions
+remain unchanged. AC08's no-partial-release/source-integrity rules remain;
+its absent-authority condition is satisfied only for this standing private IS
+inspection scope, not formal release. AC12's old/expired execution or release
+grants remain unusable; ordinary artifact viewing uses the standing contract,
+not an old grant or a protected attempt. No additional economics/population or
+strategy semantics follow from this reconciliation.
+
+
 ## 6. Scientifically accepted prospective classifications and descriptive thresholds — runtime non-operative
 
 **Scientific classification precedence (private; independently from disclosure):** **INVALID** for corrupted/mismatched identity, contradictory calculation/custody or unreconciled fundamental records; **WITHHELD** for essential authentic source, deterministic modeled path, scientific-ledger completeness or verification that is unavailable/incomplete; **INCONCLUSIVE** for scientifically qualified but insufficient descriptive screen/mixed magnitude; **POSITIVE/NEGATIVE** only when all four science-qualified non-pooled lanes meet prospective same-direction thresholds. Economic **DISCLOSURE_WITHHELD** is a separate release-gate outcome, not evidence of scientific failure. Scientific qualification never becomes execution-valid and does not authorise a public or owner-readable economic result.
