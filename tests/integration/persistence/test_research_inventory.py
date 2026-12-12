@@ -1,7 +1,7 @@
 """PostgreSQL B1 proof using disposable fictional data and isolated transactions."""
 
 import os
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 import sqlalchemy as sa
@@ -296,7 +296,7 @@ def test_sf364_committed_publication_journey():
                     outcomes.c.category,
                 ).where(outcomes.c.study_id == study_id)).all()
                 assert tuple(sorted(
-                    (end.isoformat(), path, profile, category)
+                    (end.astimezone(UTC).isoformat(), path, profile, category)
                     for end, path, profile, category in persisted
                 )) == rows
             with engine.begin() as publisher:
