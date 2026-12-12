@@ -202,7 +202,8 @@ def test_sf364_committed_publication_journey():
     assert parsed.database == "signalforge_test"
     assert parsed.host in ("localhost", "127.0.0.1")
     assert os.environ.get("SIGNALFORGE_DESTRUCTIVE_MIGRATION_TESTS") == "1"
-    engine = sa.create_engine(url)
+    # Use fresh physical sessions, not just separate pooled Connection wrappers.
+    engine = sa.create_engine(url, poolclass=sa.pool.NullPool)
     study_id, qual_id = "1" * 64, "2" * 64
     failed_id, failed_qual = "3" * 64, "4" * 64
     conflict_qual = "5" * 64
@@ -304,6 +305,13 @@ def test_sf364_committed_publication_journey():
             with engine.begin() as publisher:
                 with pytest.raises(AdapterUnavailable):
                     import_fictional_projection(publisher, study_id, conflict_qual, rows)
+                conflicting_rows = tuple(sorted(
+                    (key, path, profile, "STOP" if category == "TARGET" else category)
+                    for key, path, profile, category in rows
+                ))
+                assert conflicting_rows != rows
+                with pytest.raises(AdapterUnavailable):
+                    import_fictional_projection(publisher, study_id, qual_id, conflicting_rows)
             with engine.connect() as reader:
                 assert read_inventory(reader, study_id) == before
                 assert residue(reader, study_id, qual_id) == (1, 1, 2, 8)
