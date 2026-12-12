@@ -18,11 +18,13 @@ studies = sa.Table(
               sa.ForeignKey("research_qualifications.qualification_id"), nullable=False),
     sa.Column("projection_sha256", sa.String(64), nullable=False),
     sa.Column("decision_count", sa.Integer, nullable=False),
+    sa.Column("classification", sa.String(16), nullable=False, server_default="FICTIONAL"),
     sa.Column("provenance", sa.Text, nullable=True),
     sa.Column("provenance_sha256", sa.String(64), nullable=True),
     sa.CheckConstraint(
-        "(provenance IS NULL AND provenance_sha256 IS NULL) OR "
-        "(provenance IS NOT NULL AND provenance_sha256 IS NOT NULL AND "
+        "(classification = 'FICTIONAL' AND provenance IS NULL AND provenance_sha256 IS NULL) OR "
+        "(classification = 'AUTHENTIC' AND provenance IS NOT NULL AND "
+        "provenance_sha256 IS NOT NULL AND "
         "provenance_sha256 ~ '^[0-9a-f]{64}$' AND octet_length(provenance) <= 16384)",
         name="ck_research_provenance_pair",
     ),
