@@ -34,7 +34,10 @@ def downgrade() -> None:
     if connection.get_isolation_level() != "READ COMMITTED":
         raise RuntimeError("Research downgrade requires READ COMMITTED isolation")
     # Lock before checking so a concurrent publication cannot lose provenance.
-    connection.execute(sa.text("LOCK TABLE research_studies IN ACCESS EXCLUSIVE MODE"))
+    connection.execute(sa.text(
+        "LOCK TABLE research_qualifications, research_studies, "
+        "research_decisions, research_outcomes IN ACCESS EXCLUSIVE MODE"
+    ))
     if connection.scalar(sa.text(
         "SELECT EXISTS (SELECT 1 FROM research_studies WHERE provenance IS NOT NULL)"
     )):
