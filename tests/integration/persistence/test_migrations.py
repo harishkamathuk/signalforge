@@ -932,6 +932,8 @@ def test_sf364_concurrent_publication_refuses_downgrade(postgres_engine: Engine)
     def capture_pid(conn, cursor, statement, parameters, context, executemany):
         if statement.startswith("LOCK TABLE research_qualifications"):
             migration_pid.append(conn.connection.driver_connection.info.backend_pid)
+            # Bound the test even if lock ordering regresses.
+            cursor.execute("SET LOCAL lock_timeout = '20s'")
             started.set()
 
     def downgrade():
@@ -981,8 +983,11 @@ def test_sf364_concurrent_publication_refuses_downgrade(postgres_engine: Engine)
         sa.event.remove(Engine, "before_cursor_execute", capture_pid)
         # Only remove this test's fictional rows, in child-first order.
         with postgres_engine.begin() as cleanup:
-            for table in (outcomes, decisions, studies):
-                cleanup.execute(table.delete().where(table.c.study_id == study_id))
-            cleanup.execute(qualifications.delete().where(
-                qualifications.c.qualification_id == qualification_id,
-            ))
+            if sa.inspect(cleanup).has_table("research_qualifications"):
+                for table in (outcomes, decisions, studies):
+                    cleanup.execute(table.delete().where(table.c.study_id == study_id))
+                cleanup.execute(qualifications.delete().where(
+                    qualifications.c.qualification_id == qualification_id,
+                ))
+        # Keep later tests isolated even if the regression destroys the schema.
+        command.upgrade(config, "head")
