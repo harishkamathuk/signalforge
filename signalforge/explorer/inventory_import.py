@@ -3,6 +3,7 @@
 import os
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
@@ -175,10 +176,14 @@ def publish_inventory(
     return sid, created
 
 
-def read_admitted_inventory(
+T = TypeVar("T")
+
+
+def read_admitted_projection(
     connection: Connection, study_id: str, store: ArtifactStore, case: str,
-) -> dict[str, object]:
-    """Read PostgreSQL plus small private status records, never original custody."""
+    render: Callable[[Projection, int, StudyProvenance], T],
+) -> T:
+    """Render from one validated snapshot bracketed by canonical authority checks."""
     rows, count, qid, provenance = _load(connection, study_id)
     if provenance is None:
         raise AdapterUnavailable()
@@ -186,11 +191,20 @@ def read_admitted_inventory(
     if identity.status_authority_sha256 != authority_identity(store, case):
         raise AdapterUnavailable()
     require_current_qualification(store, case, qid)
-    result = _inventory(rows, count)
+    result = render(rows, count, identity)
     require_current_qualification(store, case, qid)
     if identity.status_authority_sha256 != authority_identity(store, case):
         raise AdapterUnavailable()
     return result
+
+
+def read_admitted_inventory(
+    connection: Connection, study_id: str, store: ArtifactStore, case: str,
+) -> dict[str, object]:
+    """Read PostgreSQL plus small private status records, never original custody."""
+    return read_admitted_projection(
+        connection, study_id, store, case, lambda rows, count, _: _inventory(rows, count),
+    )
 
 
 def reconcile_inventory(
