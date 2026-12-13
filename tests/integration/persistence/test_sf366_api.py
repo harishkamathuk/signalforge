@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 from datetime import timedelta
@@ -14,9 +15,12 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
+from signalforge.explorer.artifact import Registration, metadata, read_private
 from signalforge.explorer.contracts import IS_END, IS_START
+from signalforge.explorer.inventory_import import authority_identity
 from signalforge.explorer.scope import LANES
 from signalforge.persistence.research_inventory import (
+    _publish_projection,
     import_fictional_projection,
     invalidate_qualification,
 )
@@ -47,6 +51,7 @@ def committed():
          if key == keys[1] else "CENSORED")
         for key in keys for path, profile in LANES
     ))
+    published = False
     try:
         with engine.begin() as conn:
             assert conn.execute(sa.text("SELECT current_database(), current_user")).one() == (
@@ -58,12 +63,14 @@ def committed():
                 "AND classoid = 'pg_database'::regclass"
             )) == "signalforge:disposable-migration-tests:v1"
             assert import_fictional_projection(conn, sid, qid, rows)
+        published = True
         yield engine, url, sid, qid, keys
     finally:
-        with engine.begin() as conn:
-            for table in (outcomes, decisions, studies):
-                conn.execute(table.delete().where(table.c.study_id == sid))
-            conn.execute(qualifications.delete().where(qualifications.c.qualification_id == qid))
+        if published:
+            with engine.begin() as conn:
+                for table in (outcomes, decisions, studies):
+                    conn.execute(table.delete().where(table.c.study_id == sid))
+                conn.execute(qualifications.delete().where(qualifications.c.qualification_id == qid))
         engine.dispose()
 
 
@@ -154,3 +161,94 @@ def test_actual_entry_browse_filter_page_and_revoke(committed):
     finally:
         proc.terminate()
         proc.communicate(timeout=20)
+
+
+def test_actual_entry_authentic_boundary_with_invented_provenance(
+    committed, tmp_path, monkeypatch,
+):
+    # Use the existing real fictional artifact creator; only the persisted
+    # research identity is invented, never admit or read authentic evidence.
+    from test_research_inventory import _fictional_provenance
+
+    monkeypatch.syspath_prepend(str(ROOT / "tests/unit/explorer"))
+    from test_artifact import make_registered_artifact
+
+    engine, url, _, _, keys = committed
+    store = make_registered_artifact(tmp_path, monkeypatch)
+    reg = Registration.model_validate(metadata(read_private(
+        store.root / "registrations/case.json", 4096,
+    )))
+    provenance = _fictional_provenance().model_copy(update={
+        "qualification_id": reg.qualification_sha256,
+        "status_authority_sha256": authority_identity(store, "case"),
+    })
+    sid = provenance.study_id()
+    rows = tuple(sorted(
+        (keys[0], path, profile, "TARGET") for path, profile in LANES
+    ))
+    published = False
+    processes = []
+
+    def launch(arguments):
+        import select
+
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "scripts/sf366_research_api.py"),
+             "--alias", "fixture-study", "--confirm-local-readiness", *arguments],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env={**os.environ, "SF366_DATABASE_URL": url, "SF366_API_TOKEN": TOKEN},
+        )
+        processes.append(proc)
+        assert proc.stdout is not None
+        assert select.select([proc.stdout], [], [], 30)[0], "API startup timeout"
+        return proc.stdout.readline().strip()
+
+    try:
+        with engine.begin() as conn:
+            assert _publish_projection(conn, sid, provenance.qualification_id, rows, provenance)
+        published = True
+        # Original directories are removed from the read path; the command
+        # has no original inputs, only the canonical private store.
+        (tmp_path / "inputs").rename(tmp_path / "originals-offline")
+        copy = tmp_path / "stale-copy"
+        shutil.copytree(store.root, copy)
+        assert launch(["--store", str(copy), "--case", "case"]) == "SF366_UNAVAILABLE"
+        line = launch(["--store", str(store.root), "--case", "case"])
+        assert line.startswith("SF366_LISTENING "), line
+        port = int(line.split()[1])
+
+        def request(path, expected):
+            connection = HTTPConnection("127.0.0.1", port, timeout=20)
+            try:
+                connection.request("GET", path, headers={"Authorization": "Bearer " + TOKEN})
+                response = connection.getresponse()
+                raw = response.read()
+                assert response.status == expected, raw
+                for secret in (sid, provenance.qualification_id, "invented-source",
+                               provenance.status_authority_sha256, str(store.root)):
+                    assert secret.encode() not in raw
+                return json.loads(raw)
+            finally:
+                connection.close()
+
+        catalog = request("/v1/studies", 200)
+        assert catalog["data_mode"] == "AUTHENTIC"
+        assert catalog["studies"][0]["unique_actionable"] == 1
+        assert request(PREFIX + "/decisions/" + keys[0], 200)["decision"]["scenarios"]
+        assert request(PREFIX + "/inventory", 200)["inventory"]["unique_actionable"] == 1
+        store.set_status("case", permission="ACTIVE", qualification="INVALID")
+        for route in ("/v1/status", "/v1/studies", PREFIX + "/inventory",
+                      PREFIX + "/decisions", PREFIX + "/decisions/" + keys[0]):
+            assert request(route, 503)["code"] == "EVIDENCE_UNAVAILABLE"
+    finally:
+        for proc in processes:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.communicate(timeout=20)
+        if published:
+            with engine.begin() as conn:
+                for table in (outcomes, decisions, studies):
+                    conn.execute(table.delete().where(table.c.study_id == sid))
+                conn.execute(qualifications.delete().where(
+                    qualifications.c.qualification_id == provenance.qualification_id,
+                ))

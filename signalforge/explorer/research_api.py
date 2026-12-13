@@ -215,6 +215,8 @@ class ResearchAPI:
             ]), hashlib.sha256).hexdigest()
 
         supplied = query.get("continuation")
+        if supplied is not None and not re.fullmatch(r"[0-9a-f]{64}", supplied):
+            raise InvalidQuery()
         if ((offset > 0 or supplied is not None)
                 and (supplied is None
                      or not hmac.compare_digest(supplied, continuation(offset)))):
