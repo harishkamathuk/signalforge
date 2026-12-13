@@ -190,17 +190,17 @@ class ResearchAPI:
         if not re.fullmatch(r"[0-9T:+-]{0,25}", search):
             raise InvalidQuery()
         lane = (query.get("path", ""), query.get("profile", ""))
-        category = query.get("category")
-        if category is not None:
-            if lane not in LANES or category not in CATEGORIES:
+        filter_category = query.get("category")
+        if filter_category is not None:
+            if lane not in LANES or filter_category not in CATEGORIES:
                 raise InvalidQuery()
         elif "path" in query or "profile" in query:
             raise InvalidQuery()
         keys = sorted(
             (key for key, lane_rows in grouped.items()
              if start <= key[:10] <= end and search in key
-             and (category is None or any(
-                 (row["path"], row["profile"]) == lane and row["category"] == category
+             and (filter_category is None or any(
+                 (row["path"], row["profile"]) == lane and row["category"] == filter_category
                  for row in lane_rows))),
             reverse=sort == "newest",
         )
