@@ -89,8 +89,12 @@ remain separately governed.
 Restricted operator implementation, accepted against fictional integration evidence.
 SF-365 imports the existing qualified IS categorical cohort into PostgreSQL,
 with immutable provenance, canonical qualification authority and recoverable
-publication. Authentic migration has not yet been demonstrated; applicable
-[SF-369 readiness](https://github.com/harishkamathuk/signalforge/issues/369) is required.
+publication. Initial authentic owner-local import and reconciliation succeeded
+on 13 December 2026 ([owner-reported evidence](https://github.com/harishkamathuk/signalforge/issues/365#issuecomment-7662054593));
+SF-365 is closed. This is not direct independent host verification or proof
+of authentic rebuild/restore readiness. Remaining
+[SF-369 operations](https://github.com/harishkamathuk/signalforge/issues/369)
+and SF-366 LOCAL API integration remain separately gated.
 The importer itself provides no financial outcomes or new historical execution.
 See the [local inventory recovery contract](engineering/sf365-inventory-recovery.md)
 and [independent acceptance](https://github.com/harishkamathuk/signalforge/pull/370#pullrequestreview-6315541608).
