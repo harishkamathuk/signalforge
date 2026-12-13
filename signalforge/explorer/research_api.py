@@ -97,7 +97,7 @@ class ResearchAPI:
             raise InvalidQuery()
         try:
             pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True,
-                              max_num_fields=10, errors="strict")
+                              max_num_fields=11, errors="strict")
         except ValueError:
             raise InvalidQuery() from None
         query = dict(pairs)

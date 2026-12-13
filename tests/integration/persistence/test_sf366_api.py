@@ -70,7 +70,9 @@ def committed():
             with engine.begin() as conn:
                 for table in (outcomes, decisions, studies):
                     conn.execute(table.delete().where(table.c.study_id == sid))
-                conn.execute(qualifications.delete().where(qualifications.c.qualification_id == qid))
+                conn.execute(qualifications.delete().where(
+                    qualifications.c.qualification_id == qid,
+                ))
         engine.dispose()
 
 

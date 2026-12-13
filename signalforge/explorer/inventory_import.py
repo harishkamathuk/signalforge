@@ -3,7 +3,6 @@
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
@@ -176,10 +175,7 @@ def publish_inventory(
     return sid, created
 
 
-T = TypeVar("T")
-
-
-def read_admitted_projection(
+def read_admitted_projection[T](
     connection: Connection, study_id: str, store: ArtifactStore, case: str,
     render: Callable[[Projection, int, StudyProvenance], T],
 ) -> T:
