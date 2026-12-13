@@ -1,0 +1,57 @@
+# SignalForge Backtest Atlas
+
+Atlas is the research workstation frontend within the
+SignalForge monorepo, located at `apps/backtest-atlas/`.
+
+The application uses React, TypeScript, Vite and Tailwind,
+with deterministic fictional research fixtures.
+
+Atlas currently operates independently of the SignalForge
+backend. No authentic research data, external APIs,
+database connections or authentication are required.
+
+The application was originally developed with
+[Lovable](https://lovable.dev).
+
+## Repository architecture
+
+Atlas retains its own dependencies, lockfiles, build,
+testing and runtime configuration.
+
+The existing Backtest Explorer remains a separate
+application at `apps/backtest-explorer/`.
+
+Backend integration and legacy application retirement
+are separately governed work items, outside the scope
+of repository consolidation.
+
+## Development
+
+Use Node.js 22.23.5 and Bun 1.4.5, matching the initial successful locked install and build in Atlas CI. Keep the committed lockfile and supply-chain settings unchanged.
+
+```sh
+bun install --frozen-lockfile
+bun run build
+bunx --no-install tsc --noEmit
+bun run lint
+bun run test
+bun run dev
+```
+
+Open the local URL printed by Vite. Check decision search/filter/sort, previous/next, all four scenarios, legacy URLs such as `/?case=S01&profile=ADVERSE&path=OLHC`, the unavailable local study, empty results, chart controls and desktop/mobile layouts. No historical research data or credentials are needed. All five workstation pages are available in the fictional local workspace. Record exact commit and command outputs before independent review.
+
+### Browser verification
+
+Atlas CI runs the isolated Playwright 1.56.1 Chromium suite in `tests/browser` against the generated Nitro Cloudflare worker after the production build, using isolated Wrangler 4.50.0 in local-only mode with bundling disabled. The application dependency manifest and lockfile are unchanged. Screenshots, HTML report and failure traces are retained in the `atlas-browser-evidence` Actions artifact for 14 days. This is real browser evidence, not a deployed Lovable test.
+
+Selection policy: retain the requested visible decision; otherwise use the first result in the current sort order; empty results remove the decision parameter. Legacy case links are canonicalized to decision IDs. Inventory filtering and chart inspection scenarios are independent. The 24 records are synthetic repetitions of three authored templates, not research observations.
+
+The generic `vite preview` command is incompatible with the generated Nitro worker output (missing `dist/server/server.js`). Browser CI instead invokes Wrangler with `.output/server/wrangler.json`, `--local --no-bundle`, and loopback binding. No deployment or Cloudflare credentials are required. The isolated runner uses its committed npm manifest and package-lock.json with npm ci --ignore-scripts; direct versions remain unchanged. The lock was generated with Node 22.23.5/npm 10.9.9. Playwright installs the pinned Chromium distribution separately; OS packages and runner images are not locked by npm. Chart fault tests exercise initialization, runtime resize/crosshair exceptions, retry and stale callback cleanup at the library boundary.
+
+### Overview and study browsing
+
+The `/overview` and `/studies` pages share the existing study query and workstation shell. Study selection remains in URL search parameters across navigation; `/` remains the decision-browser entry. Ready fictional studies display fixture metadata and provenance; unavailable authentic studies show unavailable fields rather than zero or substituted fixtures. Aggregate performance metrics remain unavailable. Build before type-checking to regenerate the TanStack file-route tree using the existing Vite plugin. No generated files are edited manually.
+
+### Scenario analysis and diagnostics
+
+The `/scenario-analysis` page compares scenario-specific lifecycle and outcome counts, explicitly labels outcome-reason disagreement, and links individual fixture records to Trading Decisions. Repeated templates are not independent observations. Aggregate performance values remain unavailable. The `/diagnostics` page exposes existing provider-wide availability and separate selected-study readiness. Missing, withheld and unavailable values retain their reasons. No authentic data, external requests, or new execution semantics are introduced.
