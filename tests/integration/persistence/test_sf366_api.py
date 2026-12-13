@@ -6,7 +6,7 @@ import secrets
 import shutil
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import urlencode
@@ -17,9 +17,11 @@ from sqlalchemy.engine import make_url
 
 from signalforge.explorer.artifact import Registration, metadata, read_private
 from signalforge.explorer.contracts import IS_END, IS_START
-from signalforge.explorer.inventory_import import authority_identity
+from signalforge.explorer.inventory_import import authority_identity, require_current_qualification
 from signalforge.explorer.scope import LANES
 from signalforge.persistence.research_inventory import (
+    _digest,
+    _load,
     _publish_projection,
     import_fictional_projection,
     invalidate_qualification,
@@ -78,21 +80,27 @@ def committed():
 
 def test_actual_entry_browse_filter_page_and_revoke(committed):
     engine, url, sid, qid, keys = committed
-    proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "scripts/sf366_research_api.py"),
-         "--alias", "fixture-study", "--fictional-study-id", sid,
-         "--confirm-local-readiness"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        env={**os.environ, "SF366_DATABASE_URL": url, "SF366_API_TOKEN": TOKEN},
-    )
-    try:
+    processes = []
+
+    def launch():
         import select
 
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "scripts/sf366_research_api.py"),
+             "--alias", "fixture-study", "--fictional-study-id", sid,
+             "--confirm-local-readiness"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env={**os.environ, "SF366_DATABASE_URL": url, "SF366_API_TOKEN": TOKEN},
+        )
+        processes.append(proc)
         assert proc.stdout is not None
         assert select.select([proc.stdout], [], [], 20)[0], "API startup timeout"
         line = proc.stdout.readline().strip()
         assert line.startswith("SF366_LISTENING "), line
-        port = int(line.split()[1])
+        return proc, int(line.split()[1])
+
+    try:
+        proc, port = launch()
 
         def get(path, status=200, token=TOKEN, method="GET", headers=None):
             connection = HTTPConnection("127.0.0.1", port, timeout=20)
@@ -149,10 +157,53 @@ def test_actual_entry_browse_filter_page_and_revoke(committed):
         get(route, 404, token="invalid")
         get(route, 404, headers={"Origin": "https://example.invalid"})
         get(route, 405, method="POST")
+        # A prior process's token must fail even with the same valid projection.
+        old_page = route + "?sort=oldest&limit=1&" + urlencode({
+            "offset": first["next_offset"], "continuation": first["continuation"],
+        })
+        proc.terminate()
+        proc.communicate(timeout=20)
+        proc, port = launch()
+        assert get(old_page, 400)["code"] == "INVALID_QUERY"
+
+        def next_page(page):
+            return route + "?sort=oldest&limit=1&" + urlencode({
+                "offset": page["next_offset"], "continuation": page["continuation"],
+            })
+
+        fresh = get(route + "?sort=oldest&limit=1")
+        assert get(next_page(fresh))["decisions"][0]["decision_id"] == keys[1]
+        # Change only a disposable fictional projection, preserving membership,
+        # count and integrity. An old token must fail even when reads still work.
+        with engine.begin() as conn:
+            rows, count, _, _ = _load(conn, sid)
+            changed = tuple(
+                (key, path, profile, "STOP")
+                if (key, path, profile) == (keys[0], "BTC_OHLC_PATH_V1", "ADVERSE_RAW")
+                else (key, path, profile, category)
+                for key, path, profile, category in rows
+            )
+            assert changed != rows
+            conn.execute(outcomes.update().where(
+                outcomes.c.study_id == sid,
+                outcomes.c.decision_end == datetime.fromisoformat(keys[0]),
+                outcomes.c.path == "BTC_OHLC_PATH_V1",
+                outcomes.c.profile == "ADVERSE_RAW",
+            ).values(category="STOP"))
+            conn.execute(studies.update().where(studies.c.study_id == sid).values(
+                projection_sha256=_digest(changed),
+            ))
+            assert _load(conn, sid)[:2] == (changed, count)
+        assert get(next_page(fresh), 400)["code"] == "INVALID_QUERY"
+        current = get(route + "?sort=oldest&limit=1")
+        assert current["decisions"][0]["scenarios"][0]["category"] == "STOP"
+        assert get(next_page(current))["decisions"][0]["decision_id"] == keys[1]
+
         # Committed corruption must deny all data routes, not become empty.
         with engine.begin() as conn:
             conn.execute(outcomes.delete().where(
-                outcomes.c.study_id == sid, outcomes.c.decision_end == keys[0],
+                outcomes.c.study_id == sid,
+                outcomes.c.decision_end == datetime.fromisoformat(keys[0]),
                 outcomes.c.path == "BTC_OHLC_PATH_V1",
             ))
         for path in ("/v1/status", "/v1/studies", PREFIX + "/inventory", route):
@@ -161,12 +212,15 @@ def test_actual_entry_browse_filter_page_and_revoke(committed):
             invalidate_qualification(conn, qid)
         get(route + "/" + keys[1], 503)
     finally:
-        proc.terminate()
-        proc.communicate(timeout=20)
+        for proc in processes:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.communicate(timeout=20)
 
 
+@pytest.mark.parametrize("invalidation", ["file", "database"])
 def test_actual_entry_authentic_boundary_with_invented_provenance(
-    committed, tmp_path, monkeypatch,
+    committed, tmp_path, monkeypatch, invalidation,
 ):
     # Use the existing real fictional artifact creator; only the persisted
     # research identity is invented, never admit or read authentic evidence.
@@ -238,7 +292,21 @@ def test_actual_entry_authentic_boundary_with_invented_provenance(
         assert catalog["studies"][0]["unique_actionable"] == 1
         assert request(PREFIX + "/decisions/" + keys[0], 200)["decision"]["scenarios"]
         assert request(PREFIX + "/inventory", 200)["inventory"]["unique_actionable"] == 1
-        store.set_status("case", permission="ACTIVE", qualification="INVALID")
+        assert request(PREFIX + "/decisions", 200)["total"] == 1
+        if invalidation == "file":
+            store.set_status("case", permission="ACTIVE", qualification="INVALID")
+        else:
+            # Isolate database denial: keep the canonical file authority valid
+            # and the committed projection unchanged.
+            require_current_qualification(store, "case", provenance.qualification_id)
+            with engine.begin() as conn:
+                assert _load(conn, sid)[:2] == (rows, 1)
+                invalidate_qualification(conn, provenance.qualification_id)
+            require_current_qualification(store, "case", provenance.qualification_id)
+            with engine.connect() as conn:
+                assert conn.scalar(sa.select(studies.c.projection_sha256).where(
+                    studies.c.study_id == sid,
+                )) == _digest(rows)
         for route in ("/v1/status", "/v1/studies", PREFIX + "/inventory",
                       PREFIX + "/decisions", PREFIX + "/decisions/" + keys[0]):
             assert request(route, 503)["code"] == "EVIDENCE_UNAVAILABLE"
