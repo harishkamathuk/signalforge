@@ -18,6 +18,12 @@ current package version and branch conventions are described in the
   remains gated by local database readiness ([SF-365](https://github.com/harishkamathuk/signalforge/issues/365),
   [SF-369](https://github.com/harishkamathuk/signalforge/issues/369)).
 
+- Standalone versioned loopback Research API for one registered IS study,
+  with read-only categorical inventory, decision browsing and detail, and
+  qualification-aware denial. Fictional engineering and Atlas wire-contract
+  acceptance do not establish authentic deployment readiness
+  ([SF-366](https://github.com/harishkamathuk/signalforge/issues/366)).
+
 ## Maintenance convention
 
 For future material changes, add a concise entry to Unreleased in the same
