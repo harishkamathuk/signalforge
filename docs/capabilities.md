@@ -89,11 +89,28 @@ remain separately governed.
 Restricted operator implementation, accepted against fictional integration evidence.
 SF-365 imports the existing qualified IS categorical cohort into PostgreSQL,
 with immutable provenance, canonical qualification authority and recoverable
-publication. Authentic migration has not yet been demonstrated; applicable
-[SF-369 readiness](https://github.com/harishkamathuk/signalforge/issues/369) is required.
-No financial outcomes, new historical execution or general query API are provided.
+publication. Initial authentic owner-local import and reconciliation succeeded
+([owner-reported evidence](https://github.com/harishkamathuk/signalforge/issues/365#issuecomment-7662054593));
+SF-365 is closed. This is not direct independent host verification or proof
+of authentic rebuild/restore readiness. Remaining
+[SF-369 operations](https://github.com/harishkamathuk/signalforge/issues/369)
+and SF-366 LOCAL API integration remain separately gated.
+The importer itself provides no financial outcomes or new historical execution.
 See the [local inventory recovery contract](engineering/sf365-inventory-recovery.md)
 and [independent acceptance](https://github.com/harishkamathuk/signalforge/pull/370#pullrequestreview-6315541608).
+
+### Standalone research query API
+
+Restricted operator implementation; categorical v1 contract accepted against
+fictional PostgreSQL integration evidence. One registered IS study per process,
+with read-only inventory, decision browsing and detail, independent scenario
+categories and qualification-aware denial. No chart retrieval, economics,
+original evidence reads or new historical execution. Authentic deployment
+and restricted-reader integration remain separate LOCAL acceptance gates.
+
+Evidence: [SF-366 contract](engineering/sf366-research-api-v1.md),
+[independent engineering acceptance](https://github.com/harishkamathuk/signalforge/pull/375#pullrequestreview-6320106016)
+and [Atlas wire acceptance](https://github.com/harishkamathuk/signalforge/pull/375#issuecomment-7673663138).
 
 ### Live broker order execution
 

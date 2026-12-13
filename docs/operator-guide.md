@@ -13,6 +13,16 @@ The restricted SF-365 importer and recovery workflow is documented in the
 It is not a trading session or a new backtest. Do not perform an authentic
 import until applicable SF-369 readiness and owner-local authority are established.
 
+## Standalone research query API (separate from PAPER)
+
+The [SF-366 versioned contract](engineering/sf366-research-api-v1.md) describes
+standalone loopback startup, private server-side credentials, study identity,
+read-only operations and fail-closed qualification checks. Fictional acceptance
+is not authentic deployment readiness. Use a restricted reader and canonical
+local authority only after applicable LOCAL prerequisites and owner authority
+are established. Atlas integration is separately governed by SF-335; never
+expose credentials or private research to a browser bundle or hosted service.
+
 ## Before the session
 
 Operate only within the approved session and access arrangements. The current

@@ -22,9 +22,11 @@ class _Server(ThreadingHTTPServer):
     block_on_close = False
     request_queue_size = 4
 
-    def __init__(self, service: ViewService, token: str,
-                 observe: Callable[[str, int], None] | None = None) -> None:
+    def __init__(self, service: ViewService | None, token: str,
+                 observe: Callable[[str, int], None] | None = None,
+                 research: Callable[[str], tuple[int, bytes]] | None = None) -> None:
         self.observe = observe
+        self.research = research
         self.service = service
         self.token = token
         self.slots = threading.BoundedSemaphore(4)
@@ -91,8 +93,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(server, _Server):
             self._reply(503)
             return
-        if (self.path not in ("/v1/view", "/v1/ready")
-                or self.requestline.split(" ")[1:2] != [self.path]
+        if (self.requestline.split(" ")[1:2] != [self.path]
                 or len(self.headers.get_all("Host", [])) != 1
                 or len(self.headers.get_all("Authorization", [])) != 1
                 or self.headers.get("Origin") is not None
@@ -103,10 +104,26 @@ class _Handler(BaseHTTPRequestHandler):
                                            ("Bearer " + server.token).encode())):
             self._reply(404)
             return
+        if server.research is not None and self.path not in ("/v1/view", "/v1/ready"):
+            try:
+                status, payload = server.research(self.path)
+                if not 0 < len(payload) <= 256 * 1024:
+                    raise ValueError()
+            except Exception:
+                self._reply(503)
+                return
+            self._reply(status, payload)
+            return
+        if self.path not in ("/v1/view", "/v1/ready"):
+            self._reply(404)
+            return
         if self.path == "/v1/ready":
             self._reply(200, b'{"schema":"sf335-backend-ready-v1"}')
             return
         try:
+            if server.service is None:
+                self._reply(404)
+                return
             payload, ttl = server.service.get_snapshot()
             if not 0 < len(payload) <= 256 * 1024 or not 0 < ttl <= 15_000:
                 self._reply(503)
@@ -127,9 +144,10 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def bind_local_server(
-    service: ViewService, token: str, observe: Callable[[str, int], None] | None = None,
+    service: ViewService | None, token: str, observe: Callable[[str, int], None] | None = None,
+    *, research: Callable[[str], tuple[int, bytes]] | None = None,
 ) -> ThreadingHTTPServer:
     """Bind only loopback; no original paths or arbitrary request selection."""
     if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
         raise ValueError("SF335_EVIDENCE_UNAVAILABLE")
-    return _Server(service, token, observe)
+    return _Server(service, token, observe, research)
