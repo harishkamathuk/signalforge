@@ -90,7 +90,7 @@ Restricted operator implementation, accepted against fictional integration evide
 SF-365 imports the existing qualified IS categorical cohort into PostgreSQL,
 with immutable provenance, canonical qualification authority and recoverable
 publication. Initial authentic owner-local import and reconciliation succeeded
-on 13 December 2026 ([owner-reported evidence](https://github.com/harishkamathuk/signalforge/issues/365#issuecomment-7662054593));
+([owner-reported evidence](https://github.com/harishkamathuk/signalforge/issues/365#issuecomment-7662054593));
 SF-365 is closed. This is not direct independent host verification or proof
 of authentic rebuild/restore readiness. Remaining
 [SF-369 operations](https://github.com/harishkamathuk/signalforge/issues/369)
