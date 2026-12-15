@@ -6,6 +6,10 @@ This document identifies selected third-party components and records their appli
 
 Atlas uses shadcn/ui components. The upstream MIT copyright and permission notice is retained in `licenses/shadcn-ui-LICENSE.txt` ([upstream licence](https://github.com/shadcn-ui/ui/blob/main/LICENSE.md), see note below). The historical component registry revision is not established. The licence was retrieved from the upstream main branch; the licence blob SHA `fad4d887a681dd49233e5ed01ee2c7a1513089a0` identifies the licence blob, not a repository commit.
 
+For source redistribution, the available basis is the application's shadcn registry configuration (`components.json`), the shadcn-style component wrappers in `src/components/ui/`, and the retained upstream MIT notice. That notice expressly permits copying, modification, publication and distribution, provided its copyright and permission notice accompany copies or substantial portions. Retain the licence file with these sources. The project owner has confirmed ownership of application-specific code. Together these support a reasonable source redistribution basis; they do not establish an exact historical registry revision or comprehensive legal clearance.
+
+The bounded incorporated-source review identified no specific additional copied material with unsupported redistribution permission. Component imports reference separately managed dependencies; this conclusion does not certify redistribution of dependency packages or compiled bundles, or select a licence for the application as a whole.
+
 ## Charting
 
 TradingView Lightweight Charts 5.3.0 is supplied under Apache-2.0. The installed licence is retained in `licenses/lightweight-charts-LICENSE.txt`; the [version-pinned upstream notice](https://github.com/tradingview/lightweight-charts/blob/v5.3.0/NOTICE) is retained in `licenses/lightweight-charts-NOTICE.txt`.

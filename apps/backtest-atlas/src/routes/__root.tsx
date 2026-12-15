@@ -83,12 +83,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "SignalForge — Backtest Explorer" },
       { name: "description", content: "Fictional research prototype for inspecting modeled trading decisions." },
-      { name: "author", content: "Lovable" },
+      { name: "author", content: "SignalForge" },
       { property: "og:title", content: "SignalForge — Backtest Explorer" },
       { property: "og:description", content: "Fictional research prototype for inspecting modeled trading decisions." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:site", content: "@Lovable" },
     ],
     links: [
       {
