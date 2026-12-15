@@ -1,4 +1,36 @@
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const chartNotice = readFileSync(`${process.env.ATLAS_ROOT}/licenses/lightweight-charts-NOTICE.txt`, 'utf8');
+
+for (const viewport of [{ width: 1440, height: 1000 }, { width: 375, height: 812 }]) {
+  test(`chart attribution is readable and linked at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto('/');
+    await expectChart(page);
+    const notice = page.getByLabel('Chart attribution');
+    await expect(notice).toHaveText(chartNotice);
+    await notice.scrollIntoViewIfNeeded();
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    const layout = await notice.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      return { left: bounds.left, right: bounds.right, width: innerWidth,
+        fits: element.scrollWidth <= element.clientWidth,
+        fontSize: parseFloat(getComputedStyle(element).fontSize) };
+    });
+    expect(layout.left).toBeGreaterThanOrEqual(0);
+    expect(layout.right).toBeLessThanOrEqual(layout.width);
+    expect(layout.fits).toBe(true);
+    expect(layout.fontSize).toBeGreaterThanOrEqual(12);
+    const link = chart(page).getByRole('link', { name: /TradingView/i });
+    await expect(link).toHaveAttribute('href', /^https:\/\/www\.tradingview\.com\//);
+    await link.scrollIntoViewIfNeeded();
+    await expect(link).toBeInViewport({ ratio: 1 });
+    await link.click({ trial: true });
+    await link.focus();
+    await expect(link).toBeFocused();
+  });
+}
 
 const rows = (page) => page.getByRole('button', { name: /^Select decision / });
 const detail = (page, id) => page.getByRole('article', { name: `Decision ${id} detail` });

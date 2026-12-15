@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { PROFILE_LABEL } from '@/signalforge/data';
 import type { FictionalCase, ScenarioOutcome } from '@/signalforge/types';
 import { PriceLevelSummary } from './PriceLevelSummary';
+import chartNotice from '../../../licenses/lightweight-charts-NOTICE.txt?raw';
 
 // Convert semantic OKLCH tokens to canvas-compatible RGB; chart and UI share one theme.
 function chartColors(element: HTMLElement) {
@@ -114,6 +115,7 @@ export function ScenarioPriceChart({ fcase, outcome }: { fcase: FictionalCase; o
       <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Fit all candles" aria-label="Fit all candles" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><Maximize2 className="size-3.5" /></Button><Button variant={crosshair ? 'secondary' : 'ghost'} size="icon" className="size-7" aria-label="Toggle crosshair" title="Toggle crosshair" aria-pressed={crosshair} onClick={() => setCrosshair(!crosshair)}><Crosshair className="size-3.5" /></Button></div></div>
     <div className="h-5 px-4 font-mono text-[9px] text-muted-foreground">{candleInfo || 'Fictional OHLCV · UTC · volume in BTC'}</div>
     <div ref={container} className="price-canvas w-full" data-testid="price-chart" />
+    <p aria-label="Chart attribution" className="whitespace-pre-line break-words px-4 py-2 text-xs text-muted-foreground">{chartNotice}</p>
     {error && <div role="alert" className="flex items-center justify-center gap-3 p-4 text-sm text-negative">{error}<Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry chart</Button></div>}
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-[9px] text-muted-foreground" aria-label="Chart legend">{[['Signal interval', 'bg-signal'], ['Raw trigger', 'bg-pending'], ['Modeled entry', 'bg-foreground'], ['Stop', 'bg-negative'], ['Target', 'bg-positive']].map(([label, color]) => <span key={label} className="flex items-center gap-1.5"><span className={`h-0.5 w-3 ${color ?? ''}`} />{label}</span>)}<span className="ml-auto">Intraminute ordering assumed</span></div>
     <PriceLevelSummary outcome={outcome} decision={fcase.decision} />
