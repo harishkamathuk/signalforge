@@ -33,7 +33,7 @@ describe('accepted SF366 categorical wire', () => {
     expect(decode(target(detailPath.replace('00:05', '00:10')), d)).toBeNull();
     const first = d.decision.scenarios[0];
     if (!first) throw new Error('Missing lane');
-    expect(decode(target(detailPath), { ...d, decision: { ...d.decision, scenarios: Array(4).fill(first) } })).toBeNull();
+    expect(decode(target(detailPath), { ...d, decision: { ...d.decision, scenarios: [first, first, first, first] } })).toBeNull();
     expect(decode(target(detailPath), { ...d, decision: { ...d.decision, scenarios: [{ ...first, membership: 'BLOCKED' }, ...d.decision.scenarios.slice(1)] } })).toBeNull();
     const split = '2026-07-01T00:00:00+00:00';
     expect(decode(target('/v1/studies/fixture-study/decisions/' + split), {

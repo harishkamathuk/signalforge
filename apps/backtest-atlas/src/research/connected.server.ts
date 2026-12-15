@@ -42,7 +42,10 @@ export async function connectedResearch(request: Request, env: unknown): Promise
     const target = parseTarget(url.pathname.slice(prefix.length) + url.search);
     if (!target) return deny('INVALID_QUERY', 400);
     const binding = configSchema.safeParse(env);
-    const config = binding.success ? binding : configSchema.safeParse(
+    const explicit = typeof env === 'object' && env !== null && (
+      'SF335_CONNECTED_MODE' in env || 'SF335_CONNECTED_API_ORIGIN' in env || 'SF335_CONNECTED_API_TOKEN' in env
+    );
+    const config = binding.success || explicit ? binding : configSchema.safeParse(
       typeof process === 'undefined' ? undefined : process.env,
     );
     if (!config.success) return deny('DISCONNECTED', 503);

@@ -35,6 +35,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
         return;
       }
       setActive(true);
+      setNotice(previous => previous === 'Disconnected. Reconnect and refresh.' ? '' : previous);
       refresh();
     };
     const offline = () => {

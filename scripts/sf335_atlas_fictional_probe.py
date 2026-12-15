@@ -218,7 +218,9 @@ def run(runner):
             with engine.begin() as conn:
                 for table in (outcomes, decisions, studies):
                     conn.execute(table.delete().where(table.c.study_id == sid))
-                conn.execute(qualifications.delete().where(qualifications.c.qualification_id == qid))
+                conn.execute(qualifications.delete().where(
+                    qualifications.c.qualification_id == qid,
+                ))
                 conn.execute(sa.text(f"REVOKE SELECT ON {TABLES} FROM {ROLE}"))
                 conn.execute(sa.text(f"REVOKE USAGE ON SCHEMA public FROM {ROLE}"))
                 conn.execute(sa.text(f"DROP ROLE {ROLE}"))

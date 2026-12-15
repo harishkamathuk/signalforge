@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { categories, laneLabel, paths, profiles } from '@/research/connected-contract';
 import { type ConnectedRequest, type ConnectedSnapshot, type FailureCode } from '@/research/connected-client';
 import { useConnectedWorkspace } from '@/research/use-connected-workspace';
@@ -34,7 +34,7 @@ export function ConnectedEntry() {
   return initial ? <ConnectedWorkspace initial={initial} /> : <ConnectedFrame><p role="status">Connecting…</p></ConnectedFrame>;
 }
 
-function ConnectedFrame({ children }: { children: React.ReactNode }) {
+function ConnectedFrame({ children }: { children: ReactNode }) {
   return <main className="dark min-h-screen bg-background text-foreground p-4 lg:p-7">
     <header className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b pb-4">
       <div><h1 className="text-2xl font-semibold">SignalForge — Backtest Atlas</h1>

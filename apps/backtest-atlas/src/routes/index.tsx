@@ -1,5 +1,5 @@
 import { Suspense, useEffect } from 'react';
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useLocation } from '@tanstack/react-router';
 import { z } from 'zod';
 import { ConnectedEntry } from '@/components/workstation/ConnectedWorkspace';
 import { WorkspaceShell } from '@/components/workstation/WorkspaceShell';
@@ -39,7 +39,8 @@ export const Route = createFileRoute('/')({
 
 function Atlas() {
   const search = Route.useSearch();
-  if (search.mode === 'connected-fictional') return <ConnectedEntry key={(search.study ?? '') + '/' + (search.decision ?? '')} />;
+  const searchStr = useLocation({ select: location => location.searchStr });
+  if (search.mode === 'connected-fictional') return <ConnectedEntry key={searchStr} />;
   if (search.mode !== undefined && search.mode !== 'fixture') return <main className="p-6"><p role="alert">Unsupported research mode. No data is displayed.</p><a href="/">Switch to fixture mode</a></main>;
   return <Suspense fallback={<p role="status" className="p-6">Loading fictional workspace…</p>}><DecisionBrowser /></Suspense>;
 }
