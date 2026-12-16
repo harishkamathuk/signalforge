@@ -48,7 +48,6 @@ from signalforge.persistence.research_models import (
     qualifications,
     studies,
 )
-
 from signalforge.persistence.research_provenance import StudyProvenance
 from signalforge.research.scenario_execution import ScenarioAssumptionSet
 
@@ -327,7 +326,8 @@ def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False):
         "matrix_sha256": source.matrix_sha256, "strategy_id": strategy["id"],
         "strategy_version": strategy["version"], "config_hash": strategy["config_hash"],
         "engine_calculation_version": strategy["engine_calculation_version"],
-        "producer_revision": source.producer_revision, "verifier_revision": source.verifier_revision,
+        "producer_revision": source.producer_revision,
+        "verifier_revision": source.verifier_revision,
         "is_start": selection.is_start, "is_end": selection.is_end, "lanes": originals,
     })
     expected_view = view.model_dump(exclude={
@@ -417,7 +417,9 @@ def test_sf367_registered_wrong_calculation_denied(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("fault", ["ack_lost", "not_committed", "postcommit"])
-def test_sf367_cli_uncertain_commit_and_fresh_reconciliation(registered, monkeypatch, capsys, fault):
+def test_sf367_cli_uncertain_commit_and_fresh_reconciliation(
+    registered, monkeypatch, capsys, fault,
+):
     engine, store, identity, key, _, view, source = registered
     sid = identity.study_id()
     monkeypatch.setenv("SF367_DATABASE_URL", os.environ["DATABASE_URL"])
