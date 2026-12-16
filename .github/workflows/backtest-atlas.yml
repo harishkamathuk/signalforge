@@ -13,7 +13,21 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: signalforge_test
+          POSTGRES_USER: signalforge
+          POSTGRES_PASSWORD: signalforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U signalforge -d signalforge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: apps/backtest-atlas
@@ -92,6 +106,43 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/atlas-browser"
           node node_modules/@playwright/test/cli.js test --config playwright.config.mjs
+      - name: Set up Python for disposable connected proof
+        if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Actual fictional PostgreSQL to Atlas production browser proof
+        if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          DATABASE_URL: postgresql+psycopg://signalforge:signalforge@localhost:5432/signalforge_test
+          SIGNALFORGE_DESTRUCTIVE_MIGRATION_TESTS: "1"
+          ATLAS_ROOT: ${{ github.workspace }}/apps/backtest-atlas
+          ATLAS_WRANGLER: ${{ runner.temp }}/atlas-browser/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: 'false'
+          CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false'
+        run: |
+          python -m pip install -e '.[dev,research]'
+          alembic upgrade head
+          python - <<'PY'
+          import os
+          import sqlalchemy as sa
+          engine = sa.create_engine(os.environ["DATABASE_URL"])
+          with engine.begin() as conn:
+              assert conn.execute(sa.text("SELECT current_database(), current_user")).one() == (
+                  "signalforge_test", "signalforge",
+              )
+              assert conn.scalar(sa.text(
+                  "SELECT description FROM pg_shdescription WHERE objoid = "
+                  "(SELECT oid FROM pg_database WHERE datname = current_database()) "
+                  "AND classoid = 'pg_database'::regclass"
+              )) is None
+              conn.execute(sa.text(
+                  "COMMENT ON DATABASE signalforge_test IS 'signalforge:disposable-migration-tests:v1'"
+              ))
+          PY
+          python -m scripts.sf335_atlas_fictional_probe run --runner "$RUNNER_TEMP/atlas-browser"
       - name: Retain browser evidence
         if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

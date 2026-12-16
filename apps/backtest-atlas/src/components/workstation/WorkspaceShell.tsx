@@ -52,7 +52,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           </select><ChevronDown className="pointer-events-none absolute right-2 size-3 text-muted-foreground" /></label></div>
         </header>
         {children}
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3 text-[10px] text-muted-foreground lg:px-7"><span className="flex items-center gap-1.5"><ShieldCheck className="size-3" /> Fictional development data · not historical research</span><Link to="/diagnostics" search={{ study: studyId }} className="flex items-center gap-1">Data provenance <ArrowUpRight className="size-3" /></Link></footer>
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3 text-[10px] text-muted-foreground lg:px-7"><span className="flex items-center gap-1.5"><ShieldCheck className="size-3" /> Fictional development data · not historical research</span><a href="/?mode=connected-fictional" className="text-primary">Connected fictional research</a><Link to="/diagnostics" search={{ study: studyId }} className="flex items-center gap-1">Data provenance <ArrowUpRight className="size-3" /></Link></footer>
       </div>
     </div>
   );

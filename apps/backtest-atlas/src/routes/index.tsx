@@ -1,6 +1,7 @@
 import { Suspense, useEffect } from 'react';
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useLocation } from '@tanstack/react-router';
 import { z } from 'zod';
+import { ConnectedEntry } from '@/components/workstation/ConnectedWorkspace';
 import { WorkspaceShell } from '@/components/workstation/WorkspaceShell';
 import { DecisionList, type BrowserFilters } from '@/components/workstation/DecisionList';
 import { DecisionDetail } from '@/components/workstation/DecisionDetail';
@@ -13,6 +14,7 @@ import { parseSelection } from '@/signalforge/selection';
 // Ignore malformed or non-string URL selections instead of sending the route to its error boundary.
 const optionalString = z.string().optional().catch(undefined);
 const searchSchema = z.object({
+  mode: z.unknown().optional(),
   study: optionalString,
   decision: optionalString,
   scenario: optionalString,
@@ -29,13 +31,17 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute('/')({
   validateSearch: searchSchema,
-  loaderDeps: ({ search }) => ({ studyId: resolveStudy(search.study) }),
-  loader: ({ context, deps }) => context.queryClient.ensureQueryData(workspaceQuery(deps.studyId)),
+  loaderDeps: ({ search }) => ({ studyId: resolveStudy(search.study), fixture: search.mode === undefined || search.mode === 'fixture' }),
+  loader: ({ context, deps }) => deps.fixture ? context.queryClient.ensureQueryData(workspaceQuery(deps.studyId)) : undefined,
   head: () => ({ meta: [{ title: 'SignalForge — Backtest Atlas' }] }),
   component: Atlas,
 });
 
 function Atlas() {
+  const search = Route.useSearch();
+  const searchStr = useLocation({ select: location => location.searchStr });
+  if (search.mode === 'connected-fictional') return <ConnectedEntry key={searchStr} />;
+  if (search.mode !== undefined && search.mode !== 'fixture') return <main className="p-6"><p role="alert">Unsupported research mode. No data is displayed.</p><a href="/">Switch to fixture mode</a></main>;
   return <Suspense fallback={<p role="status" className="p-6">Loading fictional workspace…</p>}><DecisionBrowser /></Suspense>;
 }
 
