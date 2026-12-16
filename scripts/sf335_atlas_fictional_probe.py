@@ -28,7 +28,12 @@ from signalforge.persistence.research_models import decisions, outcomes, qualifi
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLE = "sf335_fixture_reader"
-TABLES = "research_qualifications, research_studies, research_decisions, research_outcomes"
+# The v2 reader must distinguish a missing chart from partial persistence
+# even for this categorical fixture. Keep grants and teardown symmetric.
+TABLES = (
+    "research_qualifications, research_studies, research_decisions, research_outcomes, "
+    "research_charts, research_chart_lanes, research_chart_candles"
+)
 FIRST = (IS_START + timedelta(minutes=5)).isoformat()
 SECOND = (IS_START + timedelta(minutes=10)).isoformat()
 
