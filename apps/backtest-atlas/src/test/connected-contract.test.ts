@@ -40,6 +40,18 @@ describe('accepted SF366 categorical wire', () => {
       ...d, decision: { ...d.decision, decision_id: split, decision_end_utc: split },
     })).toBeNull();
   });
+  it('preserves unsupported as a distinct created category, never a completed result', () => {
+    const d = detail();
+    const candidate = {
+      ...d, decision: { ...d.decision, scenarios: d.decision.scenarios.map((s, i) =>
+        i === 0 ? { ...s, category: 'UNSUPPORTED' } : s) },
+    };
+    const decoded = decode(target(detailPath), candidate);
+    expect(decoded?.kind).toBe('detail');
+    if (decoded?.kind !== 'detail') throw new Error('Unsupported detail denied');
+    expect(decoded.value.decision.scenarios[0]?.category).toBe('UNSUPPORTED');
+    expect(decoded.value.decision.scenarios[0]?.membership).toBe('CREATED');
+  });
   it('keeps literal detail identity and encodes query plus; rejects unapproved operations', () => {
     expect(canonicalDecision('2025-10-31T00:05:00Z')).toBe(false);
     expect(canonicalDecision('2025-10-31T00:06:00+00:00')).toBe(false);

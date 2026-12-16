@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timedelta
+from http.client import HTTPConnection
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -118,7 +119,30 @@ def launch_api(reader_url, sid, token):
         line = proc.stdout.readline().strip()
         if not re.fullmatch(r"SF366_LISTENING [0-9]+", line):
             raise RuntimeError("SF366 startup denied")
-        return proc, int(line.split()[1])
+        port = int(line.split()[1])
+        for operation in ("ready", "status"):
+            connection = HTTPConnection("127.0.0.1", port, timeout=20)
+            try:
+                connection.request("GET", "/v1/" + operation, headers={
+                    "Authorization": "Bearer " + token,
+                })
+                response = connection.getresponse()
+                payload = json.loads(response.read())
+                if (response.status != 200 or
+                        response.getheader("Cache-Control") != "no-store, private"):
+                    raise RuntimeError("Direct fictional API preflight denied")
+                expected = (
+                    "sf335-backend-ready-v1" if operation == "ready" else "sf-research-api-v1"
+                )
+                if payload.get("schema") != expected:
+                    raise RuntimeError("Direct fictional API preflight invalid schema")
+                if operation == "status" and (payload.get("data_mode") != "FICTIONAL"
+                                              or payload.get("ready") is not True):
+                    raise RuntimeError("Direct fictional API not ready")
+                print("SF335_DIRECT_API", operation, response.status, flush=True)
+            finally:
+                connection.close()
+        return proc, port
     except BaseException:
         stop(proc)
         raise

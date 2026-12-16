@@ -113,6 +113,10 @@ test('connected workflow: actual database, server, browser, projection change an
   await expect(page.getByRole('alert')).toContainText('Evidence denied');
   await page.goto(exact('2026-07-01T00:05:00+00:00'));
   await expect(page.getByRole('alert')).toContainText('Invalid or unknown');
+  await page.goto('/overview?mode=connected-fictional');
+  await expect(page.getByRole('alert')).toContainText('Unsupported research mode');
+  await page.goto('/?mode=fixture&mode=connected-fictional');
+  await expect(page.getByRole('alert')).toContainText('Unsupported research mode');
   await page.goto('/?mode=authentic');
   await expect(page.getByRole('alert')).toContainText('Unsupported research mode');
   await expect(page.locator('canvas')).toHaveCount(0);

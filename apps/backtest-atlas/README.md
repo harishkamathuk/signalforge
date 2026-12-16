@@ -95,7 +95,9 @@ local Wrangler `.dev.vars` beside the generated server configuration or an
 equivalent server binding. Nitro v3 attaches the Worker bindings to the request
 runtime; the custom SSR entry must not assume the native Worker fetch signature. Do not put credentials in URLs, VITE variables,
 source, CLI arguments, browser storage or logs. No CORS relaxation, arbitrary
-upstream routing or external deployment. The Research API uses its own
+upstream routing or external deployment. Redirect responses are denied without
+following the destination. Non-root fixture pages reject explicit connected or
+unknown modes instead of substituting fixtures. The Research API uses its own
 restricted reader and remains independently runnable.
 
 **Reproducible fictional verification:** the existing Atlas CI builds the
@@ -105,7 +107,7 @@ database marker and test guard. The guarded
 `python -m scripts.sf335_atlas_fictional_probe run --runner <isolated-runner>`
 command (from repository root) requires the same disposable database and
 environment as the Atlas CI step. It imports three fictional common decisions,
-creates a dedicated read-only test role, starts the real SF366 entry, supplies
+creates a dedicated read-only test role, starts the real SF366 entry, verifies its direct readiness, supplies
 private temporary worker bindings, exercises the built browser path, and
 restarts/invalidate-tests the fictional service. It removes only its own
 temporary bindings and test records. The existing isolated runner must have

@@ -18,6 +18,16 @@ const upstreamError = z.strictObject({
   schema: z.literal('sf-research-api-v1'),
   code: z.enum(['INVALID_QUERY', 'EVIDENCE_UNAVAILABLE']),
 });
+// Worker runtimes support manual redirects consistently; never let a bearer
+// follow a redirect to any other origin. Keep any failure diagnostics bounded.
+function upstreamFailure(error: unknown) {
+  const message = error instanceof Error ? error.message : '';
+  if (/redirect/i.test(message)) return 'REDIRECT_POLICY';
+  if (/cache/i.test(message)) return 'CACHE_POLICY';
+  if (/abort|timeout/i.test(message)) return 'TIMEOUT';
+  if (/refused|disallowed|private|network|connect|fetch/i.test(message)) return 'NETWORK';
+  return 'OTHER';
+}
 type ErrorCode = 'INVALID_QUERY' | 'EVIDENCE_UNAVAILABLE' | 'TRANSPORT_DENIED' | 'DISCONNECTED' | 'INVALID_RESPONSE' | 'NOT_CONFIGURED';
 function deny(code: ErrorCode, status: number) {
   return new Response(JSON.stringify({ schema: 'sf335-connected-error-v1', code }), { status, headers });
@@ -53,10 +63,16 @@ export async function connectedResearch(request: Request, env: unknown): Promise
       },
     );
     if (!config.success) return deny('NOT_CONFIGURED', 503);
-    const response = await fetch(config.data.SF335_CONNECTED_API_ORIGIN + target.target, {
-      method: 'GET', headers: { Authorization: 'Bearer ' + config.data.SF335_CONNECTED_API_TOKEN },
-      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20000),
-    });
+    let response: Response;
+    try {
+      response = await fetch(config.data.SF335_CONNECTED_API_ORIGIN + target.target, {
+        method: 'GET', headers: { Authorization: 'Bearer ' + config.data.SF335_CONNECTED_API_TOKEN },
+        cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(20000),
+      });
+    } catch (error) {
+      console.warn('SF335_UPSTREAM_FAILURE', upstreamFailure(error));
+      return deny('DISCONNECTED', 503);
+    }
     if (response.status === 404 || response.status === 405) {
       await response.body?.cancel();
       return deny('TRANSPORT_DENIED', 403);

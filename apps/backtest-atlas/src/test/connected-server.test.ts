@@ -32,7 +32,7 @@ describe('connected server boundary', () => {
     expect(response.headers.get('cache-control')).toBe('no-store, private');
     expect(await response.json()).toEqual(fixture);
     expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:9001' + target.slice('/api/research'.length), expect.objectContaining({
-      headers: { Authorization: 'Bearer ' + token }, redirect: 'error', cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + token }, redirect: 'manual', cache: 'no-store',
     }));
   });
   it('denies cross-origin, wrong host, arbitrary endpoint and missing opt-in before fetch', async () => {
@@ -52,6 +52,17 @@ describe('connected server boundary', () => {
     const body = await response.text();
     expect(body).toBe('{"schema":"sf335-connected-error-v1","code":"INVALID_RESPONSE"}');
     expect(body.includes(token)).toBe(false);
+  });
+  it('rejects redirect responses without forwarding their destination or repeating the bearer', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, {
+      status: 302, headers: { Location: 'https://example.invalid/' + token },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await connectedResearch(request(), config);
+    expect(result.status).toBe(503);
+    expect(result.headers.has('location')).toBe(false);
+    expect((await result.text()).includes(token)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
   it('distinguishes denial from invalid query and disconnect without reflecting errors', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstream({ schema: 'sf-research-api-v1', code: 'EVIDENCE_UNAVAILABLE' }, 503)));

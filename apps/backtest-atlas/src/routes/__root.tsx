@@ -4,6 +4,7 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useLocation,
   HeadContent,
   Scripts,
   type ErrorComponentProps,
@@ -119,7 +120,15 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
-
+  const location = useLocation();
+  const modes = new URLSearchParams(location.searchStr).getAll('mode');
+  // A connected or unknown mode must not silently resolve to a fixture-only
+  // page. Connected categorical research is intentionally scoped to '/'.
+  if (modes.length > 1 || (modes.length === 1 && modes[0] !== 'fixture'
+      && (modes[0] !== 'connected-fictional' || location.pathname !== '/'))) {
+    return <main className="p-6"><p role="alert">Unsupported research mode. No data is displayed.</p>
+      <a href="/">Switch to fixture mode</a></main>;
+  }
   return (
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
