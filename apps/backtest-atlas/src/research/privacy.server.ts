@@ -27,7 +27,7 @@ export async function privateResponse(response: Response) {
   headers.set('Content-Security-Policy', [
     "default-src 'self'", "connect-src 'self'", 'script-src ' + script,
     "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "font-src 'self'",
-    "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'",
+    "worker-src 'none'", "frame-src 'none'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'none'",
   ].join('; '));
   headers.set('Cache-Control', 'no-store, private');
   headers.set('Referrer-Policy', 'no-referrer');

@@ -58,15 +58,18 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   }
   const response = await page.goto('/?' + new URLSearchParams({ mode: 'connected-authentic', study: study_id, decision: decision_id }));
   expect(response.headers()['content-security-policy']).toContain("script-src 'self' 'nonce-");
+  expect(response.headers()['content-security-policy']).toContain("frame-src 'none'");
   expect(response.headers()['referrer-policy']).toBe('no-referrer');
   const html = await response.text();
   const asset = await page.request.get(await page.locator('link[rel=stylesheet]').first().getAttribute('href'));
   expect(asset.headers()['cache-control']).toBe('no-store, private');
   expect(asset.headers()['content-security-policy']).toContain("connect-src 'self'");
+  expect(asset.headers()['content-security-policy']).toContain("frame-src 'none'");
   const api = await page.request.get('/api/research/v2/chart/status', { headers: { 'x-sf335-connected': '1' } });
   expect(api.status()).toBe(403);
   expect(api.headers()['cache-control']).toBe('no-store, private');
   expect(api.headers()['content-security-policy']).toContain("worker-src 'none'");
+  expect(api.headers()['content-security-policy']).toContain("frame-src 'none'");
   for (const secret of [token, study_id, decision_id, '100.0000', '__lovable']) expect(html).not.toContain(secret);
   const panel = page.getByLabel('Saved decision chart');
   await expect(panel.locator('canvas').first()).toBeVisible();
