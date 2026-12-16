@@ -1,0 +1,182 @@
+"""Read registered chart authority without reopening original evidence."""
+
+import os
+from datetime import timedelta
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+from signalforge.explorer.artifact import (
+    MAX_RECEIPT,
+    ArtifactStore,
+    Receipt,
+    Registration,
+    digest,
+    encoded,
+    metadata,
+    private_dir,
+    read_private,
+)
+from signalforge.explorer.contracts import AdapterUnavailable, AuthenticView
+from signalforge.explorer.inspection_scope import InspectionSelection
+from signalforge.explorer.inventory_import import (
+    authority_identity,
+    reconcile_inventory,
+    require_current_qualification,
+)
+from signalforge.explorer.scope import LANES, utc
+from signalforge.persistence.research_chart import WITHHELD_R, projection, publish_chart, read_chart
+from signalforge.persistence.research_inventory import _load
+from signalforge.persistence.research_models import qualifications, studies
+from signalforge.persistence.research_provenance import OriginalLane, StudyProvenance
+
+
+def registered_projection(store: ArtifactStore, case: str, identity: StudyProvenance) -> dict[str, Any]:
+    """Bind exact accepted artifact bytes to the admitted study, not a new selection."""
+    try:
+        return _registered_projection(store, case, identity)
+    except Exception:
+        raise AdapterUnavailable() from None
+
+
+def _registered_projection(store: ArtifactStore, case: str, identity: StudyProvenance) -> dict[str, Any]:
+    reg_raw = read_private(store.root / "registrations" / (store._key(case) + ".json"), 4096)
+    reg = Registration.model_validate(metadata(reg_raw))
+    require_current_qualification(store, case, identity.qualification_id)
+    authority = authority_identity(store, case)
+    if authority != identity.status_authority_sha256 or reg.qualification_sha256 != identity.qualification_id:
+        raise AdapterUnavailable()
+    obj = private_dir(store.root / "objects" / reg.object_key)
+    receipt_raw = read_private(obj / "receipt.json", MAX_RECEIPT)
+    receipt = Receipt.model_validate(metadata(receipt_raw))
+    raw = store.load(case)
+    if (digest(receipt_raw) != reg.receipt_sha256 or digest(raw) != reg.payload_sha256
+            or receipt.payload_sha256 != reg.payload_sha256
+            or receipt.selection_sha256 != reg.selection_sha256
+            or receipt.qualification_sha256 != reg.qualification_sha256):
+        raise AdapterUnavailable()
+    selection = InspectionSelection.model_validate(receipt.provenance["selection"])
+    if (digest(encoded(selection.model_dump(by_alias=True))) != reg.selection_sha256
+            or selection.candle_binding.audit_binding.qualification_record_sha256 != reg.qualification_sha256):
+        raise AdapterUnavailable()
+    proofs = receipt.provenance["validated_identities"]
+    if not isinstance(proofs, dict) or set(proofs) != {lane.name for lane in selection.sets} or len(proofs) != 4:
+        raise AdapterUnavailable()
+    source = selection.source_binding
+    original = []
+    invariant = None
+    for lane in sorted(selection.sets, key=lambda v: (v.policy, v.profile)):
+        proof = proofs[lane.name]
+        strategy = proof["strategy"]
+        implementation = proof["implementation"]
+        bound_source = proof["source"]
+        window = proof["session_and_window"]
+        if (bound_source["dataset_id"] != source.dataset_id
+                or bound_source["content_hash"] != source.content_hash
+                or bound_source["source_diagnostic_id"] != source.diagnostic_id
+                or strategy["id"] != identity.strategy_id or strategy["version"] != identity.strategy_version
+                or strategy["engine_calculation_version"] != identity.engine_calculation_version
+                or strategy["config_hash"] != identity.config_hash or strategy["synthetic_fixture_identity"] is not None
+                or implementation["revision"] != source.producer_revision
+                or not isinstance(implementation["scenario_calculation_version"], str)
+                or window["is_start"] != selection.is_start or window["oos_start"] != selection.is_end
+                or proof["classifications"]["source_quality"] != "VALIDATED_IS"
+                or proof["classifications"]["execution_valid"] is not False
+                or proof["result_sha256"] != lane.components.scenario_result.sha256
+                or proof["oracle_sha256"] != lane.components.actionable_decisions.sha256):
+            raise AdapterUnavailable()
+        common = (strategy, bound_source, window,
+                  {k: v for k, v in implementation.items() if k != "scenario_calculation_version"})
+        if invariant is not None and invariant != common:
+            raise AdapterUnavailable()
+        invariant = common
+        original.append(OriginalLane.model_validate({
+            "path": lane.policy, "profile": lane.profile, "run_id": proof["scenario_run_id"],
+            "result_sha256": lane.components.scenario_result.sha256,
+            "oracle_sha256": lane.components.actionable_decisions.sha256,
+            "custody_sha256": digest(encoded(lane.records.model_dump())),
+        }))
+    reconstructed = StudyProvenance.model_validate({
+        "qualification_id": reg.qualification_sha256, "status_authority_sha256": authority,
+        "dataset_id": source.dataset_id, "source_content_hash": source.content_hash,
+        "source_diagnostic_id": source.diagnostic_id, "original_audit_sha256": source.independent_audit_sha256,
+        "matrix_sha256": source.matrix_sha256, "strategy_id": identity.strategy_id,
+        "strategy_version": identity.strategy_version, "config_hash": identity.config_hash,
+        "engine_calculation_version": identity.engine_calculation_version,
+        "producer_revision": source.producer_revision, "verifier_revision": source.verifier_revision,
+        "is_start": selection.is_start, "is_end": selection.is_end, "lanes": original,
+    })
+    if reconstructed.canonical() != identity.canonical():
+        raise AdapterUnavailable()
+    parsed = AuthenticView.model_validate_json(raw)
+    if (parsed.decision.signal_interval_end != selection.selected_decision_end
+            or parsed.candles[0].bucket_start != selection.context_start
+            or (utc(parsed.candles[-1].bucket_start) + timedelta(minutes=1)).isoformat() != selection.context_end
+            or parsed.units.price_unit != selection.candle_binding.price_unit
+            or parsed.units.price_basis != selection.candle_binding.price_basis
+            or parsed.units.volume_unit != (selection.candle_binding.volume_unit
+                                           if selection.disclosure.allow_context_volume else "UNAVAILABLE")):
+        raise AdapterUnavailable()
+    view = parsed.model_dump(exclude={"schema_id", "provenance", "view_id",
+                                      "certainty", "execution_valid", "window"})
+    for policy in selection.disclosure.lanes:
+        lane = view["lanes"][policy.profile][policy.policy]
+        if not {"membership", "state", "reason"} <= set(policy.fields):
+            raise AdapterUnavailable()
+        if lane["membership"] == "CREATED":
+            for field in ("entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r"):
+                if field not in policy.fields and lane[field] != WITHHELD_R:
+                    raise AdapterUnavailable()
+            lane["r"] = WITHHELD_R
+            if not {"terminal_event_bucket", "valid_until_boundary", "strategy_cutoff_boundary"} <= set(policy.fields):
+                raise AdapterUnavailable()
+            if lane["state"] == "CLOSED" and not {"entry_bucket", "exit_bucket"} <= set(policy.fields):
+                raise AdapterUnavailable()
+        elif "blocking_state" not in policy.fields:
+            raise AdapterUnavailable()
+    if {(v.policy, v.profile) for v in selection.disclosure.lanes} != LANES:
+        raise AdapterUnavailable()
+    binding = {
+        "schema": "sf367-chart-binding-v1", "registration_sha256": digest(reg_raw),
+        "receipt_sha256": reg.receipt_sha256, "payload_sha256": reg.payload_sha256,
+        "selection_sha256": reg.selection_sha256, "qualification_id": reg.qualification_sha256,
+        "status_authority_sha256": authority, "study_provenance_sha256": digest(identity.canonical().encode()),
+        "creator_revision": receipt.creator_revision,
+    }
+    key = digest(encoded({
+        "domain": "sf367-chart-source-v1", "classification": "AUTHENTIC",
+        "dataset_id": identity.dataset_id, "source_content_hash": identity.source_content_hash,
+        "source_diagnostic_id": identity.source_diagnostic_id, "original_audit_sha256": identity.original_audit_sha256,
+    }))
+    require_current_qualification(store, case, identity.qualification_id)
+    if (authority_identity(store, case) != authority or store.load(case) != raw
+            or os.path.lexists(store.root / "projection.revoked")):
+        raise AdapterUnavailable()
+    return projection(identity.study_id(), "AUTHENTIC", key, binding, view)
+
+
+def admitted_chart(connection: Connection, store: ArtifactStore, case: str,
+                   *, publish: bool = False) -> tuple[str, str, bool]:
+    """One registered chart only; caller owns commit and fresh reconciliation."""
+    sid = reconcile_inventory(connection, store, case)
+    rows, _, _, raw = _load(connection, sid)
+    if raw is None:
+        raise AdapterUnavailable()
+    identity = StudyProvenance.model_validate_json(raw)
+    expected = registered_projection(store, case, identity)
+    key = expected["decision_end"]
+    created = publish_chart(connection, sid, expected) if publish else False
+    if read_chart(connection, sid, key, rows, "AUTHENTIC", expected)["status"] != "AVAILABLE":
+        raise AdapterUnavailable()
+    require_current_qualification(store, case, identity.qualification_id)
+    if authority_identity(store, case) != identity.status_authority_sha256:
+        raise AdapterUnavailable()
+    return sid, key, created
+
+
+def current_qualification(connection: Connection, study_id: str, qid: str) -> None:
+    if connection.scalar(sa.select(qualifications.c.valid).select_from(
+        studies.join(qualifications),
+    ).where(studies.c.study_id == study_id, studies.c.qualification_id == qid)) is not True:
+        raise AdapterUnavailable()
