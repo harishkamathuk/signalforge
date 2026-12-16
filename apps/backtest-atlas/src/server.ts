@@ -10,6 +10,21 @@ type ServerEntry = {
 
 let serverEntryPromise: Promise<ServerEntry> | undefined;
 
+function researchEnvironment(request: Request, env: unknown): unknown {
+  // Nitro v3 attaches Cloudflare bindings to the request runtime; its
+  // custom server entry is not necessarily the Worker fetch entry.
+  if ('runtime' in request) {
+    const runtime = request.runtime;
+    if (typeof runtime === 'object' && runtime !== null && 'cloudflare' in runtime) {
+      const cloudflare = runtime.cloudflare;
+      if (typeof cloudflare === 'object' && cloudflare !== null && 'env' in cloudflare) {
+        return cloudflare.env;
+      }
+    }
+  }
+  return env;
+}
+
 async function getServerEntry(): Promise<ServerEntry> {
   if (!serverEntryPromise) {
     serverEntryPromise = import("@tanstack/react-start/server-entry").then(
@@ -51,7 +66,7 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
-      if (new URL(request.url).pathname.startsWith("/api/research/")) return await connectedResearch(request, env);
+      if (new URL(request.url).pathname.startsWith("/api/research/")) return await connectedResearch(request, researchEnvironment(request, env));
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);

@@ -44,7 +44,7 @@ describe('accepted SF366 categorical wire', () => {
     expect(canonicalDecision('2025-10-31T00:05:00Z')).toBe(false);
     expect(canonicalDecision('2025-10-31T00:06:00+00:00')).toBe(false);
     expect(canonicalDecision('2026-07-01T00:05:00+00:00')).toBe(false);
-    expect(parseTarget(detailPath.replace('+', '%2B'))).toBeNull();
+    expect(parseTarget(detailPath.replaceAll('+', '%2B'))).toBeNull();
     expect(parseTarget('/v1/view')).toBeNull();
     expect(parseTarget('/v1/studies/fixture-study/decisions?search=00%2B00')).not.toBeNull();
     expect(parseTarget('/v1/studies/fixture-study/decisions?search=00+00')).toBeNull();

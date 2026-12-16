@@ -92,7 +92,8 @@ The production Atlas worker mediates only allowlisted GET operations at
 `SF335_CONNECTED_MODE=fictional`, `SF335_CONNECTED_API_ORIGIN` (exact loopback
 HTTP origin) and `SF335_CONNECTED_API_TOKEN` (64 lowercase hex). Use a private
 local Wrangler `.dev.vars` beside the generated server configuration or an
-equivalent server binding. Do not put credentials in URLs, VITE variables,
+equivalent server binding. Nitro v3 attaches the Worker bindings to the request
+runtime; the custom SSR entry must not assume the native Worker fetch signature. Do not put credentials in URLs, VITE variables,
 source, CLI arguments, browser storage or logs. No CORS relaxation, arbitrary
 upstream routing or external deployment. The Research API uses its own
 restricted reader and remains independently runnable.

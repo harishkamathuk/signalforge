@@ -10,7 +10,36 @@ const prefix = '/api/research/v1/studies/fixture-study/decisions';
 const headers = { 'x-sf335-connected': '1' };
 const detail = (page, id) => page.getByRole('article', { name: 'Connected decision ' + id });
 const row = (page, id) => page.getByRole('button', { name: 'Select connected decision ' + id });
-const ready = (page) => expect(page.getByText('Transport ready · Evidence ready')).toBeVisible();
+const ready = async (page) => {
+  try {
+    await expect(page.getByText('Transport ready · Evidence ready')).toBeVisible();
+  } catch (error) {
+    const alerts = await page.getByRole('alert').allTextContents();
+    const known = ['Invalid or unsupported query.', 'Evidence denied or unavailable. No data is displayed.',
+      'Transport denied. No data is displayed.', 'Disconnected or response deadline exceeded.',
+      'Invalid or incompatible response. No data is displayed.', 'Invalid or unknown explicit study or decision.',
+      'Connected fictional server is not configured.', 'Invalid connected selection.'];
+    console.log('SF335_BROWSER_STATE', known.find(value => alerts.includes(value)) ?? 'NO_KNOWN_ALERT');
+    throw error;
+  }
+};
+async function probeReadiness(page) {
+  for (const operation of ['ready', 'status']) {
+    const response = await page.request.get('/api/research/v1/' + operation, { headers });
+    let code = 'UNRECOGNISED';
+    try {
+      const body = await response.json();
+      const known = ['NOT_CONFIGURED', 'DISCONNECTED', 'TRANSPORT_DENIED', 'INVALID_QUERY',
+        'EVIDENCE_UNAVAILABLE', 'INVALID_RESPONSE'];
+      if (known.includes(body.code)) code = body.code;
+      else if (response.ok()) code = 'SUCCESS';
+    } catch {
+      // Do not print arbitrary upstream or HTML response content.
+    }
+    console.log('SF335_MEDIATION', operation, response.status(), code);
+    expect(response.status(), 'Actual mediated ' + operation + ': ' + code).toBe(200);
+  }
+}
 const select = async (page, id) => {
   await row(page, id).click();
   await expect(detail(page, id)).toBeVisible();
@@ -36,6 +65,7 @@ test('connected workflow: actual database, server, browser, projection change an
     if (!request.url().startsWith('http://127.0.0.1:4173/')) external.push('Unexpected external request');
     if (request.headers()['authorization']) external.push('Browser bearer header');
   });
+  await probeReadiness(page);
   await page.goto('/');
   await page.getByRole('link', { name: 'Connected fictional research' }).click();
   await ready(page);
@@ -144,6 +174,7 @@ test('connected workflow: actual database, server, browser, projection change an
 });
 
 test('fresh after restart: prior continuation rejected and isolated DB invalidation clears research', async ({ page }) => {
+  await probeReadiness(page);
   const q = new URLSearchParams({ sort: 'oldest', limit: '1', offset: '1', continuation: process.env.SF335_TEST_OLD_CONTINUATION });
   const denied = await page.request.get(prefix + '?' + q, { headers });
   expect(denied.status()).toBe(400);

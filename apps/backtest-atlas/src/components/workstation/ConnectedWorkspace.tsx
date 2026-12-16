@@ -9,6 +9,7 @@ const labels: Record<FailureCode, string> = {
   EVIDENCE_UNAVAILABLE: 'Evidence denied or unavailable. No data is displayed.',
   TRANSPORT_DENIED: 'Transport denied. No data is displayed.',
   DISCONNECTED: 'Disconnected or response deadline exceeded.',
+  NOT_CONFIGURED: 'Connected fictional server is not configured.',
   INVALID_RESPONSE: 'Invalid or incompatible response. No data is displayed.',
   INVALID_SELECTION: 'Invalid or unknown explicit study or decision.',
   STALE_CONTINUATION: 'Continuation invalidated.',

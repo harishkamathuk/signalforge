@@ -18,7 +18,7 @@ const upstreamError = z.strictObject({
   schema: z.literal('sf-research-api-v1'),
   code: z.enum(['INVALID_QUERY', 'EVIDENCE_UNAVAILABLE']),
 });
-type ErrorCode = 'INVALID_QUERY' | 'EVIDENCE_UNAVAILABLE' | 'TRANSPORT_DENIED' | 'DISCONNECTED' | 'INVALID_RESPONSE';
+type ErrorCode = 'INVALID_QUERY' | 'EVIDENCE_UNAVAILABLE' | 'TRANSPORT_DENIED' | 'DISCONNECTED' | 'INVALID_RESPONSE' | 'NOT_CONFIGURED';
 function deny(code: ErrorCode, status: number) {
   return new Response(JSON.stringify({ schema: 'sf335-connected-error-v1', code }), { status, headers });
 }
@@ -46,9 +46,13 @@ export async function connectedResearch(request: Request, env: unknown): Promise
       'SF335_CONNECTED_MODE' in env || 'SF335_CONNECTED_API_ORIGIN' in env || 'SF335_CONNECTED_API_TOKEN' in env
     );
     const config = binding.success || explicit ? binding : configSchema.safeParse(
-      typeof process === 'undefined' ? undefined : process.env,
+      typeof process === 'undefined' ? undefined : {
+        SF335_CONNECTED_MODE: process.env['SF335_CONNECTED_MODE'],
+        SF335_CONNECTED_API_ORIGIN: process.env['SF335_CONNECTED_API_ORIGIN'],
+        SF335_CONNECTED_API_TOKEN: process.env['SF335_CONNECTED_API_TOKEN'],
+      },
     );
-    if (!config.success) return deny('DISCONNECTED', 503);
+    if (!config.success) return deny('NOT_CONFIGURED', 503);
     const response = await fetch(config.data.SF335_CONNECTED_API_ORIGIN + target.target, {
       method: 'GET', headers: { Authorization: 'Bearer ' + config.data.SF335_CONNECTED_API_TOKEN },
       cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20000),

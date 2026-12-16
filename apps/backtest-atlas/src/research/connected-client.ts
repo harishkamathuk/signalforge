@@ -3,7 +3,7 @@ import { aliasSchema, canonicalDecision, decode, parseTarget, sameDecision, type
 
 const errorSchema = z.strictObject({
   schema: z.literal('sf335-connected-error-v1'),
-  code: z.enum(['INVALID_QUERY', 'EVIDENCE_UNAVAILABLE', 'TRANSPORT_DENIED', 'DISCONNECTED', 'INVALID_RESPONSE']),
+  code: z.enum(['INVALID_QUERY', 'EVIDENCE_UNAVAILABLE', 'TRANSPORT_DENIED', 'DISCONNECTED', 'INVALID_RESPONSE', 'NOT_CONFIGURED']),
 });
 export type FailureCode = z.infer<typeof errorSchema>['code'] | 'INVALID_SELECTION' | 'STALE_CONTINUATION';
 
