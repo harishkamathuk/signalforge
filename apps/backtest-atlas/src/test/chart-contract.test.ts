@@ -57,7 +57,7 @@ describe('SF367 closed chart evidence', () => {
       { schema: 'sf-research-api-v1' }, { decision_id: key.replace('05:', '10:') }, { binding: {} }]) {
       expect(parse({ ...packet(), ...change })).toBeNull();
     }
-    for (const path of [route + '?', route + '/', route.replace('+', '%2B'), route.replace('05:', '06:')]) {
+    for (const path of [route + '?', route + '/', route.replaceAll('+', '%2B'), route.replace('05:', '06:')]) {
       expect(parseTarget(path)).toBeNull();
     }
   });

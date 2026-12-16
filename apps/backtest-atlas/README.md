@@ -152,3 +152,21 @@ after the normal production suite. The locked worker uses inert test bindings
 and Playwright intercepts API reads with invented packets. This checks shell
 privacy, chart behavior and denial independently of the separate B4 integrated
 PostgreSQL and standalone API proof.
+
+**Actual fictional chart proof:** after building and preparing the existing isolated
+runner, use the same guarded disposable PostgreSQL environment as the Checkpoint A
+probe. From the repository root run:
+
+```sh
+python -m scripts.sf335_atlas_fictional_probe chart --runner <isolated-runner>
+```
+
+This separate B4 probe commits the shared SF367 chart fixture and matching four
+categorical lanes, checks committed readback, then exercises the real standalone
+Research API, restricted reader and production Chromium path. It checks exact
+mediated chart values, all modeled lanes, missing/unsupported masks, corruption
+and recovery, obsolete response suppression, disconnect, restart and automatic
+invalidation. It retains a fictional chart screenshot in the isolated runner
+(`sf367-fictional-chart.png`) and cleans up its own rows, role and temporary
+bindings. Successful execution is fictional engineering proof, not authentic
+qualification or owner acceptance. Never use an operational or authentic DB.
