@@ -144,6 +144,14 @@ def downgrade() -> None:
     connection = op.get_bind()
     if connection.get_isolation_level() != "READ COMMITTED":
         raise RuntimeError("Chart downgrade requires READ COMMITTED isolation")
+    # Lock referenced research tables before chart tables. Dropping chart FKs
+    # can require parent locks; taking child locks first can block behind a
+    # publisher that still needs the chart tables. Match the earlier research
+    # migrations and retain these locks through the transactional downgrade.
+    connection.execute(sa.text(
+        "LOCK TABLE research_qualifications, research_studies, "
+        "research_decisions, research_outcomes IN ACCESS EXCLUSIVE MODE"
+    ))
     connection.execute(sa.text(
         "LOCK TABLE research_chart_candles, research_charts, research_chart_lanes "
         "IN ACCESS EXCLUSIVE MODE"
