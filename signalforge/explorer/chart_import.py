@@ -30,6 +30,7 @@ from signalforge.persistence.research_chart import WITHHELD_R, projection, publi
 from signalforge.persistence.research_inventory import _load
 from signalforge.persistence.research_models import qualifications, studies
 from signalforge.persistence.research_provenance import OriginalLane, StudyProvenance
+from signalforge.research.scenario_execution import ScenarioAssumptionSet
 
 
 def registered_projection(
@@ -79,6 +80,9 @@ def _registered_projection(
         implementation = proof["implementation"]
         bound_source = proof["source"]
         window = proof["session_and_window"]
+        assumptions = (ScenarioAssumptionSet.btc_ohlc_path_v1()
+                       if lane.policy == "BTC_OHLC_PATH_V1"
+                       else ScenarioAssumptionSet.btc_olhc_path_v1())
         if (bound_source["dataset_id"] != source.dataset_id
                 or bound_source["content_hash"] != source.content_hash
                 or bound_source["source_diagnostic_id"] != source.diagnostic_id
@@ -88,7 +92,7 @@ def _registered_projection(
                 or strategy["config_hash"] != identity.config_hash
                 or strategy["synthetic_fixture_identity"] is not None
                 or implementation["revision"] != source.producer_revision
-                or not isinstance(implementation["scenario_calculation_version"], str)
+                or implementation["scenario_calculation_version"] != assumptions.calculation_version
                 or window["is_start"] != selection.is_start
                 or window["oos_start"] != selection.is_end
                 or proof["classifications"]["source_quality"] != "VALIDATED_IS"
