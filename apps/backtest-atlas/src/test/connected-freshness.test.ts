@@ -36,7 +36,7 @@ const snapshot: ConnectedSnapshot = {
 };
 
 function heldResponse() {
-  let release = () => { throw new Error('Response not initialized'); };
+  let release: () => void = () => { throw new Error('Response not initialized'); };
   const promise = new Promise<ConnectedSnapshot>(resolve => {
     release = () => { resolve(snapshot); };
   });
