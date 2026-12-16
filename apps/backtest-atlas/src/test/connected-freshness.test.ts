@@ -36,11 +36,14 @@ const snapshot: ConnectedSnapshot = {
 };
 
 function heldResponse() {
-  let release: () => void = () => { throw new Error('Response not initialized'); };
+  let resolveSnapshot: ((value: ConnectedSnapshot) => void) | undefined;
   const promise = new Promise<ConnectedSnapshot>(resolve => {
-    release = () => { resolve(snapshot); };
+    resolveSnapshot = resolve;
   });
-  return { promise, release: () => release() };
+  return { promise, release: () => {
+    if (!resolveSnapshot) throw new Error('Response not initialized');
+    resolveSnapshot(snapshot);
+  } };
 }
 
 async function advance(ms: number) {
