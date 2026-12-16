@@ -128,14 +128,21 @@ test('connected workflow: actual database, server, browser, projection change an
   const held = new Promise(resolve => { release = resolve; });
   let entered;
   const received = new Promise(resolve => { entered = resolve; });
-  await page.route('**' + prefix + '/' + first, async route => {
+  await page.route(url => url.pathname === prefix + '/' + first, async route => {
     const response = await route.fetch();
     entered();
     await held;
     await route.fulfill({ response }).catch(() => {});
   });
   await row(page, first).click();
-  await received;
+  let interceptionTimeout;
+  try {
+    await Promise.race([received, new Promise((_, reject) => {
+      interceptionTimeout = setTimeout(() => reject(new Error('Selected detail response was not intercepted')), 15000);
+    })]);
+  } finally {
+    clearTimeout(interceptionTimeout);
+  }
   await page.getByRole('button', { name: 'Clear requested selection' }).click();
   release();
   await ready(page);

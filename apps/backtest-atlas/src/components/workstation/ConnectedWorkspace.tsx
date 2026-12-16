@@ -100,22 +100,22 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
     {notice && <p className="mb-3 text-sm" role="status">{notice}</p>}
     {failure && <p className="mb-3 text-sm" role="alert">{labels[failure.code]}</p>}
     <form onSubmit={apply} className="flex flex-wrap items-end gap-3 border rounded p-3 mb-4">
-      <label className="grid gap-1 text-xs">UTC timestamp search<input className={control} value={search} maxLength={25} onChange={e => setSearch(e.target.value)} /></label>
-      <label className="grid gap-1 text-xs">From UTC date<input className={control} type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
-      <label className="grid gap-1 text-xs">To UTC date<input className={control} type="date" value={to} onChange={e => setTo(e.target.value)} /></label>
-      <label className="grid gap-1 text-xs">Category<select className={control} value={category} onChange={e => setCategory(e.target.value)}>
+      <label className="grid gap-1 text-xs">UTC timestamp search<input aria-label="UTC timestamp search" className={control} value={search} maxLength={25} onChange={e => setSearch(e.target.value)} /></label>
+      <label className="grid gap-1 text-xs">From UTC date<input aria-label="From UTC date" className={control} type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
+      <label className="grid gap-1 text-xs">To UTC date<input aria-label="To UTC date" className={control} type="date" value={to} onChange={e => setTo(e.target.value)} /></label>
+      <label className="grid gap-1 text-xs">Category<select aria-label="Category" className={control} value={category} onChange={e => setCategory(e.target.value)}>
         <option value="all">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}
       </select></label>
-      <label className="grid gap-1 text-xs">Modeled path<select className={control} disabled={category === 'all'} value={path} onChange={e => setPath(e.target.value)}>
+      <label className="grid gap-1 text-xs">Modeled path<select aria-label="Modeled path" className={control} disabled={category === 'all'} value={path} onChange={e => setPath(e.target.value)}>
         {paths.map(p => <option key={p}>{p}</option>)}
       </select></label>
-      <label className="grid gap-1 text-xs">Profile<select className={control} disabled={category === 'all'} value={profile} onChange={e => setProfile(e.target.value)}>
+      <label className="grid gap-1 text-xs">Profile<select aria-label="Profile" className={control} disabled={category === 'all'} value={profile} onChange={e => setProfile(e.target.value)}>
         {profiles.map(p => <option key={p}>{p}</option>)}
       </select></label>
-      <label className="grid gap-1 text-xs">Sort<select className={control} value={sort} onChange={e => setSort(e.target.value)}>
+      <label className="grid gap-1 text-xs">Sort<select aria-label="Sort" className={control} value={sort} onChange={e => setSort(e.target.value)}>
         <option value="newest">Newest</option><option value="oldest">Oldest</option>
       </select></label>
-      <label className="grid gap-1 text-xs">Page size<select className={control} value={limit} onChange={e => setLimit(e.target.value)}>
+      <label className="grid gap-1 text-xs">Page size<select aria-label="Page size" className={control} value={limit} onChange={e => setLimit(e.target.value)}>
         {[1, 10, 50, 100].map(n => <option key={n} value={n}>{n}</option>)}
       </select></label>
       <button type="submit" className={action}>Apply filters</button>
