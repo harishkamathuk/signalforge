@@ -4,11 +4,15 @@ import copy
 import json
 import os
 import secrets
+import select
 import shutil
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 from decimal import Decimal
+from http.client import HTTPConnection
 from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
@@ -100,7 +104,7 @@ def _counts(conn, sid, source_key):
 
 
 @pytest.fixture
-def fictional(engine):
+def fictional(engine, request):
     packet = json.loads((ROOT / "tests/fixtures/sf367/chart-v1.json").read_text())
     view, key = packet["chart"]["view"], packet["decision_id"]
     sid, qid = secrets.token_hex(32), secrets.token_hex(32)
@@ -110,9 +114,14 @@ def fictional(engine):
         ("BTC_OHLC_PATH_V1", "ADVERSE_RAW", "EXPIRED"),
         ("BTC_OLHC_PATH_V1", "ADVERSE_RAW", "BLOCKED"),
     )
+    extended = getattr(request, "param", False)
+    extra = ((5, "BLOCKED"), (10, "UNSUPPORTED"), (15, "CENSORED")) if extended else ()
     rows = tuple(sorted(
         [(key, path, profile, category) for path, profile, category in categories]
-        + [(IS_END.isoformat(), path, profile, "CENSORED")
+        + [((datetime.fromisoformat(key) + timedelta(minutes=n)).isoformat(), path, profile, cat)
+           for n, cat in extra
+           for path, profile, _ in categories]
+        + [(IS_END.isoformat(), path, profile, "BLOCKED" if extended else "CENSORED")
            for path, profile, _ in categories]
     ))
     source_key = fictional_projection(sid, view)["source_key"]
@@ -476,3 +485,114 @@ def test_sf367_cli_uncertain_commit_and_fresh_reconciliation(
     with engine.connect() as reader:
         assert admitted_chart(reader, store, "case") == (sid, key, False)
         assert _counts(reader, sid, source) == (len(view["candles"]), 1, 4)
+
+
+@contextmanager
+def _standalone(sid, alias):
+    token = secrets.token_hex(32)
+    with subprocess.Popen(
+        [sys.executable, str(ROOT / "scripts/sf366_research_api.py"), "--alias", alias,
+         "--fictional-study-id", sid, "--confirm-local-readiness"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={"SF366_DATABASE_URL": os.environ["DATABASE_URL"], "SF366_API_TOKEN": token},
+    ) as process:
+        try:
+            assert process.stdout and select.select([process.stdout], [], [], 20)[0]
+            marker, port = process.stdout.readline().split()
+            assert marker == "SF366_LISTENING"
+
+            def request(path, status=200, *, method="GET", headers=None, body=None):
+                client = HTTPConnection("127.0.0.1", int(port), timeout=20)
+                try:
+                    client.request(method, path, body=body, headers={
+                        "Authorization": "Bearer " + token, **(headers or {}),
+                    })
+                    response = client.getresponse()
+                    raw = response.read()
+                    assert response.status == status
+                    assert response.getheader("Cache-Control") == "no-store, private"
+                    assert response.getheader("Access-Control-Allow-Origin") is None
+                    assert response.getheader("Location") is None
+                    if status in (404, 405):
+                        assert raw == b""
+                        return None
+                    assert response.getheader("Content-Type") == "application/json"
+                    assert 0 < len(raw) <= 256 * 1024
+                    return json.loads(raw)
+                finally:
+                    client.close()
+
+            yield request
+        finally:
+            process.terminate()
+            stdout, stderr = process.communicate(timeout=20)
+            assert not stdout and not stderr
+
+
+@pytest.mark.parametrize("fictional", [True], indirect=True)
+def test_sf367_standalone_chart_contract(fictional):
+    engine, sid, qid, key, view, _, source = fictional
+    expected = json.loads((ROOT / "tests/fixtures/sf367/chart-v1.json").read_text())
+    alias = expected["study_id"]
+    common = {k: v for k, v in expected.items() if k not in ("chart", "decision_id")}
+    capability = dict(common, ready=True, chart_supported=True, cache_ttl_ms=0)
+    denied = {"schema": common["schema"], "code": "EVIDENCE_UNAVAILABLE"}
+    status = "/v2/chart/status"
+    detail = f"/v1/studies/{alias}/decisions/{key}"
+
+    def route(decision):
+        return f"/v2/studies/{alias}/decisions/{decision}/chart"
+
+    def later(minutes):
+        return (datetime.fromisoformat(key) + timedelta(minutes=minutes)).isoformat()
+
+    with _standalone(sid, alias) as get:
+        assert json.dumps(get(status), sort_keys=True) == json.dumps(capability, sort_keys=True)
+        categorical = get(detail)
+        assert categorical["chart"] == {"status": "UNAVAILABLE", "reason_code": "UNSUPPORTED"}
+        assert get("/v1/status")["chart"] is False
+        for decision in (key, later(5), later(10), later(15), IS_END.isoformat()):
+            reason = "NOT_PERSISTED" if decision in (key, later(5)) else "UNSUPPORTED"
+            assert get(route(decision)) == dict(
+                common, decision_id=decision,
+                chart={"status": "UNAVAILABLE", "reason_code": reason},
+            )
+        with engine.begin() as conn:
+            assert publish_fictional_chart(conn, sid, view)
+        assert json.dumps(get(route(key)), sort_keys=True) == json.dumps(expected, sort_keys=True)
+        assert get(detail) == categorical
+        for path in (status + "?", status + "/", route(key) + "?range=1", route("bad"),
+                     route(later(1)), route(key.replace("+", "%2B")), route(key[:-6] + "Z"),
+                     route(key).replace(alias, "BAD"), status + "x" * 2048):
+            assert get(path, 400) == {"schema": common["schema"], "code": "INVALID_QUERY"}
+        for path in (route(later(20)), route(key).replace(alias, "other-study")):
+            assert get(path, 503) == denied
+
+    with _standalone(sid, alias) as get:
+        assert get(status) == capability
+        assert get(route(key)) == expected
+        with engine.begin() as conn:
+            conn.execute(chart_candles.update().where(
+                chart_candles.c.source_key == source,
+            ).values(open_text="100.0"))
+        assert get(route(key), 503) == denied
+        with engine.begin() as conn:
+            conn.execute(chart_candles.update().where(
+                chart_candles.c.source_key == source,
+            ).values(open_text="100.0000"))
+        assert get(route(key)) == expected
+        with engine.begin() as conn:
+            invalidate_qualification(conn, qid)
+        for path in (status, route(key), route(later(5))):
+            assert get(path, 503) == denied
+
+
+def test_sf367_standalone_transport(fictional):
+    _, sid, _, key, *_ = fictional
+    with _standalone(sid, "example-study") as get:
+        for path in ("/v2/chart/status", f"/v2/studies/example-study/decisions/{key}/chart"):
+            get(path, 404, headers={"Authorization": "Bearer " + secrets.token_hex(32)})
+            get(path, 404, headers={"Origin": "https://example.invalid"})
+            get(path, 404, body=b"x")
+            get(path, 404, headers={"Content-Length": "0", "content-length": "1"}, body=b"x")
+            get(path, 405, method="POST")
