@@ -12,12 +12,13 @@ from urllib.parse import parse_qsl, urlsplit
 from sqlalchemy.engine import Engine
 
 from signalforge.explorer.artifact import ArtifactStore
+from signalforge.explorer.chart_import import current_qualification, registered_projection
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
 from signalforge.explorer.inventory_import import read_admitted_projection, reconcile_inventory
 from signalforge.explorer.inventory_projection import CATEGORIES
 from signalforge.explorer.scope import LANES, utc
-from signalforge.explorer.chart_import import current_qualification, registered_projection
-from signalforge.persistence.research_chart import SCHEMA as CHART_SCHEMA, read_chart
+from signalforge.persistence.research_chart import SCHEMA as CHART_SCHEMA
+from signalforge.persistence.research_chart import read_chart
 from signalforge.persistence.research_inventory import Projection, _inventory, _load
 from signalforge.persistence.research_provenance import StudyProvenance
 
@@ -86,7 +87,9 @@ class ResearchAPI:
         """Dispatch after transport authentication; fail closed on any evidence error."""
         schema = CHART_SCHEMA if target.startswith("/v2/") else SCHEMA
         try:
-            return 200, self._chart_request(target) if schema == CHART_SCHEMA else self._request(target)
+            if schema == CHART_SCHEMA:
+                return 200, self._chart_request(target)
+            return 200, self._request(target)
         except (InvalidQuery, UnicodeError):
             return 400, wire({"schema": schema, "code": "INVALID_QUERY"})
         except Exception:
@@ -97,7 +100,9 @@ class ResearchAPI:
             raise InvalidQuery()
         key = None
         if target != "/v2/chart/status":
-            match = re.fullmatch(r"/v2/studies/([a-z][a-z0-9-]{0,63})/decisions/([^/]+)/chart", target)
+            match = re.fullmatch(
+                r"/v2/studies/([a-z][a-z0-9-]{0,63})/decisions/([^/]+)/chart", target,
+            )
             if match is None:
                 raise InvalidQuery()
             alias, key = match.groups()
@@ -113,7 +118,9 @@ class ResearchAPI:
             "schema": CHART_SCHEMA, "data_mode": self.mode, "execution_valid": False,
             "certainty": "SCENARIO_CONDITIONED", "window": "IS", "study_id": self.alias,
         }
-        with self.engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+        with self.engine.connect().execution_options(
+            isolation_level="REPEATABLE READ",
+        ) as connection:
             with connection.begin():
                 rows, _, qid, raw = _load(connection, self.study_id)
                 identity = StudyProvenance.model_validate_json(raw) if raw is not None else None
@@ -129,7 +136,8 @@ class ResearchAPI:
                 else:
                     result.update(decision_id=key, chart=read_chart(
                         connection, self.study_id, key, rows, self.mode,
-                        expected if expected is not None and expected["decision_end"] == key else None,
+                        expected if expected is not None
+                        and expected["decision_end"] == key else None,
                     ))
             current_qualification(connection, self.study_id, qid)
             if identity is not None:

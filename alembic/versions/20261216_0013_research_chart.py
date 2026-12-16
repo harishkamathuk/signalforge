@@ -105,7 +105,8 @@ def upgrade() -> None:
             "candle_count BETWEEN 6 AND 120 AND "
             "context_start >= TIMESTAMPTZ '2025-10-31 00:00:00+00' AND "
             "context_end <= TIMESTAMPTZ '2026-07-01 00:00:00+00' AND "
-            "context_start <= decision_end - INTERVAL '5 minutes' AND decision_end < context_end AND "
+            "context_start <= decision_end - INTERVAL '5 minutes' AND "
+            "decision_end < context_end AND "
             "extract(epoch from context_end - context_start) = candle_count * 60 AND "
             "mod(extract(epoch from context_start), 60) = 0", name="ck_chart_context",
         ),
@@ -124,7 +125,8 @@ def upgrade() -> None:
         sa.Column("category", sa.String(16), nullable=False),
         sa.Column("lane", JSONB, nullable=False),
         sa.ForeignKeyConstraint(
-            ["study_id", "decision_end"], ["research_charts.study_id", "research_charts.decision_end"],
+            ["study_id", "decision_end"],
+            ["research_charts.study_id", "research_charts.decision_end"],
         ),
         sa.ForeignKeyConstraint(
             ["study_id", "decision_end", "path", "profile"],

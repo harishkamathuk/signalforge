@@ -32,7 +32,9 @@ from signalforge.persistence.research_models import qualifications, studies
 from signalforge.persistence.research_provenance import OriginalLane, StudyProvenance
 
 
-def registered_projection(store: ArtifactStore, case: str, identity: StudyProvenance) -> dict[str, Any]:
+def registered_projection(
+    store: ArtifactStore, case: str, identity: StudyProvenance,
+) -> dict[str, Any]:
     """Bind exact accepted artifact bytes to the admitted study, not a new selection."""
     try:
         return _registered_projection(store, case, identity)
@@ -40,12 +42,15 @@ def registered_projection(store: ArtifactStore, case: str, identity: StudyProven
         raise AdapterUnavailable() from None
 
 
-def _registered_projection(store: ArtifactStore, case: str, identity: StudyProvenance) -> dict[str, Any]:
+def _registered_projection(
+    store: ArtifactStore, case: str, identity: StudyProvenance,
+) -> dict[str, Any]:
     reg_raw = read_private(store.root / "registrations" / (store._key(case) + ".json"), 4096)
     reg = Registration.model_validate(metadata(reg_raw))
     require_current_qualification(store, case, identity.qualification_id)
     authority = authority_identity(store, case)
-    if authority != identity.status_authority_sha256 or reg.qualification_sha256 != identity.qualification_id:
+    if (authority != identity.status_authority_sha256
+            or reg.qualification_sha256 != identity.qualification_id):
         raise AdapterUnavailable()
     obj = private_dir(store.root / "objects" / reg.object_key)
     receipt_raw = read_private(obj / "receipt.json", MAX_RECEIPT)
@@ -58,10 +63,12 @@ def _registered_projection(store: ArtifactStore, case: str, identity: StudyProve
         raise AdapterUnavailable()
     selection = InspectionSelection.model_validate(receipt.provenance["selection"])
     if (digest(encoded(selection.model_dump(by_alias=True))) != reg.selection_sha256
-            or selection.candle_binding.audit_binding.qualification_record_sha256 != reg.qualification_sha256):
+            or selection.candle_binding.audit_binding.qualification_record_sha256
+                != reg.qualification_sha256):
         raise AdapterUnavailable()
     proofs = receipt.provenance["validated_identities"]
-    if not isinstance(proofs, dict) or set(proofs) != {lane.name for lane in selection.sets} or len(proofs) != 4:
+    if (not isinstance(proofs, dict) or set(proofs) != {lane.name for lane in selection.sets}
+            or len(proofs) != 4):
         raise AdapterUnavailable()
     source = selection.source_binding
     original = []
@@ -75,12 +82,15 @@ def _registered_projection(store: ArtifactStore, case: str, identity: StudyProve
         if (bound_source["dataset_id"] != source.dataset_id
                 or bound_source["content_hash"] != source.content_hash
                 or bound_source["source_diagnostic_id"] != source.diagnostic_id
-                or strategy["id"] != identity.strategy_id or strategy["version"] != identity.strategy_version
+                or strategy["id"] != identity.strategy_id
+                or strategy["version"] != identity.strategy_version
                 or strategy["engine_calculation_version"] != identity.engine_calculation_version
-                or strategy["config_hash"] != identity.config_hash or strategy["synthetic_fixture_identity"] is not None
+                or strategy["config_hash"] != identity.config_hash
+                or strategy["synthetic_fixture_identity"] is not None
                 or implementation["revision"] != source.producer_revision
                 or not isinstance(implementation["scenario_calculation_version"], str)
-                or window["is_start"] != selection.is_start or window["oos_start"] != selection.is_end
+                or window["is_start"] != selection.is_start
+                or window["oos_start"] != selection.is_end
                 or proof["classifications"]["source_quality"] != "VALIDATED_IS"
                 or proof["classifications"]["execution_valid"] is not False
                 or proof["result_sha256"] != lane.components.scenario_result.sha256
@@ -100,23 +110,27 @@ def _registered_projection(store: ArtifactStore, case: str, identity: StudyProve
     reconstructed = StudyProvenance.model_validate({
         "qualification_id": reg.qualification_sha256, "status_authority_sha256": authority,
         "dataset_id": source.dataset_id, "source_content_hash": source.content_hash,
-        "source_diagnostic_id": source.diagnostic_id, "original_audit_sha256": source.independent_audit_sha256,
+        "source_diagnostic_id": source.diagnostic_id,
+        "original_audit_sha256": source.independent_audit_sha256,
         "matrix_sha256": source.matrix_sha256, "strategy_id": identity.strategy_id,
         "strategy_version": identity.strategy_version, "config_hash": identity.config_hash,
         "engine_calculation_version": identity.engine_calculation_version,
-        "producer_revision": source.producer_revision, "verifier_revision": source.verifier_revision,
+        "producer_revision": source.producer_revision,
+        "verifier_revision": source.verifier_revision,
         "is_start": selection.is_start, "is_end": selection.is_end, "lanes": original,
     })
     if reconstructed.canonical() != identity.canonical():
         raise AdapterUnavailable()
     parsed = AuthenticView.model_validate_json(raw)
+    context_end = (utc(parsed.candles[-1].bucket_start) + timedelta(minutes=1)).isoformat()
+    volume_unit = (selection.candle_binding.volume_unit
+                   if selection.disclosure.allow_context_volume else "UNAVAILABLE")
     if (parsed.decision.signal_interval_end != selection.selected_decision_end
             or parsed.candles[0].bucket_start != selection.context_start
-            or (utc(parsed.candles[-1].bucket_start) + timedelta(minutes=1)).isoformat() != selection.context_end
+            or context_end != selection.context_end
             or parsed.units.price_unit != selection.candle_binding.price_unit
             or parsed.units.price_basis != selection.candle_binding.price_basis
-            or parsed.units.volume_unit != (selection.candle_binding.volume_unit
-                                           if selection.disclosure.allow_context_volume else "UNAVAILABLE")):
+            or parsed.units.volume_unit != volume_unit):
         raise AdapterUnavailable()
     view = parsed.model_dump(exclude={"schema_id", "provenance", "view_id",
                                       "certainty", "execution_valid", "window"})
@@ -125,13 +139,16 @@ def _registered_projection(store: ArtifactStore, case: str, identity: StudyProve
         if not {"membership", "state", "reason"} <= set(policy.fields):
             raise AdapterUnavailable()
         if lane["membership"] == "CREATED":
-            for field in ("entry_price", "modeled_stop_price", "modeled_target_price", "exit_price", "r"):
+            for field in ("entry_price", "modeled_stop_price", "modeled_target_price",
+                          "exit_price", "r"):
                 if field not in policy.fields and lane[field] != WITHHELD_R:
                     raise AdapterUnavailable()
             lane["r"] = WITHHELD_R
-            if not {"terminal_event_bucket", "valid_until_boundary", "strategy_cutoff_boundary"} <= set(policy.fields):
+            required = {"terminal_event_bucket", "valid_until_boundary", "strategy_cutoff_boundary"}
+            if not required <= set(policy.fields):
                 raise AdapterUnavailable()
-            if lane["state"] == "CLOSED" and not {"entry_bucket", "exit_bucket"} <= set(policy.fields):
+            if (lane["state"] == "CLOSED"
+                    and not {"entry_bucket", "exit_bucket"} <= set(policy.fields)):
                 raise AdapterUnavailable()
         elif "blocking_state" not in policy.fields:
             raise AdapterUnavailable()
@@ -141,13 +158,15 @@ def _registered_projection(store: ArtifactStore, case: str, identity: StudyProve
         "schema": "sf367-chart-binding-v1", "registration_sha256": digest(reg_raw),
         "receipt_sha256": reg.receipt_sha256, "payload_sha256": reg.payload_sha256,
         "selection_sha256": reg.selection_sha256, "qualification_id": reg.qualification_sha256,
-        "status_authority_sha256": authority, "study_provenance_sha256": digest(identity.canonical().encode()),
+        "status_authority_sha256": authority,
+        "study_provenance_sha256": digest(identity.canonical().encode()),
         "creator_revision": receipt.creator_revision,
     }
     key = digest(encoded({
         "domain": "sf367-chart-source-v1", "classification": "AUTHENTIC",
         "dataset_id": identity.dataset_id, "source_content_hash": identity.source_content_hash,
-        "source_diagnostic_id": identity.source_diagnostic_id, "original_audit_sha256": identity.original_audit_sha256,
+        "source_diagnostic_id": identity.source_diagnostic_id,
+        "original_audit_sha256": identity.original_audit_sha256,
     }))
     require_current_qualification(store, case, identity.qualification_id)
     if (authority_identity(store, case) != authority or store.load(case) != raw

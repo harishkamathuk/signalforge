@@ -12,7 +12,13 @@ from signalforge.explorer.artifact import digest, encoded
 from signalforge.explorer.contracts import IS_END, AdapterUnavailable, AuthenticView
 from signalforge.explorer.scope import LANES, utc
 from signalforge.persistence.research_inventory import Projection, _load
-from signalforge.persistence.research_models import chart_candles, chart_lanes, charts, qualifications, studies
+from signalforge.persistence.research_models import (
+    chart_candles,
+    chart_lanes,
+    charts,
+    qualifications,
+    studies,
+)
 
 WITHHELD_R = {"status": "WITHHELD", "reason_code": "NOT_APPROVED"}
 SCHEMA = "sf-research-chart-v1"
@@ -102,13 +108,16 @@ def read_chart(connection: Connection, study_id: str, key: str, rows: Projection
     where = sa.and_(charts.c.study_id == study_id, charts.c.decision_end == utc(key))
     lane_where = sa.and_(chart_lanes.c.study_id == study_id, chart_lanes.c.decision_end == utc(key))
     row = connection.execute(sa.select(charts).where(where)).mappings().one_or_none()
-    lanes = connection.execute(sa.select(chart_lanes).where(lane_where)
-                               .order_by(chart_lanes.c.path, chart_lanes.c.profile)).mappings().all()
+    lanes = connection.execute(
+        sa.select(chart_lanes).where(lane_where)
+        .order_by(chart_lanes.c.path, chart_lanes.c.profile)
+    ).mappings().all()
     unsupported = utc(key) == IS_END or bool(set(categories.values()) & {"CENSORED", "UNSUPPORTED"})
     if row is None:
         if lanes:
             raise AdapterUnavailable()
-        return {"status": "UNAVAILABLE", "reason_code": "UNSUPPORTED" if unsupported else "NOT_PERSISTED"}
+        return {"status": "UNAVAILABLE",
+                "reason_code": "UNSUPPORTED" if unsupported else "NOT_PERSISTED"}
     if (unsupported or row["classification"] != classification or len(lanes) != 4
             or (classification == "AUTHENTIC" and expected is None)):
         raise AdapterUnavailable()
@@ -123,7 +132,8 @@ def read_chart(connection: Connection, study_id: str, key: str, rows: Projection
                             "lanes": {"REFERENCE_RAW": {}, "ADVERSE_RAW": {}}}
     for c in candles:
         if (c["classification"] != classification
-                or any(c[u] != row["units"][u] for u in ("price_unit", "price_basis", "volume_unit"))):
+                or any(c[u] != row["units"][u]
+                       for u in ("price_unit", "price_basis", "volume_unit"))):
             raise AdapterUnavailable()
         item = {"bucket_start": c["bucket_start"].astimezone(UTC).isoformat(),
                 "volume": c["volume"]}
@@ -155,7 +165,9 @@ def publish_chart(connection: Connection, study_id: str, proj: dict[str, Any]) -
         raise AdapterUnavailable()
     key = proj["decision_end"]
     with connection.begin_nested():
-        qid = connection.scalar(sa.select(studies.c.qualification_id).where(studies.c.study_id == study_id))
+        qid = connection.scalar(sa.select(studies.c.qualification_id).where(
+            studies.c.study_id == study_id,
+        ))
         if qid is None or connection.scalar(sa.select(qualifications.c.valid).where(
             qualifications.c.qualification_id == qid,
         ).with_for_update()) is not True:
@@ -174,7 +186,9 @@ def publish_chart(connection: Connection, study_id: str, proj: dict[str, Any]) -
         expected = proj if classification == "AUTHENTIC" else None
         old = read_chart(connection, study_id, key, rows, classification, expected)
         if old["status"] == "AVAILABLE":
-            old_proj = projection(study_id, classification, proj["source_key"], proj["binding"], old["view"])
+            old_proj = projection(
+                study_id, classification, proj["source_key"], proj["binding"], old["view"],
+            )
             if old_proj != proj:
                 raise AdapterUnavailable()
             return False
@@ -193,7 +207,8 @@ def publish_chart(connection: Connection, study_id: str, proj: dict[str, Any]) -
         connection.execute(chart_lanes.insert(), [
             {"study_id": study_id, "decision_end": utc(key), **lane} for lane in proj["lanes"]
         ])
-        if read_chart(connection, study_id, key, rows, classification, expected)["status"] != "AVAILABLE":
+        result = read_chart(connection, study_id, key, rows, classification, expected)
+        if result["status"] != "AVAILABLE":
             raise AdapterUnavailable()
         return True
 

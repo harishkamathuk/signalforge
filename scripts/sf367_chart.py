@@ -34,7 +34,9 @@ def main() -> int:
         store = ArtifactStore(args.store)
         engine = sa.create_engine(
             url, hide_parameters=True, poolclass=sa.pool.NullPool,
-            connect_args={"connect_timeout": 5, "options": "-c statement_timeout=60000 -c lock_timeout=10000"},
+            connect_args={
+                "connect_timeout": 5, "options": "-c statement_timeout=60000 -c lock_timeout=10000",
+            },
         )
         with publication_lock(store.root):
             if args.reconcile:
