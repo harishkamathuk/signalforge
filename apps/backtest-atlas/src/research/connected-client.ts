@@ -58,8 +58,10 @@ async function read(targetString: string, signal: AbortSignal) {
 // production mediator. A list and its selected detail must agree if both carry
 // that decision; no inference from a list row or a different identity.
 export async function loadConnected(request: ConnectedRequest, signal: AbortSignal): Promise<ConnectedSnapshot> {
+  // A selected decision is a composite identity, never a timestamp to resolve
+  // against whichever study happens to be discovered in this process.
   if ((request.study !== null && !aliasSchema.safeParse(request.study).success)
-      || (request.decision !== null && !canonicalDecision(request.decision))) {
+      || (request.decision !== null && (request.study === null || !canonicalDecision(request.decision)))) {
     throw new ConnectedFailure('INVALID_SELECTION');
   }
   const ready = await read('/v1/ready', signal);

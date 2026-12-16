@@ -60,10 +60,12 @@ function exact(id, study = 'fixture-study') {
 test('connected workflow: actual database, server, browser, projection change and disconnect', async ({ page }) => {
   const pageErrors = [];
   const external = [];
+  const connectedReads = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   page.on('request', request => {
     if (!request.url().startsWith('http://127.0.0.1:4173/')) external.push('Unexpected external request');
     if (request.headers()['authorization']) external.push('Browser bearer header');
+    if (new URL(request.url()).pathname.startsWith('/api/research/')) connectedReads.push(request.url());
   });
   await probeReadiness(page);
   await page.goto('/');
@@ -113,6 +115,16 @@ test('connected workflow: actual database, server, browser, projection change an
   await expect(page.getByRole('alert')).toContainText('Evidence denied');
   await page.goto(exact('2026-07-01T00:05:00+00:00'));
   await expect(page.getByRole('alert')).toContainText('Invalid or unknown');
+  // The timestamp alone is not a decision identity. No connected read may
+  // discover an alias on its behalf, even though this timestamp exists.
+  const readsBeforeIncomplete = connectedReads.length;
+  await page.goto('/?' + new URLSearchParams({ mode: 'connected-fictional', decision: first }));
+  await expect(page.getByRole('alert')).toContainText('Invalid or unknown');
+  await expect(page.getByRole('region', { name: 'Connected inventory' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Connected decisions' })).toHaveCount(0);
+  await expect(detail(page, first)).toHaveCount(0);
+  expect(connectedReads).toHaveLength(readsBeforeIncomplete);
+  console.log('SF335_COMPOSITE_IDENTITY_DENIED_WITHOUT_READ');
   await page.goto('/overview?mode=connected-fictional');
   await expect(page.getByRole('alert')).toContainText('Unsupported research mode');
   await page.goto('/?mode=fixture&mode=connected-fictional');
@@ -193,10 +205,19 @@ test('fresh after restart: prior continuation rejected and isolated DB invalidat
   await page.goto(exact(first));
   await ready(page);
   await expect(detail(page, first)).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Connected inventory' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Connected decisions' })).toBeVisible();
+  // No manual refresh, navigation, focus or visibility change after invalidation.
+  // Measure the real active-browser bound, including the DB mutation itself.
+  expect(await page.evaluate(() => document.visibilityState)).toBe('visible');
+  const started = Date.now();
   mutation('invalidate');
-  await page.getByRole('button', { name: 'Revalidate' }).click();
-  await expect(page.getByRole('alert')).toContainText('Evidence denied');
+  await expect(page.getByRole('alert')).toContainText('Evidence denied', {
+    timeout: Math.max(1, 15000 - (Date.now() - started)),
+  });
   await expect(page.getByRole('region', { name: 'Connected inventory' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Connected decisions' })).toHaveCount(0);
   await expect(detail(page, first)).toHaveCount(0);
+  expect(Date.now() - started).toBeLessThanOrEqual(15000);
+  console.log('SF335_AUTOMATIC_INVALIDATION_WITHIN_LEASE', Date.now() - started);
 });

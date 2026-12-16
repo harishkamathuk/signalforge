@@ -69,7 +69,9 @@ No chart, detailed lifecycle, economic, authentic, schema or strategy extension 
 - Select a common decision explicitly. Exact deep links use `study` and
   `decision` query parameters, URL-encoding the literal `+00:00` suffix.
   Connected selections and continuation tokens remain in memory, not persistent
-  browser storage. Unknown explicit identities deny instead of defaulting.
+  browser storage. Explicit decisions require a study alias; decision-only
+  links deny before any connected reads. Unselected study discovery remains
+  available. Unknown explicit identities deny instead of defaulting.
 - Only timestamp search, UTC date ranges, lane/category filters, newest/oldest,
   bounded pages and first/next pagination are supported. A stale continuation
   clears and restarts the first page once. Inventory is study-wide; page totals
@@ -82,7 +84,9 @@ No chart, detailed lifecycle, economic, authentic, schema or strategy extension 
 - Transport readiness is not evidence readiness. The connected view uses no
   fixture query cache; each selection/filter/page/revalidation calls the API.
   A 15-second active-browser lease starts at request initiation; revalidation
-  occurs within that lease, on focus and on reconnect. Denial, hide, disconnect
+  occurs within that lease, on focus and on reconnect. An unattended browser
+  invalidation probe and controlled-clock hook tests cover automatic refresh,
+  expiry, timeout and obsolete responses. Denial, hide, disconnect
   and superseded requests clear affected data. Previously delivered pixels and
   suspended browser memory cannot be retroactively revoked. Multi-request views
   are not a database transaction; each API call validates its own snapshot.
