@@ -1,6 +1,7 @@
+import type { infer as Infer } from 'zod';
 import { Suspense, useEffect } from 'react';
 import { createFileRoute, useLocation } from '@tanstack/react-router';
-import { z } from 'zod';
+import { schema as z } from '@/lib/csp-validation';
 import { ConnectedEntry } from '@/components/workstation/ConnectedWorkspace';
 import { WorkspaceShell } from '@/components/workstation/WorkspaceShell';
 import { DecisionList, type BrowserFilters } from '@/components/workstation/DecisionList';
@@ -40,7 +41,9 @@ export const Route = createFileRoute('/')({
 function Atlas() {
   const search = Route.useSearch();
   const searchStr = useLocation({ select: location => location.searchStr });
-  if (search.mode === 'connected-fictional') return <ConnectedEntry key={searchStr} />;
+  if (search.mode === 'connected-fictional' || search.mode === 'connected-authentic') {
+    return <ConnectedEntry key={searchStr} authentic={search.mode === 'connected-authentic'} />;
+  }
   if (search.mode !== undefined && search.mode !== 'fixture') return <main className="p-6"><p role="alert">Unsupported research mode. No data is displayed.</p><a href="/">Switch to fixture mode</a></main>;
   return <Suspense fallback={<p role="status" className="p-6">Loading fictional workspace…</p>}><DecisionBrowser /></Suspense>;
 }
@@ -61,7 +64,7 @@ function DecisionBrowser() {
       return { ...previous, decision: current?.id, case: undefined };
     }, replace: true, resetScroll: false });
   }, [canonicalId, search.decision, search.case, decisions, navigate]);
-  const set = (next: Partial<z.infer<typeof searchSchema>>) => {
+  const set = (next: Partial<Infer<typeof searchSchema>>) => {
     void navigate({ to: '/', search: (previous) => {
       const merged = { ...previous, ...next };
       const selected = resolveDecision(visibleDecisions(decisions, browserFilters(merged)), merged.decision ?? parseSelection(merged).caseId);
@@ -86,7 +89,7 @@ function DecisionBrowser() {
   </WorkspaceShell>;
 }
 
-function browserFilters(search: z.infer<typeof searchSchema>): BrowserFilters {
+function browserFilters(search: Infer<typeof searchSchema>): BrowserFilters {
   return {
     q: search.q ?? '',
     outcome: ['TARGET', 'STOP', 'EXPIRED', 'BLOCKED'].includes(search.outcome ?? '') ? search.outcome ?? 'all' : 'all',

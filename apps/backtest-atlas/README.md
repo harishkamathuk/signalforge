@@ -8,7 +8,8 @@ with deterministic fictional research fixtures.
 
 Atlas retains its independent fixture mode. SF-335 Checkpoint A adds an
 explicit connected-fictional categorical mode through the existing SF-366
-Research API. Authentic research remains unsupported.
+Research API. Checkpoint B adds bounded saved-chart presentation.
+Authentic integration remains subject to separate local qualification and approval.
 
 The application was originally developed with
 [Lovable](https://lovable.dev).
@@ -61,7 +62,7 @@ The `/scenario-analysis` page compares scenario-specific lifecycle and outcome c
 Scope: [owner approval](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7751386695),
 [independent REC acceptance](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7751689328)
 and [accepted SF366 wire contract](https://github.com/harishkamathuk/signalforge/pull/375#issuecomment-7673663138).
-No chart, detailed lifecycle, economic, authentic, schema or strategy extension is included.
+Checkpoint A covers v1 categorical evidence. The v2 chart extension is described below.
 
 - Fixture mode is unchanged at `/`; select **Connected fictional research** or
   open `/?mode=connected-fictional`. Connected mode uses one explicit study per
@@ -79,8 +80,8 @@ No chart, detailed lifecycle, economic, authentic, schema or strategy extension 
 - The existing API's closed schema and exact canonical lane keys are validated
   on the server and again by the consumer. The committed detail example is pinned
   to PR375 HEAD `015f0c651e7818d4f05484d9a10c67b3eea3722a`, blob
-  `3feb0c66596478c5b345f709b6b3b47b45a17fb3`. Chart and detailed lifecycle
-  remain unavailable; economics withheld.
+  `3feb0c66596478c5b345f709b6b3b47b45a17fb3`. In v1, chart and detailed lifecycle
+  remain unavailable and economics remain withheld.
 - Transport readiness is not evidence readiness. The connected view uses no
   fixture query cache; each selection/filter/page/revalidation calls the API.
   A 15-second active-browser lease starts at request initiation; revalidation
@@ -122,3 +123,32 @@ database. No new deployment or protected research authority follows.
 This is engineering evidence only; no chart qualification, performance,
 scientific or authentic cutover claim. G6 consumed; OOS SEALED; UNKNOWN != PASS;
 T09b UNPROVEN_NOT_PASS; execution_valid=false.
+
+### SF367 Checkpoint B — saved decision charts
+
+The [minimum chart contract](../../docs/engineering/sf367-minimum-chart-v1.md)
+governs the two v2 reads alongside v1. In connected fictional mode, select a
+decision to inspect its saved minute candles and switch among four modeled
+lanes. The crosshair preserves exact OHLC text and reports volume only in its
+declared units. Dashed levels and event labels are scenario-conditioned.
+No observed execution or gross modeled R is disclosed. Blocked lanes have no R.
+
+A capability response does not guarantee a chart. Missing eligible charts show
+NOT_PERSISTED. Exact-split, censored and unsupported cases show UNSUPPORTED.
+Inconsistent identity, categories, availability or malformed evidence clear
+the entire selection. If exact prices collapse at rendering precision, the
+chart is unavailable. Selection and refresh share the active workspace lease
+and cancellation boundary. The categorical API's own disclosures remain separate.
+
+The server accepts an authentic-mode shell only at the loopback root with
+`?mode=connected-authentic`, a matching server-only `SF335_CONNECTED_MODE`,
+fixed `SF335_CONNECTED_STUDY_ALIAS`, and the restricted API bindings above.
+The URL alone grants no access. This code path is for synthetic verification
+until separate owner approval, OS-level egress isolation and local readiness.
+No authentic launch or migration is part of B3.
+
+In the isolated browser runner, run `node node_modules/@playwright/test/cli.js test --config chart.config.mjs`
+after the normal production suite. The locked worker uses inert test bindings
+and Playwright intercepts API reads with invented packets. This checks shell
+privacy, chart behavior and denial independently of the separate B4 integrated
+PostgreSQL and standalone API proof.

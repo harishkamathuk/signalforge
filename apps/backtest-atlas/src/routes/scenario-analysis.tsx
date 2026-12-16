@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
-import { z } from 'zod';
+import { schema as z } from '@/lib/csp-validation';
 import { WorkspaceShell } from '@/components/workstation/WorkspaceShell';
 import { ScenarioAnalysis } from '@/components/workstation/ScenarioPages';
 import { workspaceQuery } from '@/research/queries';

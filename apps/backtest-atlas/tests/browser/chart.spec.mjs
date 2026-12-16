@@ -1,0 +1,105 @@
+import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const fixture = JSON.parse(readFileSync(process.env.ATLAS_ROOT + '/../../tests/fixtures/sf367/chart-v1.json', 'utf8'));
+const { chart, decision_id, study_id, ...base } = fixture;
+const common = { ...base, data_mode: 'AUTHENTIC' };
+const v1 = { ...common, schema: 'sf-research-api-v1' };
+const unavailable = { status: 'UNAVAILABLE', reason_code: 'NOT_PERSISTED' };
+const keys = Object.entries(chart.view.lanes).flatMap(([profile, group]) => Object.keys(group).map(path => ({ profile, path })));
+const scenarios = keys.map(key => {
+  const lane = chart.view.lanes[key.profile][key.path];
+  return { ...key, membership: lane.membership, category: lane.state === 'CLOSED' ? lane.reason : lane.state };
+});
+const decision = { decision_id, decision_end_utc: decision_id, scenarios };
+const prefix = '/v1/studies/' + study_id;
+const packets = {
+  '/v1/ready': { schema: 'sf335-backend-ready-v1' },
+  '/v1/status': { ...v1, ready: true, chart: false, economics: false, max_page_size: 100, sort: ['newest', 'oldest'], cache_ttl_ms: 0 },
+  '/v1/studies': { ...v1, studies: [{ study_id, unique_actionable: 1, scenarios: keys, metadata_availability: unavailable,
+    strategy_id: 'btc_momentum_baseline_v0', strategy_version: '0.1.0-experimental',
+    is_start: '2025-10-31T00:00:00+00:00', is_end: '2026-07-01T00:00:00+00:00' }] },
+  [prefix + '/inventory']: { ...v1, study_id, inventory: { schema: 'sf335-research-inventory-v1', window: 'IS',
+    execution_valid: false, certainty: 'SCENARIO_CONDITIONED', unique_actionable: 1, exact_split_decisions: 0,
+    lifecycle_candidates_not_chart_qualified: 1, scenarios: keys.map((key, i) => {
+      const category = scenarios[i].category;
+      return { ...key, actionable: 1, created: Number(category !== 'BLOCKED'), completed_modeled: Number(['TARGET', 'STOP'].includes(category)),
+        blocked: 0, target: 0, stop: 0, expired: 0, censored: 0, unsupported: 0, [category.toLowerCase()]: 1 };
+    }) } },
+  [prefix + '/decisions']: { ...v1, study_id, decisions: [decision], total: 1, limit: 50, offset: 0, has_more: false, next_offset: null, continuation: null },
+  [prefix + '/decisions/' + decision_id]: { ...v1, study_id, decision, detailed_lifecycle: unavailable,
+    economics: { status: 'WITHHELD', reason_code: 'NOT_APPROVED' }, chart: { status: 'UNAVAILABLE', reason_code: 'UNSUPPORTED' } },
+  '/v2/chart/status': { ...common, study_id, ready: true, chart_supported: true, cache_ttl_ms: 0 },
+};
+const selected = '/v2/studies/' + study_id + '/decisions/' + decision_id + '/chart';
+
+test('synthetic locked shell, exact chart, selection and fail-closed refresh', async ({ page }) => {
+  const violations = [];
+  const token = 'a'.repeat(64);
+  let current = { ...common, study_id, decision_id, chart };
+  page.on('request', r => {
+    if (new URL(r.url()).origin !== 'http://127.0.0.1:4173' || r.headers().authorization ||
+        JSON.stringify(r.headers()).includes(token)) violations.push('external or credential');
+  });
+  page.on('pageerror', () => violations.push('page error'));
+  await page.addInitScript(() => {
+    window.reportCount = 0;
+    window.__lovableEvents = { captureException: () => window.reportCount++ };
+    window.__lovableReportRuntimeError = () => window.reportCount++;
+    document.addEventListener('securitypolicyviolation', () => window.reportCount++);
+  });
+  await page.route('**/api/research/**', route => {
+    const path = new URL(route.request().url()).pathname.slice('/api/research'.length);
+    if (route.request().headers()['x-sf335-connected'] !== 'authentic') violations.push('mode');
+    return route.fulfill({ json: path === selected ? current : packets[path], headers: { 'cache-control': 'no-store, private' } });
+  });
+  for (const path of ['/', '/overview', '/?mode=fixture', '/?mode=connected-fictional', '/?mode=connected-authentic&mode=fixture']) {
+    expect((await page.request.get(path)).status()).toBe(403);
+  }
+  const response = await page.goto('/?' + new URLSearchParams({ mode: 'connected-authentic', study: study_id, decision: decision_id }));
+  expect(response.headers()['content-security-policy']).toContain("script-src 'self' 'nonce-");
+  expect(response.headers()['referrer-policy']).toBe('no-referrer');
+  const html = await response.text();
+  const asset = await page.request.get(await page.locator('link[rel=stylesheet]').first().getAttribute('href'));
+  expect(asset.headers()['cache-control']).toBe('no-store, private');
+  expect(asset.headers()['content-security-policy']).toContain("connect-src 'self'");
+  const api = await page.request.get('/api/research/v2/chart/status', { headers: { 'x-sf335-connected': '1' } });
+  expect(api.status()).toBe(403);
+  expect(api.headers()['cache-control']).toBe('no-store, private');
+  expect(api.headers()['content-security-policy']).toContain("worker-src 'none'");
+  for (const secret of [token, study_id, decision_id, '100.0000', '__lovable']) expect(html).not.toContain(secret);
+  const panel = page.getByLabel('Saved decision chart');
+  await expect(panel.locator('canvas').first()).toBeVisible();
+  await expect(panel.getByLabel('Exact candle')).toContainText('O 100.0000 · H 103.00 · L 98.00 · C 101.00 · Volume UNAVAILABLE');
+  for (const [name, outcome] of [['Reference OHLC', 'TARGET'], ['Reference OLHC', 'STOP'], ['Adverse OHLC', 'EXPIRED'], ['Adverse OLHC', 'BLOCKED']]) {
+    await panel.getByRole('button', { name }).click();
+    await expect(panel).toContainText(outcome);
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    await expect(panel.getByText(/Gross modeled R/)).toHaveCount(outcome === 'BLOCKED' ? 0 : 1);
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  current = { ...current, chart: unavailable };
+  await page.getByRole('button', { name: 'Revalidate' }).click();
+  await expect(page.getByText('Saved chart · UNAVAILABLE / NOT_PERSISTED')).toBeVisible();
+  await expect(page.locator('canvas')).toHaveCount(0);
+  current = { ...current, chart };
+  await page.getByRole('button', { name: 'Revalidate' }).click();
+  await expect(panel.locator('canvas').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Clear requested selection' }).click();
+  await expect(page.locator('canvas')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Select connected decision ' + decision_id }).click();
+  await expect(panel.locator('canvas').first()).toBeVisible();
+  const mismatched = structuredClone(chart);
+  mismatched.view.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1.reason = 'STOP';
+  current = { ...current, chart: mismatched };
+  await page.getByRole('button', { name: 'Revalidate' }).click();
+  await expect(page.getByRole('alert')).toContainText('Invalid or incompatible');
+  await expect(page.locator('canvas')).toHaveCount(0);
+  current = { ...current, chart, data_mode: 'FICTIONAL' };
+  await page.getByRole('button', { name: 'Revalidate' }).click();
+  await expect(page.getByRole('alert')).toContainText('Invalid or incompatible');
+  await expect(page.getByLabel('Connected inventory')).toHaveCount(0);
+  expect(await page.evaluate(() => [window.reportCount, localStorage.length, sessionStorage.length])).toEqual([0, 0, 0]);
+  expect(violations).toEqual([]);
+});

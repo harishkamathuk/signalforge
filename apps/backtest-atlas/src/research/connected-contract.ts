@@ -1,3 +1,4 @@
+import { capability, chartPacket, type Mode } from './chart-contract';
 import { z } from 'zod';
 
 // SF366 v1 is categorical. Never adapt these responses into FictionalCase.
@@ -31,7 +32,7 @@ export const decisionSchema = z.strictObject({
 }).refine(v => v.decision_id === v.decision_end_utc
   && (v.decision_id !== end || v.scenarios.every(s => s.category === 'BLOCKED' || s.category === 'CENSORED')));
 const envelope = {
-  schema: z.literal('sf-research-api-v1'), data_mode: z.literal('FICTIONAL'),
+  schema: z.literal('sf-research-api-v1'), data_mode: z.enum(['FICTIONAL','AUTHENTIC']),
   execution_valid: z.literal(false), certainty: z.literal('SCENARIO_CONDITIONED'), window: z.literal('IS'),
 };
 const notPersisted = z.strictObject({ status: z.literal('UNAVAILABLE'), reason_code: z.literal('NOT_PERSISTED') });
@@ -43,7 +44,7 @@ const statusSchema = z.strictObject({
 const catalogSchema = z.strictObject({
   ...envelope, studies: z.tuple([z.strictObject({
     study_id: aliasSchema, is_start: z.literal(start), is_end: z.literal(end), unique_actionable: count,
-    strategy_id: z.null(), strategy_version: z.null(),
+    strategy_id: z.literal('btc_momentum_baseline_v0').nullable(), strategy_version: z.literal('0.1.0-experimental').nullable(),
     scenarios: z.array(laneKey).refine(uniqueLanes), metadata_availability: notPersisted,
   })]),
 });
@@ -85,6 +86,8 @@ export type Profile = z.infer<typeof profile>;
 export type Category = z.infer<typeof category>;
 
 type Target =
+  | { kind: 'capability'; target: string }
+  | { kind: 'chart'; target: string; alias: string; id: string }
   | { kind: 'ready' | 'status' | 'catalog'; target: string }
   | { kind: 'inventory'; target: string; alias: string }
   | { kind: 'page'; target: string; alias: string; query: URLSearchParams }
@@ -121,6 +124,11 @@ function validQuery(query: URLSearchParams) {
 
 // Closed operation allowlist: no arbitrary URL, encoded path, host or proxy target.
 export function parseTarget(target: string): Target | null {
+  if (target === '/v2/chart/status') return { kind: 'capability', target };
+  const chart = /^\/v2\/studies\/([a-z][a-z0-9-]{0,63})\/decisions\/([^/]+)\/chart$/.exec(target);
+  if (chart?.[1] && chart[2] && canonicalDecision(chart[2])) {
+    return { kind: 'chart', target, alias: chart[1], id: chart[2] };
+  }
   if (target.length > 2048 || target.includes('#') || !target.startsWith('/v1/')) return null;
   const question = target.indexOf('?');
   const pathname = question < 0 ? target : target.slice(0, question);
@@ -159,8 +167,20 @@ function pageMatches(value: Page, target: Extract<Target, {kind: 'page'}>) {
 
 // Return only validated, closed-schema objects. The server uses this before any
 // response reaches the browser; the client repeats the check at its boundary.
-export function decode(target: Target, raw: unknown) {
+export function decode(target: Target, raw: unknown, mode: Mode = 'FICTIONAL', alias?: string) {
+  if (target.kind !== 'ready' && (!raw || typeof raw !== 'object' || !('data_mode' in raw) || raw.data_mode !== mode)) return null;
+  if (alias && 'alias' in target && target.alias !== alias) return null;
   switch (target.kind) {
+    case 'capability': {
+      const r = capability.safeParse(raw);
+      return r.success && (!alias || r.data.study_id === alias) ? { kind: 'capability' as const, value: r.data } : null;
+    }
+    case 'chart': {
+      const r = chartPacket.safeParse(raw);
+      return r.success && r.data.study_id === target.alias && r.data.decision_id === target.id
+        && (target.id !== end || (r.data.chart.status === 'UNAVAILABLE' && r.data.chart.reason_code === 'UNSUPPORTED'))
+        ? { kind: 'chart' as const, value: r.data } : null;
+    }
     case 'ready': {
       const r = readySchema.safeParse(raw); return r.success ? { kind: 'ready' as const, value: r.data } : null;
     }
@@ -168,7 +188,11 @@ export function decode(target: Target, raw: unknown) {
       const r = statusSchema.safeParse(raw); return r.success ? { kind: 'status' as const, value: r.data } : null;
     }
     case 'catalog': {
-      const r = catalogSchema.safeParse(raw); return r.success ? { kind: 'catalog' as const, value: r.data } : null;
+      const r = catalogSchema.safeParse(raw);
+      if (!r.success) return null;
+      const study = r.data.studies[0];
+      return (!alias || study.study_id === alias) && (study.strategy_id !== null) === (mode === 'AUTHENTIC')
+        && (study.strategy_version !== null) === (mode === 'AUTHENTIC') ? { kind: 'catalog' as const, value: r.data } : null;
     }
     case 'inventory': {
       const r = inventorySchema.safeParse(raw);

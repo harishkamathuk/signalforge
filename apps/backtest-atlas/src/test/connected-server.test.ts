@@ -74,3 +74,43 @@ describe('connected server boundary', () => {
     expect(await disconnected.json()).toEqual({ schema: 'sf335-connected-error-v1', code: 'DISCONNECTED' });
   });
 });
+
+describe('SF367 server-bound synthetic sessions', () => {
+  const chart = JSON.parse(readFileSync(resolve('../../tests/fixtures/sf367/chart-v1.json'), 'utf8'));
+  const path = '/api/research/v2/studies/example-study/decisions/2026-01-01T00:05:00+00:00/chart';
+  const bindings = { ...config, SF335_CONNECTED_MODE: 'authentic', SF335_CONNECTED_STUDY_ALIAS: 'example-study' };
+  const optIn = { 'x-sf335-connected': 'authentic' };
+
+  it('requires the server mode and alias, and validates both versions independently', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    expect((await connectedResearch(request(path, optIn), config)).status).toBe(403);
+    expect((await connectedResearch(request(path), bindings)).status).toBe(403);
+    expect((await connectedResearch(request(path.replace('example-study', 'other'), optIn), bindings)).status).toBe(403);
+    expect((await connectedResearch(request(path + '?range=1', optIn), bindings)).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const synthetic = { ...chart, data_mode: 'AUTHENTIC' };
+    for (const [value, status] of [[synthetic, 200], [chart, 503], [fixture, 503], [{ ...synthetic, binding: token }, 503]] as const) {
+      fetchMock.mockResolvedValueOnce(upstream(value));
+      const response = await connectedResearch(request(path, optIn), bindings);
+      expect(response.status).toBe(status);
+      expect(await response.text()).not.toContain(token);
+    }
+    fetchMock.mockResolvedValueOnce(upstream(chart));
+    expect(await (await connectedResearch(request(path), config)).json()).toStrictEqual(chart);
+  });
+
+  it('denies a capability for a different alias and wrong-version errors', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { decision_id, chart: projection, ...base } = chart;
+    const capability = { ...base, data_mode: 'AUTHENTIC', ready: true, chart_supported: true, cache_ttl_ms: 0 };
+    const status = '/api/research/v2/chart/status';
+    fetchMock.mockResolvedValueOnce(upstream({ ...capability, study_id: 'other' }))
+      .mockResolvedValueOnce(upstream(capability))
+      .mockResolvedValueOnce(upstream({ schema: 'sf-research-api-v1', code: 'INVALID_QUERY' }, 400));
+    expect((await connectedResearch(request(status, optIn), bindings)).status).toBe(503);
+    expect((await connectedResearch(request(status, optIn), bindings)).status).toBe(200);
+    expect((await connectedResearch(request(status, optIn), bindings)).status).toBe(503);
+  });
+});

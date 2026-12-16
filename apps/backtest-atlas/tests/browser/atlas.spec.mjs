@@ -358,3 +358,9 @@ test('scenario analysis, drilldown and provider diagnostics', async ({ page }, i
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   await page.screenshot({path: info.outputPath('diagnostics-mobile.png'), fullPage: true});
 });
+
+test('a URL cannot activate authentic research on a fixture worker', async ({ page }) => {
+  const response = await page.request.get('/?mode=connected-authentic', { maxRedirects: 0 });
+  expect(response.status()).toBe(403);
+  expect(await response.text()).toBe('TRANSPORT_DENIED');
+});

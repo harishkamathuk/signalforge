@@ -1,7 +1,5 @@
-import "./lib/error-capture";
-import { connectedResearch } from "./research/connected.server";
-
-import { consumeLastCapturedError } from "./lib/error-capture";
+import { configuration, connectedResearch } from './research/connected.server';
+import { allowedSession, privateResponse } from './research/privacy.server';
 import { renderErrorPage } from "./lib/error-page";
 
 type ServerEntry = {
@@ -34,48 +32,37 @@ async function getServerEntry(): Promise<ServerEntry> {
   return serverEntryPromise;
 }
 
-// h3 swallows in-handler throws into a normal 500 Response with body
-// {"unhandled":true,"message":"HTTPError"} — try/catch alone never fires for those.
-async function normalizeCatastrophicSsrResponse(response: Response): Promise<Response> {
-  if (response.status < 500) return response;
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json")) return response;
-
-  const body = await response.clone().text();
-  if (!isH3SwallowedErrorBody(body)) return response;
-
-  console.error(consumeLastCapturedError() ?? new Error(`h3 swallowed SSR error: ${body}`));
-  return new Response(renderErrorPage(), {
-    status: 500,
-    headers: { "content-type": "text/html; charset=utf-8" },
-  });
-}
-
-function isH3SwallowedErrorBody(body: string): boolean {
-  try {
-    const payload = JSON.parse(body) as { unhandled?: unknown; message?: unknown };
-    return payload.unhandled === true && payload.message === "HTTPError";
-  } catch {
-    return false;
-  }
-}
-
-// Hosting compresses every response at the edge. Never compress a body (gzip, brotli,
-// CompressionStream) or set content-encoding here or in a server route: the body gets encoded
-// twice and renders garbled.
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
-      if (new URL(request.url).pathname.startsWith("/api/research/")) return await connectedResearch(request, researchEnvironment(request, env));
-      const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
-    } catch (error) {
-      console.error(error);
-      return new Response(renderErrorPage(), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+      const bindings = researchEnvironment(request, env);
+      const url = new URL(request.url);
+      const config = configuration(bindings);
+      const authentic = config.success && config.data.SF335_CONNECTED_MODE === 'authentic';
+      const requested = url.searchParams.getAll('mode').includes('connected-authentic');
+      if (url.pathname.startsWith('/api/research/')) {
+        return await privateResponse(await connectedResearch(request, bindings));
+      }
+      if (authentic || requested || (typeof bindings === 'object' && bindings !== null &&
+          'SF335_CONNECTED_MODE' in bindings && bindings.SF335_CONNECTED_MODE === 'authentic') ||
+          (typeof process !== 'undefined' && process.env['SF335_CONNECTED_MODE'] === 'authentic')) {
+        const alias = config.success && config.data.SF335_CONNECTED_STUDY_ALIAS;
+        if (!authentic || !alias || !allowedSession(request, alias)) {
+          return await privateResponse(new Response('TRANSPORT_DENIED', { status: 403 }));
+        }
+        // Never serialize an explicit selection into SSR or hydration state.
+        const shell = new Request(url.origin + '/?mode=connected-authentic', { headers: request.headers });
+        const response = await (await getServerEntry()).fetch(shell, env, ctx);
+        if (response.status !== 200) throw new Error('SSR_UNAVAILABLE');
+        return await privateResponse(response);
+      }
+      const response = await (await getServerEntry()).fetch(request, env, ctx);
+      if (response.status >= 500) throw new Error('SSR_UNAVAILABLE');
+      return response;
+    } catch {
+      return privateResponse(new Response(renderErrorPage(), {
+        status: 500, headers: { 'content-type': 'text/html; charset=utf-8' },
+      }));
     }
   },
 };
