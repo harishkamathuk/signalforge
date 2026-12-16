@@ -1,0 +1,50 @@
+{
+  "schema": "sf-research-api-v1",
+  "data_mode": "FICTIONAL",
+  "execution_valid": false,
+  "certainty": "SCENARIO_CONDITIONED",
+  "window": "IS",
+  "study_id": "fixture-study",
+  "decision": {
+    "decision_id": "2025-10-31T00:05:00+00:00",
+    "decision_end_utc": "2025-10-31T00:05:00+00:00",
+    "scenarios": [
+      {
+        "path": "BTC_OHLC_PATH_V1",
+        "profile": "ADVERSE_RAW",
+        "category": "TARGET",
+        "membership": "CREATED"
+      },
+      {
+        "path": "BTC_OHLC_PATH_V1",
+        "profile": "REFERENCE_RAW",
+        "category": "TARGET",
+        "membership": "CREATED"
+      },
+      {
+        "path": "BTC_OLHC_PATH_V1",
+        "profile": "ADVERSE_RAW",
+        "category": "STOP",
+        "membership": "CREATED"
+      },
+      {
+        "path": "BTC_OLHC_PATH_V1",
+        "profile": "REFERENCE_RAW",
+        "category": "STOP",
+        "membership": "CREATED"
+      }
+    ]
+  },
+  "detailed_lifecycle": {
+    "status": "UNAVAILABLE",
+    "reason_code": "NOT_PERSISTED"
+  },
+  "economics": {
+    "status": "WITHHELD",
+    "reason_code": "NOT_APPROVED"
+  },
+  "chart": {
+    "status": "UNAVAILABLE",
+    "reason_code": "UNSUPPORTED"
+  }
+}

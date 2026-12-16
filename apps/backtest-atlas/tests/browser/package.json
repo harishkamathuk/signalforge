@@ -1,0 +1,10 @@
+{
+  "name": "atlas-browser-runner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "1.56.1",
+    "wrangler": "4.50.0"
+  }
+}

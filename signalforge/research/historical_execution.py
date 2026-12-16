@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -23,6 +23,7 @@ from signalforge.domain.money import Price, ceil_to_tick, floor_to_tick
 from signalforge.domain.provenance import MarketSessionPolicyIdentity, RunIdentity
 from signalforge.domain.signals import Signal
 from signalforge.domain.time import CandleInterval, to_ist
+from signalforge.research.audited_source_slice_v1 import AuditedSourceSliceV1
 from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
 from signalforge.research.historical_bars import (
     HistoricalBar,
@@ -526,6 +527,21 @@ class _Active:
         return self.entry_fill is not None
 
 
+@dataclass(frozen=True, slots=True)
+class HistoricalStrictMinuteAudit:
+    """A single ADR-011 state-before-bucket strict assessment observation.
+
+    This optional audit channel is not an execution result or observed
+    intraminute chronology. Existing historical result identities exclude it.
+    """
+
+    bucket_start: datetime
+    eligible: bool
+    assessed: bool
+    ambiguous: bool
+    reason: str
+
+
 class HistoricalBarExecutionRunner:
     """Single-security historical lifecycle using only canonical one-minute evidence."""
 
@@ -541,15 +557,20 @@ class HistoricalBarExecutionRunner:
         tick_schedule: TickSizeSchedule | None,
         execution_profile: HistoricalExecutionAssumptionProfile,
         market_session_policy: HistoricalSessionPolicy = NSE_INTRADAY_MARKET_SESSION_POLICY,
-        raw_source: RawDiagnosticSource | None = None,
+        raw_source: RawDiagnosticSource | AuditedSourceSliceV1 | None = None,
         measurement_start: datetime | None = None,
         continuation_policy: HistoricalContinuationPolicy = (
             HistoricalContinuationPolicy.FAIL_CLOSED_V1
         ),
+        strict_minute_observer: Callable[[HistoricalStrictMinuteAudit], None] | None = None,
     ) -> HistoricalExecutionRunResult:
         if not isinstance(continuation_policy, HistoricalContinuationPolicy):
             raise TypeError("Historical continuation policy must be explicitly versioned")
         raw = execution_profile.price_mode is HistoricalPriceMode.RAW_DIAGNOSTIC
+        if strict_minute_observer is not None and (
+            not raw or continuation_policy is not HistoricalContinuationPolicy.FAIL_CLOSED_V1
+        ):
+            raise ValueError("Strict minute audit requires FAIL_CLOSED_V1 RAW_DIAGNOSTIC")
         # Evidence and bars travel as one audited bundle, never as caller-paired IDs.
         source_diagnostic_id = None if raw_source is None else raw_source.source_diagnostic_id
         if not raw and continuation_policy is not HistoricalContinuationPolicy.FAIL_CLOSED_V1:
@@ -600,10 +621,13 @@ class HistoricalBarExecutionRunner:
             or str(dataset.manifest.instrument_id) != "DELTA:BTCUSD"
         ):
             raise ValueError("RAW_DIAGNOSTIC is restricted to approved DELTA:BTCUSD baseline")
+        # Resolve the validated source identity once for this invocation. The
+        # canonical hash is unchanged; never cache across datasets or runs.
+        dataset_id = str(dataset.dataset_id)
         run = RunIdentity(
             run_id=deterministic_id(
                 RunId,
-                str(dataset.dataset_id),
+                dataset_id,
                 strategy.config_identity.config_hash,
                 engine_calculation_version,
                 *(
@@ -642,9 +666,13 @@ class HistoricalBarExecutionRunner:
             bar = bar_by_start.get(start)
             if bar is None:
                 if active is not None:
+                    if strict_minute_observer is not None:
+                        strict_minute_observer(HistoricalStrictMinuteAudit(
+                            start, True, False, False, "MISSING_EXECUTION_EVIDENCE",
+                        ))
                     outcomes.append(_missing(active, start))
                     return _result(
-                        dataset,
+                        dataset_id,
                         strategy,
                         engine_calculation_version,
                         execution_profile,
@@ -662,6 +690,9 @@ class HistoricalBarExecutionRunner:
                 raise HistoricalContinuityError(candle)
 
             if active is not None:
+                # Audit causal eligibility before processing this minute.
+                # Arming at a completed 5m boundary cannot retroactively
+                # make the just-finished bar an eligible strict minute.
                 terminal = _process_bar(
                     active,
                     bar,
@@ -671,11 +702,28 @@ class HistoricalBarExecutionRunner:
                     market_session_policy,
                     continuation_policy,
                 )
+                if strict_minute_observer is not None:
+                    bounded_here = (
+                        terminal is not None
+                        and terminal.certainty is HistoricalOutcomeCertainty.BOUNDED_AMBIGUOUS
+                        and bool(terminal.ambiguity_reasons)
+                        and bool(terminal.reachability_evidence)
+                        and terminal.reachability_evidence[-1].bucket.start == start
+                    )
+                    unassessed = (
+                        terminal is not None
+                        and terminal.certainty is HistoricalOutcomeCertainty.UNRESOLVED
+                    )
+                    strict_minute_observer(HistoricalStrictMinuteAudit(
+                        start, True, not unassessed, bounded_here,
+                        ("BOUNDED_AMBIGUOUS" if bounded_here else
+                         "UNRESOLVED" if unassessed else "ASSESSED"),
+                    ))
                 if terminal is not None:
                     outcomes.append(terminal)
                     if _requires_run_termination(terminal):
                         return _result(
-                            dataset,
+                            dataset_id,
                             strategy,
                             engine_calculation_version,
                             execution_profile,
@@ -689,6 +737,10 @@ class HistoricalBarExecutionRunner:
                             continuation_policy,
                         )
                     active = None
+            elif strict_minute_observer is not None:
+                strict_minute_observer(HistoricalStrictMinuteAudit(
+                    start, False, False, False, "KNOWN_INELIGIBLE",
+                ))
 
             completed_candle = candle_by_end.get(bar.interval.end)
             if completed_candle is None:
@@ -736,7 +788,7 @@ class HistoricalBarExecutionRunner:
                 outcomes.append(_blocked(run, decision))
                 continue
             active = _arm(
-                dataset,
+                dataset_id,
                 strategy,
                 run,
                 completed_candle,
@@ -763,7 +815,7 @@ class HistoricalBarExecutionRunner:
             )
 
         return _result(
-            dataset,
+            dataset_id,
             strategy,
             engine_calculation_version,
             execution_profile,
@@ -779,7 +831,7 @@ class HistoricalBarExecutionRunner:
 
 
 def _arm(
-    dataset: HistoricalBarDataset,
+    dataset_id: str,
     strategy: Strategy,
     run: RunIdentity,
     candle: CompletedCandle,
@@ -818,7 +870,7 @@ def _arm(
     return _Active(
         config_hash(
             {
-                "dataset_id": str(dataset.dataset_id),
+                "dataset_id": dataset_id,
                 "signal_id": str(signal.signal_id),
             }
         ),
@@ -1424,7 +1476,7 @@ def _requires_run_termination(outcome: HistoricalExecutionOutcome) -> bool:
 
 
 def _result(
-    dataset: HistoricalBarDataset,
+    dataset_id: str,
     strategy: Strategy,
     engine_version: str,
     profile: HistoricalExecutionAssumptionProfile,
@@ -1444,7 +1496,7 @@ def _result(
         if raw else outcomes
     )
     return HistoricalExecutionRunResult(
-        dataset_id=str(dataset.dataset_id),
+        dataset_id=dataset_id,
         strategy_id=strategy.identity.strategy_id,
         strategy_version=strategy.identity.strategy_version,
         config_hash=strategy.config_identity.config_hash,

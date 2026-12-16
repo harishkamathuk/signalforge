@@ -1,0 +1,231 @@
+"""Versioned, owner-local categorical research query service."""
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+from collections import defaultdict
+from datetime import date
+from urllib.parse import parse_qsl, urlsplit
+
+from sqlalchemy.engine import Engine
+
+from signalforge.explorer.artifact import ArtifactStore
+from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
+from signalforge.explorer.inventory_import import read_admitted_projection, reconcile_inventory
+from signalforge.explorer.inventory_projection import CATEGORIES
+from signalforge.explorer.scope import LANES
+from signalforge.persistence.research_inventory import Projection, _inventory, _load
+from signalforge.persistence.research_provenance import StudyProvenance
+
+SCHEMA = "sf-research-api-v1"
+MAX_PAGE = 100
+UNAVAILABLE = {"status": "UNAVAILABLE", "reason_code": "NOT_PERSISTED"}
+WITHHELD = {"status": "WITHHELD", "reason_code": "NOT_APPROVED"}
+
+
+def wire(value: object) -> bytes:
+    """Encode only explicitly constructed response data."""
+    return json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+
+
+class InvalidQuery(ValueError):
+    """Malformed or unsupported request, with no reflected inputs."""
+
+
+def day(value: str) -> str:
+    """Accept only a canonical UTC calendar date."""
+    try:
+        if date.fromisoformat(value).isoformat() != value:
+            raise InvalidQuery()
+    except ValueError:
+        raise InvalidQuery() from None
+    return value
+
+
+def number(value: str, maximum: int) -> int:
+    """Parse a bounded non-negative canonical integer."""
+    if not re.fullmatch(r"0|[1-9][0-9]{0,8}", value) or int(value) > maximum:
+        raise InvalidQuery()
+    return int(value)
+
+
+class ResearchAPI:
+    """Serve one explicitly bound study per process; never enumerate raw database IDs."""
+
+    def __init__(
+        self, engine: Engine, alias: str, *,
+        store: ArtifactStore | None = None, case: str | None = None,
+        fictional_id: str | None = None,
+    ) -> None:
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", alias):
+            raise AdapterUnavailable()
+        if engine.dialect.name != "postgresql":
+            raise AdapterUnavailable()
+        self.engine = engine
+        self.alias = alias
+        self.store = store
+        self.case = case
+        self.session_key = secrets.token_bytes(32)
+        if store is not None and case is not None and fictional_id is None:
+            self.mode = "AUTHENTIC"
+            with engine.connect() as connection:
+                self.study_id = reconcile_inventory(connection, store, case)
+        elif store is None and case is None and fictional_id is not None:
+            if not re.fullmatch(r"[0-9a-f]{64}", fictional_id):
+                raise AdapterUnavailable()
+            self.mode = "FICTIONAL"
+            self.study_id = fictional_id
+        else:
+            raise AdapterUnavailable()
+
+    def request(self, target: str) -> tuple[int, bytes]:
+        """Dispatch after transport authentication; fail closed on any evidence error."""
+        try:
+            return 200, self._request(target)
+        except (InvalidQuery, UnicodeError):
+            return 400, wire({"schema": SCHEMA, "code": "INVALID_QUERY"})
+        except Exception:
+            return 503, wire({"schema": SCHEMA, "code": "EVIDENCE_UNAVAILABLE"})
+
+    def _request(self, target: str) -> bytes:
+        if len(target) > 2048 or "#" in target or not target.startswith("/v1/"):
+            raise InvalidQuery()
+        parsed = urlsplit(target)
+        if parsed.scheme or parsed.netloc or parsed.fragment or "%" in parsed.path:
+            raise InvalidQuery()
+        try:
+            pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True,
+                              max_num_fields=11, errors="strict")
+        except ValueError:
+            raise InvalidQuery() from None
+        query = dict(pairs)
+        if len(query) != len(pairs):
+            raise InvalidQuery()
+        prefix = "/v1/studies/" + self.alias
+        route = parsed.path
+        if route in ("/v1/status", "/v1/studies", prefix + "/inventory"):
+            if query:
+                raise InvalidQuery()
+        elif route == prefix + "/decisions":
+            pass
+        elif route.startswith(prefix + "/decisions/"):
+            if query or "/" in route.removeprefix(prefix + "/decisions/"):
+                raise InvalidQuery()
+        else:
+            raise AdapterUnavailable()
+
+        def render(rows: Projection, count: int, identity: StudyProvenance | None) -> bytes:
+            return wire(self._render(route, prefix, query, rows, count, identity))
+
+        with self.engine.connect() as connection:
+            if self.store is not None and self.case is not None:
+                return read_admitted_projection(
+                    connection, self.study_id, self.store, self.case, render,
+                )
+            rows, count, _, raw = _load(connection, self.study_id)
+            if raw is not None or self.mode != "FICTIONAL":
+                raise AdapterUnavailable()
+            return render(rows, count, None)
+
+    def _render(
+        self, route: str, prefix: str, query: dict[str, str],
+        rows: Projection, count: int, identity: StudyProvenance | None,
+    ) -> dict[str, object]:
+        result: dict[str, object] = {
+            "schema": SCHEMA, "data_mode": self.mode, "execution_valid": False,
+            "certainty": "SCENARIO_CONDITIONED", "window": "IS",
+        }
+        if route == "/v1/status":
+            return {**result, "ready": True, "chart": False, "economics": False,
+                    "max_page_size": MAX_PAGE, "sort": ["newest", "oldest"],
+                    "cache_ttl_ms": 0}
+        scenarios = [{"path": path, "profile": profile} for path, profile in sorted(LANES)]
+        if route == "/v1/studies":
+            return {**result, "studies": [{
+                "study_id": self.alias, "is_start": IS_START.isoformat(),
+                "is_end": IS_END.isoformat(), "unique_actionable": count,
+                "strategy_id": identity.strategy_id if identity else None,
+                "strategy_version": identity.strategy_version if identity else None,
+                "scenarios": scenarios, "metadata_availability": UNAVAILABLE,
+            }]}
+        result["study_id"] = self.alias
+        if route == prefix + "/inventory":
+            return {**result, "inventory": _inventory(rows, count)}
+        grouped: dict[str, list[dict[str, str]]] = defaultdict(list)
+        for key, path, profile, category in rows:
+            grouped[key].append({
+                "path": path, "profile": profile, "category": category,
+                "membership": "BLOCKED" if category == "BLOCKED" else "CREATED",
+            })
+
+        def decision(key: str) -> dict[str, object]:
+            return {"decision_id": key, "decision_end_utc": key,
+                    "scenarios": grouped[key]}
+
+        if route != prefix + "/decisions":
+            key = route.removeprefix(prefix + "/decisions/")
+            if key not in grouped:
+                raise AdapterUnavailable()
+            return {**result, "decision": decision(key),
+                    "detailed_lifecycle": UNAVAILABLE, "economics": WITHHELD,
+                    "chart": {"status": "UNAVAILABLE", "reason_code": "UNSUPPORTED"}}
+        allowed = {"search", "from", "to", "path", "profile", "category",
+                   "sort", "limit", "offset", "continuation"}
+        if query.keys() - allowed:
+            raise InvalidQuery()
+        sort = query.get("sort", "newest")
+        if sort not in ("newest", "oldest"):
+            raise InvalidQuery()
+        limit = number(query.get("limit", "50"), MAX_PAGE)
+        offset = number(query.get("offset", "0"), 100_000)
+        if limit == 0:
+            raise InvalidQuery()
+        start = day(query["from"]) if "from" in query else ""
+        end = day(query["to"]) if "to" in query else "9999-12-31"
+        if start > end:
+            raise InvalidQuery()
+        search = query.get("search", "")
+        if not re.fullmatch(r"[0-9T:+-]{0,25}", search):
+            raise InvalidQuery()
+        lane = (query.get("path", ""), query.get("profile", ""))
+        filter_category = query.get("category")
+        if filter_category is not None:
+            if lane not in LANES or filter_category not in CATEGORIES:
+                raise InvalidQuery()
+        elif "path" in query or "profile" in query:
+            raise InvalidQuery()
+        keys = sorted(
+            (key for key, lane_rows in grouped.items()
+             if start <= key[:10] <= end and search in key
+             and (filter_category is None or any(
+                 (row["path"], row["profile"]) == lane and row["category"] == filter_category
+                 for row in lane_rows))),
+            reverse=sort == "newest",
+        )
+        context = {key: value for key, value in query.items()
+                   if key not in ("offset", "continuation")}
+
+        def continuation(position: int) -> str:
+            # Session-keyed, IS-only projection and exact query/offset binding.
+            # No private provenance or raw projection digest on the wire.
+            return hmac.new(self.session_key, wire([
+                self.alias, self.mode, rows, sorted(context.items()), position,
+            ]), hashlib.sha256).hexdigest()
+
+        supplied = query.get("continuation")
+        if supplied is not None and not re.fullmatch(r"[0-9a-f]{64}", supplied):
+            raise InvalidQuery()
+        if ((offset > 0 or supplied is not None)
+                and (supplied is None
+                     or not hmac.compare_digest(supplied, continuation(offset)))):
+            raise InvalidQuery()
+        if offset > len(keys):
+            raise InvalidQuery()
+        following = offset + limit
+        more = following < len(keys)
+        return {**result, "decisions": [decision(key) for key in keys[offset:following]],
+                "total": len(keys), "offset": offset, "limit": limit, "has_more": more,
+                "next_offset": following if more else None,
+                "continuation": continuation(following) if more else None}

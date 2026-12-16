@@ -19,8 +19,13 @@ Issue-specific acceptance criteria remain authoritative for the work item. This 
 - New or materially changed public Python code must comply with the [Python Documentation Standard](python-documentation-standard.md).
 - Add mandatory rationale comments for non-obvious ordering, invariants, lifecycle safety, persistence/recovery sequencing and external-system constraints.
 - Update generated API documentation pages when a new public API surface should be discoverable.
+- The owner of a behaviour-changing PR identifies and updates affected capabilities, audience guides and evidence links. Apply the [documentation maintenance checks](documentation-maintenance.md) to material documentation or presentation changes.
 - Keep code, domain validation and persistence constraints mutually consistent.
 - Add or update tests for changed contracts, including negative/contradictory cases where relevant.
+
+## New protected economic-study applicability (SF-293)
+
+For each new protected study the PR and preregistration must reference a versioned study-specific ER-01–10 matrix and G1–G7 checklist. Before protected Gate D, independent 04 accepts the exact intended guarded launcher → original canonical v2 and separately produced, SHA-bound source/ADR-011 strict companions → durable T2 receipt/ack → detached saved-byte verifier → separately authorised IS-only economic report and, **only for an owner-approved single-user Option B diagnostic study**, authenticated owner-only coarse non-economic operational status. Prove through synthetic actual-entry positive, negative, undefined, source/strict insufficient and adversarial fail-closed cases that no OOS trading outcome/performance proxy or partial economics escapes. The owner may observe preapproved operational success/denial and failure family under that narrow policy, but no independently blinded OOS-validation claim follows. All immutable pre-exposure preregistration, attempt/failure/retry anti-selection audit, full-run source/science/custody, original historical qualification limits and later owner gates remain mandatory. Gross modeled R is not actual fills or after-cost profitability; an unqualified or missing mandatory proof is economic NO-GO. Historical B3 eligibility, worker resources and outcomes remain POSTRUN_ONLY. Former frozen SF-260 and Stage 6 decisions are unchanged. The template alone gives no protected release or Gate D approval.
 
 ## Strategy-abstraction proof
 

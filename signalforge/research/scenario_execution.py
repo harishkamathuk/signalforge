@@ -1,8 +1,8 @@
 """Isolated, research-only OHLC-path scenario simulation (SF-258).
 
 This module never asserts observed intraminute order, creates broker fills or
-alters the strict historical runner. The only registered path is a hypothetical
-Open -> High -> Low -> Close first-crossing order.
+alters the strict historical runner. The registered hypothetical paths are
+Open -> High -> Low -> Close and Open -> Low -> High -> Close; OLHC is synthetic-only.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 
@@ -27,7 +28,13 @@ from signalforge.domain.market import CandleQuality, CompletedCandle
 from signalforge.domain.money import Price
 from signalforge.domain.provenance import RunIdentity
 from signalforge.domain.signals import Signal
-from signalforge.research.btc_raw_diagnostic_input import RawDiagnosticSource
+from signalforge.research import audited_source_slice_v1 as sf260_slice
+from signalforge.research.btc_raw_diagnostic_input import (
+    FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
+    FROZEN_ORIGINAL_AUDIT_SHA256,
+    FROZEN_PROVISIONAL_REPORT_SHA256,
+    RawDiagnosticSource,
+)
 from signalforge.research.historical_bars import (
     HistoricalBar,
     HistoricalPriceBasis,
@@ -49,6 +56,9 @@ from signalforge.runtime.strategy import (
     StrategyEntryFillView,
     validate_armed_policy,
 )
+
+SF260_90D_VARIANT = "SF260_90D_AUDITED_V1"
+FULL_YEAR_VARIANT = "SF094_FULL_YEAR_V1"
 
 
 class ScenarioMode(StrEnum):
@@ -89,6 +99,18 @@ _REGISTERED_RULES = (
     VersionedRule("RAW_PROFILE_AFTER_BASE_V1", "1.0.0-proposal"),
 )
 
+_OLHC_RULES = (VersionedRule("OPEN_LOW_HIGH_CLOSE", "1.0.0-proposal"),
+               *_REGISTERED_RULES[1:])
+
+_SCENARIO_CALCULATIONS = MappingProxyType({
+    ("BTC_OHLC_PATH_V1", "0.1.0-proposal"): (
+        _REGISTERED_RULES, "btc-ohlc-path-scenario-v1",
+    ),
+    ("BTC_OLHC_PATH_V1", "0.1.0-proposal"): (
+        _OLHC_RULES, "btc-olhc-path-scenario-v1",
+    ),
+})
+
 
 @dataclass(frozen=True, slots=True)
 class ScenarioAssumptionSet:
@@ -103,21 +125,32 @@ class ScenarioAssumptionSet:
     fill_application_policy: VersionedRule
 
     def __post_init__(self) -> None:
-        if (self.scenario_id, self.scenario_version) != (
-            "BTC_OHLC_PATH_V1", "0.1.0-proposal"
-        ):
-            raise ValueError("Only approved BTC_OHLC_PATH_V1 version is registered")
+        expected = _SCENARIO_CALCULATIONS.get(
+            (self.scenario_id, self.scenario_version)
+        )
         actual = (
             self.price_path_rule, self.event_tie_policy, self.gap_policy,
             self.time_boundary_policy, self.fill_application_policy,
         )
-        if actual != _REGISTERED_RULES:
-            raise ValueError("Unknown or contradictory scenario subpolicy identity")
+        if expected is None or actual != expected[0]:
+            raise ValueError("Unknown or contradictory scenario identity/subpolicy")
+
+    @property
+    def calculation_version(self) -> str:
+        """Exact calculation identity registered for this complete assumption set."""
+        return _SCENARIO_CALCULATIONS[
+            (self.scenario_id, self.scenario_version)
+        ][1]
 
     @classmethod
     def btc_ohlc_path_v1(cls) -> ScenarioAssumptionSet:
-        """Construct the sole explicitly registered scenario; never a request default."""
+        """Construct the existing registered OHLC scenario without defaults."""
         return cls("BTC_OHLC_PATH_V1", "0.1.0-proposal", *_REGISTERED_RULES)
+
+    @classmethod
+    def btc_olhc_path_v1(cls) -> ScenarioAssumptionSet:
+        """Construct separately identified, hypothetical OLHC (synthetic-only)."""
+        return cls("BTC_OLHC_PATH_V1", "0.1.0-proposal", *_OLHC_RULES)
 
     def mapping(self) -> dict[str, object]:
         """Return all five independent rule versions without implicit defaults."""
@@ -178,7 +211,7 @@ class ScenarioResearchRequest:
     """Explicit synthetic or audited source plus frozen BTC research parameters."""
 
     mode: ScenarioMode
-    source: RawDiagnosticSource
+    source: RawDiagnosticSource | sf260_slice.AuditedSourceSliceV1
     strategy_selection: StrategySelection
     engine_calculation_version: str
     assumptions: ScenarioAssumptionSet
@@ -189,15 +222,49 @@ class ScenarioResearchRequest:
     measured_end: datetime
     repository_revision: str
     synthetic_fixture_identity: str | None = None
+    study_variant: str = FULL_YEAR_VARIANT
+    historical_admission: str | None = None
 
     def __post_init__(self) -> None:
         if self.mode is not ScenarioMode.SCENARIO_RESEARCH:
             raise ValueError("ScenarioResearchRequest must use SCENARIO_RESEARCH")
         if not isinstance(self.assumptions, ScenarioAssumptionSet):
             raise TypeError("Registered explicit scenario assumptions required")
+        protected_olhc = (
+            self.assumptions.scenario_id == "BTC_OLHC_PATH_V1"
+            and not self.source.source_diagnostic_id.startswith("synthetic-")
+        )
+        if protected_olhc and self.historical_admission != "SF308_HISTORICAL_V1":
+            raise ValueError("OLHC historical admission requires explicit SF308 permit")
+        if self.historical_admission is not None:
+            if (
+                self.historical_admission != "SF308_HISTORICAL_V1"
+                or self.study_variant != FULL_YEAR_VARIANT
+                or not isinstance(self.source, RawDiagnosticSource)
+                or self.source.source_diagnostic_id.startswith("synthetic-")
+                or self.source.historical_lineage is None
+            ):
+                raise ValueError("SF308 protected source admission lacks original audit")
+            original = self.source.historical_lineage
+            assert original is not None
+            if (
+                original["independent_audit_sha256"]
+                != FROZEN_ORIGINAL_AUDIT_SHA256
+                or original["source_diagnostic_id"]
+                != FROZEN_PROVISIONAL_REPORT_SHA256
+                or original["source_generation"] != "generation-0001"
+                or original["dataset_content_hash"]
+                != FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH
+                or original["dataset_content_hash"]
+                != self.source.dataset.content_hash
+            ):
+                raise ValueError("SF308 source original audit identity differs")
         if not isinstance(self.resources, ScenarioResourcePolicy):
             raise TypeError("Explicit finite scenario resource policy required")
-        if not isinstance(self.source, RawDiagnosticSource) or self.source.execution_valid:
+        if (
+            not isinstance(self.source, (RawDiagnosticSource, sf260_slice.AuditedSourceSliceV1))
+            or self.source.execution_valid
+        ):
             raise ValueError("Scenario requires provenance-bound non-execution-valid source")
         if (
             self.profile.price_mode is not HistoricalPriceMode.RAW_DIAGNOSTIC
@@ -237,6 +304,30 @@ class ScenarioResearchRequest:
                 raise ValueError("Scenario boundaries must align to completed five-minute candles")
         if self.is_start - coverage[0].start < timedelta(minutes=250 * 5):
             raise ValueError("Scenario requires 250 completed warm-up candles")
+        if self.study_variant not in (FULL_YEAR_VARIANT, SF260_90D_VARIANT):
+            raise ValueError("unknown or unversioned scenario study variant")
+        if self.study_variant == SF260_90D_VARIANT:
+            if not isinstance(self.source, sf260_slice.AuditedSourceSliceV1):
+                raise ValueError("90D protected variant requires audited source slice v1")
+            if (
+                coverage[0].start != sf260_slice.SOURCE_START
+                or coverage[0].end != sf260_slice.MEASURED_END
+                or self.is_start != sf260_slice.IS_START
+                or self.oos_start != sf260_slice.OOS_START
+                or self.measured_end != sf260_slice.MEASURED_END
+                or self.synthetic_fixture_identity is not None
+                or self.engine_calculation_version != "engine-v1"
+                or self.strategy_selection.parameters
+                or config_hash(self.resources.mapping())
+                != "28ecfb2d956a60ffbc33d334aeb379fcbabe61e056e3e254112ec34b0310c9d6"
+            ):
+                raise ValueError("90D variant input or frozen semantic identity differs")
+            if len(self.repository_revision) != 40 or any(
+                char not in "0123456789abcdef" for char in self.repository_revision
+            ):
+                raise ValueError("90D variant requires exact lowercase Git commit revision")
+        elif isinstance(self.source, sf260_slice.AuditedSourceSliceV1):
+            raise ValueError("audited source slice may not impersonate the full-year variant")
         if self.source.source_diagnostic_id.startswith("synthetic-"):
             if (
                 self.synthetic_fixture_identity is None
@@ -261,7 +352,7 @@ class ScenarioResearchRequest:
                 raise ValueError(
                     "Synthetic scenario requires test-only fixture source provenance"
                 )
-        else:
+        elif self.study_variant == FULL_YEAR_VARIANT:
             if self.synthetic_fixture_identity is not None:
                 raise ValueError("Protected runs may not claim synthetic strategy fixtures")
             # The protected-source bridge is the only authority for its source ID.
@@ -352,6 +443,29 @@ class ScenarioOutcome:
     exit_price: Decimal | None
     r: Decimal | None
     holding_span_1m_buckets: int | None
+    # Future-only reporting evidence; deliberately excluded from v1 mapping/hash.
+    signal_interval_start: datetime | None = None
+    signal_interval_end: datetime | None = None
+    valid_until_boundary: datetime | None = None
+    strategy_cutoff_boundary: datetime | None = None
+    terminal_event_bucket: datetime | None = None
+    attempted_entry_bucket: datetime | None = None
+    modeled_stop_price: Decimal | None = None
+    modeled_target_price: Decimal | None = None
+
+    def prospective_mapping(self) -> dict[str, object]:
+        """Return v2-only evidence without changing legacy v1 serialization."""
+        legacy = self.mapping()
+        for name in (
+            "signal_interval_start", "signal_interval_end", "valid_until_boundary",
+            "strategy_cutoff_boundary", "terminal_event_bucket",
+            "attempted_entry_bucket",
+        ):
+            value = getattr(self, name)
+            legacy[name] = None if value is None else value.isoformat()
+        legacy["modeled_stop_price"] = self.modeled_stop_price
+        legacy["modeled_target_price"] = self.modeled_target_price
+        return legacy
 
     def mapping(self) -> dict[str, object]:
         """Return explicitly scenario-conditioned and UTC-referenced economics."""
@@ -457,6 +571,46 @@ class ScenarioResearchResult:
             "blocked_decisions": [item.mapping() for item in self.blocked_decisions],
         }
 
+    def reportable_mapping(self) -> dict[str, object]:
+        """Future-only reportable result; v1 mapping and identity remain unchanged."""
+        result = self.mapping()
+        result["schema_version"] = "scenario-result-v2"
+        result["report_contract"] = "sf283-contained-gross-r-v1"
+        result["outcomes"] = [item.prospective_mapping() for item in self.outcomes]
+        return result
+
+    def write_reportable_new(
+        self, destination: Path, *, source_companion: Path, strict_companion: Path,
+    ) -> None:
+        """Exclusively persist v2 with exact hash-bound diagnostic companions.
+
+        Companion evidence must be produced independently before this operation.
+        It cannot be inferred from scenario traces or synthesized by this writer.
+        """
+        if destination.suffix != ".json" or not destination.parent.is_dir():
+            raise ValueError("Scenario destination must be JSON in an existing directory")
+        parent = destination.parent.resolve(strict=True)
+        if any(part in (".signalforge-data", "sf088", "sf096") for part in parent.parts):
+            raise ValueError("Cannot write future reportable output into protected evidence")
+        result = self.reportable_mapping()
+        companions: dict[str, str] = {}
+        for label, path in (
+            ("source_quality", source_companion),
+            ("strict_reference", strict_companion),
+        ):
+            if not path.is_file() or path.is_symlink():
+                raise ValueError("Required independently produced companion is missing or unsafe")
+            companions[label] = sha256(path.read_bytes()).hexdigest()
+        result["companion_sha256"] = companions
+        result_id = config_hash({"domain": "scenario-result-v2", "result": result})
+        with destination.open("x", encoding="utf-8") as stream:
+            stream.write(canonical_config_json({
+                "manifest": self.manifest.mapping(),
+                "result": result,
+                "scenario_result_id": result_id,
+            }))
+            stream.write("\n")
+
     def write_new(self, destination: Path) -> None:
         """Write canonical result exclusively; never overwrite protected or prior output."""
         if destination.suffix != ".json" or not destination.parent.is_dir():
@@ -499,7 +653,9 @@ class _Work:
 
 
 def _outcome(active: _Active, state: str, reason: str, bar: HistoricalBar | None = None,
-             exit_price: Price | None = None) -> ScenarioOutcome:
+             exit_price: Price | None = None, *,
+             terminal_at: datetime | None = None,
+             attempted_at: datetime | None = None) -> ScenarioOutcome:
     if exit_price is not None and active.entry_price is None:
         raise ValueError("Exit without modeled entry")
     exit_bucket = None if bar is None else bar.interval.start
@@ -515,6 +671,12 @@ def _outcome(active: _Active, state: str, reason: str, bar: HistoricalBar | None
         active.opportunity_id, state, reason, active.entry_bucket, exit_bucket,
         None if active.entry_price is None else active.entry_price.value,
         None if exit_price is None else exit_price.value, r, span,
+        active.signal.interval.start, active.signal.interval.end,
+        active.view.valid_until, active.policy.strategy_entry_cutoff_at,
+        terminal_at if terminal_at is not None else exit_bucket,
+        attempted_at,
+        active.view.stop_price.value,
+        None if active.target is None else active.target.value,
     )
 
 
@@ -593,7 +755,10 @@ def _step(
             not opening, level,
         ))
         if action == "INVALIDATION":
-            work.outcomes.append(_outcome(active, "EXPIRED", "PRE_ENTRY_INVALIDATION"))
+            work.outcomes.append(_outcome(
+                active, "EXPIRED", "PRE_ENTRY_INVALIDATION",
+                terminal_at=bar.interval.start,
+            ))
             work.active = None
             return
         if action == "ENTRY":
@@ -610,7 +775,8 @@ def _step(
                 or economics.raw_target_price.value <= fill.value
             ):
                 work.outcomes.append(
-                    _outcome(active, "REJECTED", "NON_POSITIVE_OR_UNSUPPORTED_RISK")
+                    _outcome(active, "REJECTED", "NON_POSITIVE_OR_UNSUPPORTED_RISK",
+                             terminal_at=bar.interval.start, attempted_at=bar.interval.start)
                 )
                 work.active = None
                 return
@@ -638,8 +804,10 @@ def _walk_bar(
     strategy: Strategy,
     profile: HistoricalExecutionAssumptionProfile,
     bar: HistoricalBar,
+    *,
+    price_path_rule: VersionedRule = _REGISTERED_RULES[0],
 ) -> None:
-    """Apply the sole registered O-H-L-C scenario without source-event fabrication."""
+    """Apply the explicit ordered hypothetical path without inferred tick times."""
     active = work.active
     if active is None:
         return
@@ -651,14 +819,23 @@ def _walk_bar(
             work.failure_bucket = bar.interval.start
             return
         if cutoff <= bar.interval.start:
-            work.outcomes.append(_outcome(active, "EXPIRED", "STRATEGY_CUTOFF"))
+            work.outcomes.append(_outcome(
+                active, "EXPIRED", "STRATEGY_CUTOFF", terminal_at=bar.interval.start,
+            ))
             work.active = None
             return
     if active.entry_price is None and active.view.valid_until <= bar.interval.start:
-        work.outcomes.append(_outcome(active, "EXPIRED", "VALIDITY_WINDOW_END"))
+        work.outcomes.append(_outcome(
+            active, "EXPIRED", "VALIDITY_WINDOW_END", terminal_at=bar.interval.start,
+        ))
         work.active = None
         return
-    levels = (bar.open.value, bar.high.value, bar.low.value, bar.close.value)
+    if price_path_rule == _REGISTERED_RULES[0]:
+        levels = (bar.open.value, bar.high.value, bar.low.value, bar.close.value)
+    elif price_path_rule == _OLHC_RULES[0]:
+        levels = (bar.open.value, bar.low.value, bar.high.value, bar.close.value)
+    else:
+        raise ValueError("Unregistered price path")
     _step(work, strategy, profile, bar, levels[0], levels[0], opening=True)
     for start, end in zip(levels[:-1], levels[1:], strict=True):
         if work.failure is not None or work.active is None:
@@ -698,16 +875,29 @@ def _arm(
 def _manifest(request: ScenarioResearchRequest, strategy: Strategy,
               candles: tuple[CompletedCandle, ...]) -> ScenarioExecutionManifest:
     ds = request.source.dataset
+    calculation = request.assumptions.calculation_version
     return ScenarioExecutionManifest({
         "mode_and_schema": {
             "mode": request.mode.value, "schema": "scenario-manifest-v1",
-            "simulator": "btc-ohlc-path-scenario-v1",
+            "simulator": calculation,
+            **({"admission_contract": "SF308_HISTORICAL_V1"}
+               if request.historical_admission is not None else {}),
+            **({
+                "study_variant": SF260_90D_VARIANT,
+                "sample_status": "REPEATED_SAMPLE",
+                "window_selection": "EARLIEST_90_MEASURED_UTC_DAYS",
+            } if request.study_variant == SF260_90D_VARIANT else {}),
         },
         "source": {
             "manifest": ds.manifest.semantic_mapping(),
             "dataset_id": str(ds.dataset_id),
             "content_hash": ds.content_hash,
             "source_diagnostic_id": request.source.source_diagnostic_id,
+            **({"audited_slice_lineage": request.source.lineage_preimage()}
+               if isinstance(request.source, sf260_slice.AuditedSourceSliceV1) else {}),
+            **({"historical_lineage": request.source.historical_lineage}
+               if request.historical_admission is not None
+               and isinstance(request.source, RawDiagnosticSource) else {}),
             "five_minute_close_digest": config_hash({
                 "close": [None if c.close is None else c.close.value for c in candles],
             }),
@@ -741,7 +931,7 @@ def _manifest(request: ScenarioResearchRequest, strategy: Strategy,
         "implementation": {
             "revision": request.repository_revision,
             "canonical_serializer": "canonical-config-json-v1",
-            "scenario_calculation_version": "btc-ohlc-path-scenario-v1",
+            "scenario_calculation_version": calculation,
         },
     })
 
@@ -759,9 +949,20 @@ class ScenarioResearchRunner:
         if first.result_id != second.result_id or first.mapping() != second.mapping():
             raise ValueError("Scenario deterministic replay mismatch")
         ds = request.source.dataset
+        if request.study_variant == SF260_90D_VARIANT:
+            # This variant's exact UTC boundaries were validated by the typed
+            # request; derive counts rather than silently reuse year constants.
+            expected_is = int(
+                (request.oos_start - request.is_start) / timedelta(minutes=5)
+            )
+            expected_oos = int(
+                (request.measured_end - request.oos_start) / timedelta(minutes=5)
+            )
+        else:
+            expected_is, expected_oos = 69984, 34848
         complete = (
             first.failure is None and first.unsupported == 0
-            and first.is_observed == 69984 and first.oos_observed == 34848
+            and first.is_observed == expected_is and first.oos_observed == expected_oos
             and request.measured_end == ds.manifest.effective_grid.coverage[-1].end
             and not request.source.source_diagnostic_id.startswith("synthetic-")
         )
@@ -879,7 +1080,10 @@ class ScenarioResearchRunner:
                     work.failure_bucket = bar.interval.start
                     return finish()
             if work.active is not None:
-                _walk_bar(work, strategy, request.profile, bar)
+                _walk_bar(
+                    work, strategy, request.profile, bar,
+                    price_path_rule=request.assumptions.price_path_rule,
+                )
                 if work.failure is not None:
                     return finish()
             if (
@@ -902,7 +1106,8 @@ class ScenarioResearchRunner:
                 and work.active.view.valid_until <= completed_candle.interval.end
             ):
                 work.outcomes.append(
-                    _outcome(work.active, "EXPIRED", "VALIDITY_WINDOW_END")
+                    _outcome(work.active, "EXPIRED", "VALIDITY_WINDOW_END",
+                             terminal_at=completed_candle.interval.end)
                 )
                 work.active = None
                 if len(work.outcomes) > request.resources.max_outcomes:
@@ -942,6 +1147,6 @@ class ScenarioResearchRunner:
         if work.active is not None:
             work.outcomes.append(_outcome(
                 work.active, "OPEN" if work.active.entry_price is not None else "ARMED",
-                "DATASET_END_CONDITIONAL",
+                "DATASET_END_CONDITIONAL", terminal_at=request.measured_end,
             ))
         return finish()

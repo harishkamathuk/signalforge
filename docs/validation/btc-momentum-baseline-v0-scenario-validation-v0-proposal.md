@@ -490,6 +490,29 @@ Before any scenario performance execution:
 
 The first scenario study is a methodology exercise, not an optimization sweep.
 
+### Stage 6 proportional single-operator OOS procedure (approved 2026-11-08)
+
+The owner [Option A proportionality decision](https://github.com/harishkamathuk/signalforge/issues/253#issuecomment-6727241981)
+applies to this **Level 2 formal validation** study; it does not turn Stage 6 into
+unrestricted Level 1 exploration or authorise historical performance before Gate D.
+The custodian may produce sealed **full-window** results for the two fixed
+profiles and required attempts only **after** Gate D,
+release a recorded IS-first QA/review view, and record an explicit OOS-release
+checkpoint **before any OOS performance inspection**. The operator must not preview
+OOS, tune the frozen experiment after results, change a profile or reset lifecycle
+at the IS/OOS boundary. Record immutable result identities and tamper-evident
+hashes; report the single-operator ability to access sealed full-window bytes as a
+residual risk, **not** independent separation of duties.
+
+A second privileged human custodian or separate human OOS approval ceremony is
+not a default methodology requirement. The existing SF-264 custody CLI still
+requires a distinct parent-issue `OOS_RELEASE_ACCEPT` record; this is a **tooling
+constraint**, not permission to fabricate that record or bypass its validation.
+Any necessary change to that implementation belongs to 02 under separate
+authorised engineering scope. **Under the current CLI, OOS release remains blocked
+without a genuine matching owner record**; any alternative requires reviewed
+tooling alignment before use. Gate E and all full-grid/replay/unsupported requirements remain.
+
 ## 10. Provider trade-tape interaction
 
 SF-098 / #252 remains independent.
@@ -509,7 +532,9 @@ separately approved validation question. Do not retrospectively tune the scenari
 
 ## 11. Audit and reproducibility checklist
 
-A future sanitized report must allow an independent reviewer to verify:
+A future sanitized report must allow reproducible technical cross-checks and a
+proportionate adversarial reviewer to verify (identifying operator, automated
+and independent-human evidence honestly):
 
 ### Authority
 
@@ -563,13 +588,20 @@ Before any future experiment is authorized:
 
 After any future experiment:
 
-- an independent/adversarial review must inspect preregistration compliance, source identity,
-  repeatability, coverage, metric labelling and OOS discipline;
+- an appropriately scoped technical/adversarial review must inspect preregistration
+  compliance, source identity, deterministic repeatability, coverage, metric
+  labelling and recorded IS/OOS release discipline;
+- the evidence ledger must distinguish algorithmic cross-checks, operator
+  attestations, model-assisted review and genuine independent-human review;
 - review must distinguish observed facts from scenario-conditioned claims;
-- unresolved findings must be corrected or the study remain `SCENARIO_METHOD_INCONCLUSIVE` /
-  `SCENARIO_METHOD_INVALID` as applicable.
+- unresolved material findings must be corrected or the study remain
+  `SCENARIO_METHOD_INCONCLUSIVE` / `SCENARIO_METHOD_INVALID` as applicable.
 
-Author-performed checks alone are not independent approval.
+A second human with privileged access to protected source or OOS results is
+**not** mandatory under the owner-approved solo-operator Level 2 protocol.
+Author-performed algorithmic verification is not independent-human approval.
+The project owner retains explicit Gate D pre-execution and Gate E research
+acceptance; these remain distinct from an operator's OOS-release checkpoint.
 
 ## 13. Cross-contract reconciliation with SF-254
 
@@ -665,3 +697,42 @@ SF-255 is ready for parent acceptance only when:
 - parent #253 records final Gate B normative-contract acceptance after those evidence gates.
 
 Until then, this file is a **proposal only** and no historical scenario performance may be executed.
+
+
+## T1 v0.2.2 — accepted synthetic-only validation addendum
+
+This section applies the owner-accepted [T1 v0.2.2 contract](https://github.com/harishkamathuk/signalforge/issues/298)
+to the separate synthetic OHLC/OLHC comparison. It does **not** establish
+final historical Gate B/D/E admission or change the frozen long-only BTC
+strategy, continuous lifecycle, strict ADR-011, RAW or existing protected
+source boundaries.
+
+S01 corrected independent numerical oracle (B3-C01): a valid preceding
+completed-5m synthetic candle has Close=90400, Low=89500; frozen
+`arm_intent` gives exact raw trigger 90490.4. The next 1m bar is
+O/H/L/C=90000/91000/89000/90200, REFERENCE_RAW zero bps.
+OHLC: ENTRY at 90490.4 then STOP at 89500, CLOSED -1R.
+OLHC: PRE_ENTRY_INVALIDATION at 89500 before entry, EXPIRED, no fill/R.
+Construct and prove the actual typed strategy and valid signal window.
+
+S02 independent oracle: establish an already OPEN long from a preceding
+typed strategy signal (same close/low and trigger as S01) and a separate
+observed-Open gap entry at fill=90500 without intervening exit. Its
+strategy-derived stop=89500, target=92000. Tested later 1m bar
+O/H/L/C=90000/92500/89000/90500. OHLC: TARGET 92000 (+1.5R).
+OLHC: STOP 89500 (-1R). This is end-to-end lifecycle evidence, not an
+invented internal position.
+
+S03–S16 and AC01–AC16 from the linked #298 contract remain mandatory,
+including gap bases, one RAW application, defensive ties, unknown in-minute
+cutoff, 5m expiry-before-arm, midnight/cutoff carry, right-censoring, distinct
+eligibility/count populations, identity/replay, exact finite caps, failure
+withholding, OHLC/strict/NSE/protected-interface nonregression and no new
+persisted comparator. Expected results are independent of implementation
+outputs; numerical R here is a **synthetic fixture oracle only**, never
+historical performance evidence. The in-memory comparison does not publish
+conditional R aggregates or select a winning policy.
+
+Synthetic traversal completeness never means `SCENARIO_METHOD_VALID`,
+`execution_valid=true` or qualified historical source/IS/OOS economics.
+Authentic SF-088/SF-095 evidence and T09b remain separately gated.

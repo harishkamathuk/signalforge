@@ -1,7 +1,8 @@
 # Research CLI
 
 SF-071 exposes the first complete SignalForge Research Harness thin vertical through a thin,
-machine-readable command-line interface.
+machine-readable command-line interface. For installation and a walkthrough of the example
+output, see [Getting Started](getting-started.md).
 
 ~~~bash
 signalforge research run --experiment examples/research/golden-experiment.json

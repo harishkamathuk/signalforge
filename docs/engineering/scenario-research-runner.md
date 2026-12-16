@@ -159,3 +159,101 @@ SF-088 or SF-096 protected market archives.
 Future Stage 6 historical experiments require a **separate** approval
 after Stage 5 code review, CI and FIN. The market-data SF-098 and
 possible-worlds #251 workstreams remain independent.
+
+
+## T1 additional hypothetical path and diagnostic comparison (#298)
+
+The preceding one-path description remains accurate for legacy
+`BTC_OHLC_PATH_V1 / 0.1.0-proposal`. The bounded T1 change also registers
+`BTC_OLHC_PATH_V1 / 0.1.0-proposal` with
+`OPEN_LOW_HIGH_CLOSE / 1.0.0-proposal` and a distinct
+`btc-olhc-path-scenario-v1` calculation identity in both new OLHC manifest
+fields. Legacy OHLC manifests retain `btc-ohlc-path-scenario-v1`.
+The other four explicit versioned policies and the frozen typed strategy
+lifecycle are unchanged. Under #298, only synthetic diagnostic requests could select OLHC. Under
+#308, the separate versioned `SF308_HISTORICAL_V1` historical admission
+contract also permits OLHC **only** with the frozen SF-095 original-source
+audit lineage; protected execution remains hard-disabled pending a distinct
+owner decision. Legacy OHLC, strict, NSE and the pre-existing protected
+90-day/year launchers remain unaffected.
+
+`signalforge.research.t1_synthetic_comparison.compare_synthetic_paths`
+accepts an independently replay-verified OHLC result and independently
+replay-verified OLHC result from *identical fictional fixture, BTC strategy,
+session/windows and RAW profile*. Its bounded fail-closed in-memory projection
+contains only hypothetical lifecycle/source-signal counts, denominators,
+cautious signal-interval correspondence, policy identity and synthetic status;
+it does not write files or publish R/P&L. A missing, partial, mismatched,
+unsupported or unbounded result raises a withholding error instead of
+returning a partial comparison.
+
+Two typed test oracles S01 and S02 prove opposite entry/invalidation and
+TARGET/STOP outcomes, respectively; see
+`docs/validation/btc-momentum-baseline-v0-scenario-validation-v0-proposal.md`.
+Additional S03–S16, AC01–AC16, regressions, independent review and
+exact-head CI remain prerequisites to completion under owner
+[IMP approval](https://github.com/harishkamathuk/signalforge/issues/298#issuecomment-7259605990).
+The comparator does not upgrade synthetic method status, prove historical
+chronology, release OOS economics or authorise PAPER/live.
+
+
+## SF-308 — guarded historical diagnostic engineering (owner #7261397047)
+
+The operator path in `scripts/sf308_guarded_diagnostic.py` is a **separate,
+fail-closed integration** for exactly OHLC/OLHC × REFERENCE_RAW/ADVERSE_RAW,
+not a modification to the frozen SF-260 protected OHLC launcher, synthetic
+SF-296 operator, NSE/strict execution, raw fill semantics or BTC strategy.
+
+For protected original source admission, `sf308_historical_identity.py`
+requires the exact SF-095 `generation-0001` identity and immutable original
+SF-088 independently recomputed audit SHA, rather than trusting canonical
+zero duplicate/rejected counters alone. The original source is still
+`UNQUALIFIED_HISTORICAL_METADATA` and `execution_valid=false`; no contract
+tick-size applicability, real fills or economic conclusion is promoted.
+The new historical request is explicitly opt-in
+(`historical_admission=SF308_HISTORICAL_V1`), and legacy OHLC requests/manifests
+remain unchanged. A dedicated detached v2 verifier conditionally accepts
+only this original audit/manifest identity when independently supplied by
+the guarded parent; generic saved files cannot grant themselves authority.
+
+The operator reuses the existing Linux user-systemd scope, cgroup limits,
+RLIMIT/timeout, 0700/0600 custody, exclusive no-replace commit and independent
+worker receipt / parent acknowledgement pattern. The worker replays separately,
+writes canonical v2 plus independent source-quality and ADR-011 strict
+companions, and the parent re-reads the same original bytes and verifies T2.
+The `sf308_is_comparison.py` collector requires all four parent-committed,
+cross-identity-compatible sets before a sanitized non-economic IS-only
+population is even computed. It censors at the frozen IS boundary and never
+exposes raw outcome paths, IS or OOS modeled R, stop/target composition,
+OOS signals, exact event timestamps, profile ranking or strategy performance.
+
+**Current operating permit = DENIED.** The protected CLI is deliberately hard
+disabled via `PROTECTED_EXECUTION_DECISION=None`; no ad hoc grant JSON, path,
+profile or test fixture can override it. The value must not be filled without
+a separate approved protected-study owner gate and review. Even after a future
+permit, the operator emits IS-only non-economic population counts ONLY after
+all four independently verified committed sets pass; otherwise it publishes
+a fixed generic denial. Any real IS-count release requires a distinct
+pre-exposure owner/04 study grant and independent saved-science qualification.
+This engineering increment does not authorise SF-088/SF-095 protected reads,
+Gate D/E, T09b PASS, historical execution or economic release.
+
+Fictional guarded-host acceptance calls the exact `_parent`/`_worker`,
+source/strict/v2 and receipt/ack verification path with mocked external
+systemd supervision in CI. It is NOT evidence of real-host cgroup enforcement
+or authentic historical source/IS science. Full original source custody,
+T09b applicability and the prospective study preregistration are independently
+gated before the first actual non-economic protected feasibility run, and a
+future conditional gross-R economic study must also satisfy existing
+#293 ER-01–10/G1–G7 and explicit 00 Gate D.
+
+
+## SF-308 — authorised bounded gross-R reporting implementation (NOT an economic release)
+
+Binding owner implementation authority: [#308 #7263386837](https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7263386837); frozen objective/thresholds #7263271771, scenario-conditioned cohort decision #7263342593, independent 04 scientific ACCEPT #7263361420. This does NOT authorise a protected source run, economic release, Gate D/E or paper/live.
+
+`signalforge/research/sf308_is_economic_report.py` privately validates all four original scenario-result-v2/source-quality/ADR-011 strict/worker-receipt/parent-ack bytes using the existing SF-308 T2 detached verifier. It reconstructs **IS-only** hypothetical modeled gross R and population counts without candle/strategy replay; the original immutable private v2 and sealed OOS bytes remain intact. A=all IS-origin created opportunities; B=separate blocked actionable signals; Q=scientifically qualified IS-contained CLOSED, X=A−Q. An IS-origin signal ending exactly at the split is counted, while 1m entry/exit buckets starting at the split are OOS, hence not Q. Later OOS close/STOP/TARGET does not change the IS right-censored status. Exact Decimal thresholds: each Q≥100, exclusion X/A≤0.25; all four mean R≥+0.10 → POSITIVE, all four ≤−0.10 → NEGATIVE, otherwise INCONCLUSIVE. No pooling, tuning, winner selection or inference that assumed paths are actual fills. Failed mandatory science/custody admits no economic output; INVALID before WITHHELD before quantitative classification applies at the governed protected release boundary.
+
+`scripts/sf308_is_economic_report.py` is **synthetic-only** for actual guarded-fictional proof: requires the existing private 0700 operator root, original four T2 sets and a 0600 owner-UID-bound local grant with exact five evidence SHA hashes per set, same revision, owner recipient and non-revoked synthetic study. Generic refusal on invalid grants, corrupt bytes or omitted `--synthetic-only`. This is an **engineering demonstration only**; local UID/fixture grant and simulated systemd in CI are not authenticated real historical economics, actual external cgroup proof or protected Gate D.
+
+**Important remaining protected-study gap:** a reviewed, versioned separately authenticated future real-source owner release facade linked to an explicitly approved economic study, 04 independent exact-head review, study-specific #293 ER-01–09 / G1–G7 and postrun ER-10 authentic science, 03 original source attestation, actual WSL/linux P2 resource/custody control proof, separate 00 economic Gate D and explicit protected permit. Protected script `sf308_guarded_diagnostic.py` continues to hard-disable original source access (`PROTECTED_EXECUTION_DECISION=None`). This merge candidate must never be treated as a release authorisation. Existing #305/PR #306 remain parked.

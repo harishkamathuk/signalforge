@@ -190,3 +190,41 @@ separate. None of these identity-format corrections grants permission
 to run O-H-L-C or treat its methodology as operative. The project owner
 has approved this assumption selection for specification finalisation;
 final Gate B normative acceptance and DoD remain authoritative.
+
+
+## T1 v0.2.2 bounded second-path design reconciliation (29 November 2026)
+
+This addendum supersedes this *proposal's* earlier description of one approved
+hypothetical OHLC policy **for the separate synthetic-only T1 engineering scope**.
+It does not amend or weaken accepted
+`ADR-011-historical-execution-and-ambiguity-semantics.md`: historical one-minute
+OHLCV does not determine actual intraminute chronology. Strict/BOUNDED_FLAT_V1
+semantics and existing protected evidence retain their original meanings.
+
+Under [owner design decision B1+B2](https://github.com/harishkamathuk/signalforge/issues/253#issuecomment-6968936442),
+[accepted v0.2.2 oracle](https://github.com/harishkamathuk/signalforge/issues/253#issuecomment-6988348552)
+and [IMP authorisation](https://github.com/harishkamathuk/signalforge/issues/298#issuecomment-7259605990),
+the bounded synthetic T1 implementation may register exactly two explicit
+versioned *assumptions*:
+
+- Legacy `BTC_OHLC_PATH_V1 / 0.1.0-proposal`,
+  `OPEN_HIGH_LOW_CLOSE / 1.0.0-proposal`,
+  `btc-ohlc-path-scenario-v1`; leave prior manifest identities unchanged.
+- Additional `BTC_OLHC_PATH_V1 / 0.1.0-proposal`,
+  `OPEN_LOW_HIGH_CLOSE / 1.0.0-proposal`,
+  `btc-olhc-path-scenario-v1` in both prospective manifest calculation fields.
+
+Both reuse unchanged `REJECT_SAME_LEVEL_TIE_V1`,
+`OBSERVED_OPEN_FIRST_V1`, `FIVE_MINUTE_EXPIRY_AFTER_FINAL_CLOSE_V1` and
+`RAW_PROFILE_AFTER_BASE_V1` at `1.0.0-proposal`. Every full five-rule
+combination must be explicitly validated; no mixed, missing or defaulted
+identity is allowed. Observed Open is handled once before continuous *assumed*
+first-crossing O→H→L→C or O→L→H→C segments; do not invent timestamped trades.
+
+T1 compares two separate complete, deterministic, fictionally sourced runs
+in memory with per-policy source-signal populations and separate denominators.
+`SYNTHETIC_DIAGNOSTIC_COMPLETE` is presentation-level only; it is not
+`SCENARIO_METHOD_VALID` and not historical execution or profitability
+qualification. Existing accepted strict ADR-011, protected source launcher,
+strategy, OOS seals and Gate D/E remain unchanged. Any later protected
+historical study requires separate source-science, owner and validation gates.

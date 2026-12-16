@@ -1,0 +1,158 @@
+name: Atlas CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: signalforge_test
+          POSTGRES_USER: signalforge
+          POSTGRES_PASSWORD: signalforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U signalforge -d signalforge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: apps/backtest-atlas
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed initial run
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed initial run
+        with:
+          node-version: '22.23.5'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2, observed initial run
+        with:
+          bun-version: '1.4.5'
+      - name: Record revision and runtime
+        run: |
+          git rev-parse HEAD
+          node --version
+          bun --version
+      - name: Install locked dependencies
+        id: install
+        run: bun install --frozen-lockfile
+      - name: Production build
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bun run build
+      - name: Retain generated route tree for reconciliation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: atlas-generated-route-tree
+          path: apps/backtest-atlas/src/routeTree.gen.ts
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify generated route tree unchanged
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: git diff --exit-code -- src/routeTree.gen.ts
+      - name: TypeScript
+        run: bunx --no-install tsc --noEmit
+      - name: Oxlint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bun run lint
+      - name: Vitest
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bun run test
+      - name: Prepare isolated Playwright runner
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.build.outcome == 'success' }}
+        id: browser_setup
+        run: |
+          mkdir -p "$RUNNER_TEMP/atlas-browser"
+          cp tests/browser/*.mjs tests/browser/package.json tests/browser/package-lock.json "$RUNNER_TEMP/atlas-browser/"
+          sha256sum tests/browser/package.json tests/browser/package-lock.json
+          node --version
+          npm --version
+          npm ci --prefix "$RUNNER_TEMP/atlas-browser" --ignore-scripts --no-audit --no-fund
+          npm ls --prefix "$RUNNER_TEMP/atlas-browser" --depth=0
+          node "$RUNNER_TEMP/atlas-browser/node_modules/@playwright/test/cli.js" --version
+          node "$RUNNER_TEMP/atlas-browser/node_modules/@playwright/test/cli.js" install --with-deps chromium
+      - name: Prepare local production worker
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
+        id: worker_setup
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          test -f .output/server/wrangler.json
+          test -f .output/server/index.mjs
+          "$RUNNER_TEMP/atlas-browser/node_modules/.bin/wrangler" --version
+          sha256sum .output/server/wrangler.json .output/server/index.mjs
+      - name: Real Chromium browser verification
+        if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
+        env:
+          ATLAS_ROOT: ${{ github.workspace }}/apps/backtest-atlas
+          ATLAS_WRANGLER: ${{ runner.temp }}/atlas-browser/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: 'false'
+          CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false'
+        run: |
+          cd "$RUNNER_TEMP/atlas-browser"
+          node node_modules/@playwright/test/cli.js test --config playwright.config.mjs
+      - name: Set up Python for disposable connected proof
+        if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Actual fictional PostgreSQL to Atlas production browser proof
+        if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          DATABASE_URL: postgresql+psycopg://signalforge:signalforge@localhost:5432/signalforge_test
+          SIGNALFORGE_DESTRUCTIVE_MIGRATION_TESTS: "1"
+          ATLAS_ROOT: ${{ github.workspace }}/apps/backtest-atlas
+          ATLAS_WRANGLER: ${{ runner.temp }}/atlas-browser/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: 'false'
+          CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false'
+        run: |
+          python -m pip install -e '.[dev,research]'
+          alembic upgrade head
+          python - <<'PY'
+          import os
+          import sqlalchemy as sa
+          engine = sa.create_engine(os.environ["DATABASE_URL"])
+          with engine.begin() as conn:
+              assert conn.execute(sa.text("SELECT current_database(), current_user")).one() == (
+                  "signalforge_test", "signalforge",
+              )
+              assert conn.scalar(sa.text(
+                  "SELECT description FROM pg_shdescription WHERE objoid = "
+                  "(SELECT oid FROM pg_database WHERE datname = current_database()) "
+                  "AND classoid = 'pg_database'::regclass"
+              )) is None
+              conn.execute(sa.text(
+                  "COMMENT ON DATABASE signalforge_test IS 'signalforge:disposable-migration-tests:v1'"
+              ))
+          PY
+          python -m scripts.sf335_atlas_fictional_probe run --runner "$RUNNER_TEMP/atlas-browser"
+      - name: Retain browser evidence
+        if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: atlas-browser-evidence
+          path: |
+            ${{ runner.temp }}/atlas-browser/playwright-report
+            ${{ runner.temp }}/atlas-browser/test-results
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify dependency lock unchanged
+        if: always()
+        run: git diff --exit-code -- bun.lock package.json bunfig.toml tests/browser/package.json tests/browser/package-lock.json

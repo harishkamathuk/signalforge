@@ -1,0 +1,124 @@
+# SignalForge Backtest Atlas
+
+Atlas is the research workstation frontend within the
+SignalForge monorepo, located at `apps/backtest-atlas/`.
+
+The application uses React, TypeScript, Vite and Tailwind,
+with deterministic fictional research fixtures.
+
+Atlas retains its independent fixture mode. SF-335 Checkpoint A adds an
+explicit connected-fictional categorical mode through the existing SF-366
+Research API. Authentic research remains unsupported.
+
+The application was originally developed with
+[Lovable](https://lovable.dev).
+
+## Repository architecture
+
+Atlas retains its own dependencies, lockfiles, build,
+testing and runtime configuration.
+
+The existing Backtest Explorer remains a separate
+application at `apps/backtest-explorer/`.
+
+Backend integration is governed by SF-335. Legacy application retirement
+remains a separately authorised work item.
+
+## Development
+
+Use Node.js 22.23.5 and Bun 1.4.5, matching the initial successful locked install and build in Atlas CI. Keep the committed lockfile and supply-chain settings unchanged.
+
+```sh
+bun install --frozen-lockfile
+bun run build
+bunx --no-install tsc --noEmit
+bun run lint
+bun run test
+bun run dev
+```
+
+Open the local URL printed by Vite. Check decision search/filter/sort, previous/next, all four scenarios, legacy URLs such as `/?case=S01&profile=ADVERSE&path=OLHC`, the unavailable local study, empty results, chart controls and desktop/mobile layouts. No historical research data or credentials are needed. All five workstation pages are available in the fictional local workspace. Record exact commit and command outputs before independent review.
+
+### Browser verification
+
+Atlas CI runs the isolated Playwright 1.56.1 Chromium suite in `tests/browser` against the generated Nitro Cloudflare worker after the production build, using isolated Wrangler 4.50.0 in local-only mode with bundling disabled. The application dependency manifest and lockfile are unchanged. Screenshots, HTML report and failure traces are retained in the `atlas-browser-evidence` Actions artifact for 14 days. This is real browser evidence, not a deployed Lovable test.
+
+Selection policy: retain the requested visible decision; otherwise use the first result in the current sort order; empty results remove the decision parameter. Legacy case links are canonicalized to decision IDs. Inventory filtering and chart inspection scenarios are independent. The 24 records are synthetic repetitions of three authored templates, not research observations.
+
+The generic `vite preview` command is incompatible with the generated Nitro worker output (missing `dist/server/server.js`). Browser CI instead invokes Wrangler with `.output/server/wrangler.json`, `--local --no-bundle`, and loopback binding. No deployment or Cloudflare credentials are required. The isolated runner uses its committed npm manifest and package-lock.json with npm ci --ignore-scripts; direct versions remain unchanged. The lock was generated with Node 22.23.5/npm 10.9.9. Playwright installs the pinned Chromium distribution separately; OS packages and runner images are not locked by npm. Chart fault tests exercise initialization, runtime resize/crosshair exceptions, retry and stale callback cleanup at the library boundary.
+
+### Overview and study browsing
+
+The `/overview` and `/studies` pages share the existing study query and workstation shell. Study selection remains in URL search parameters across navigation; `/` remains the decision-browser entry. Ready fictional studies display fixture metadata and provenance; unavailable authentic studies show unavailable fields rather than zero or substituted fixtures. Aggregate performance metrics remain unavailable. Build before type-checking to regenerate the TanStack file-route tree using the existing Vite plugin. No generated files are edited manually.
+
+### Scenario analysis and diagnostics
+
+The `/scenario-analysis` page compares scenario-specific lifecycle and outcome counts, explicitly labels outcome-reason disagreement, and links individual fixture records to Trading Decisions. Repeated templates are not independent observations. Aggregate performance values remain unavailable. The `/diagnostics` page exposes existing provider-wide availability and separate selected-study readiness. Missing, withheld and unavailable values retain their reasons. The fixture pages do not consume connected data. No authentic data, external requests, or new execution semantics are introduced.
+
+
+### SF-335 Checkpoint A — connected fictional research
+
+Scope: [owner approval](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7751386695),
+[independent REC acceptance](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7751689328)
+and [accepted SF366 wire contract](https://github.com/harishkamathuk/signalforge/pull/375#issuecomment-7673663138).
+No chart, detailed lifecycle, economic, authentic, schema or strategy extension is included.
+
+- Fixture mode is unchanged at `/`; select **Connected fictional research** or
+  open `/?mode=connected-fictional`. Connected mode uses one explicit study per
+  API process. The first discovered alias is locked for the session.
+- Select a common decision explicitly. Exact deep links use `study` and
+  `decision` query parameters, URL-encoding the literal `+00:00` suffix.
+  Connected selections and continuation tokens remain in memory, not persistent
+  browser storage. Explicit decisions require a study alias; decision-only
+  links deny before any connected reads. Unselected study discovery remains
+  available. Unknown explicit identities deny instead of defaulting.
+- Only timestamp search, UTC date ranges, lane/category filters, newest/oldest,
+  bounded pages and first/next pagination are supported. A stale continuation
+  clears and restarts the first page once. Inventory is study-wide; page totals
+  count common matching decisions, not scenario rows.
+- The existing API's closed schema and exact canonical lane keys are validated
+  on the server and again by the consumer. The committed detail example is pinned
+  to PR375 HEAD `015f0c651e7818d4f05484d9a10c67b3eea3722a`, blob
+  `3feb0c66596478c5b345f709b6b3b47b45a17fb3`. Chart and detailed lifecycle
+  remain unavailable; economics withheld.
+- Transport readiness is not evidence readiness. The connected view uses no
+  fixture query cache; each selection/filter/page/revalidation calls the API.
+  A 15-second active-browser lease starts at request initiation; revalidation
+  occurs within that lease, on focus and on reconnect. An unattended browser
+  invalidation probe and controlled-clock hook tests cover automatic refresh,
+  expiry, timeout and obsolete responses. Denial, hide, disconnect
+  and superseded requests clear affected data. Previously delivered pixels and
+  suspended browser memory cannot be retroactively revoked. Multi-request views
+  are not a database transaction; each API call validates its own snapshot.
+
+The production Atlas worker mediates only allowlisted GET operations at
+`http://127.0.0.1:4173/api/research/`. A local runtime must supply server-only
+`SF335_CONNECTED_MODE=fictional`, `SF335_CONNECTED_API_ORIGIN` (exact loopback
+HTTP origin) and `SF335_CONNECTED_API_TOKEN` (64 lowercase hex). Use a private
+local Wrangler `.dev.vars` beside the generated server configuration or an
+equivalent server binding. Nitro v3 attaches the Worker bindings to the request
+runtime; the custom SSR entry must not assume the native Worker fetch signature. Do not put credentials in URLs, VITE variables,
+source, CLI arguments, browser storage or logs. No CORS relaxation, arbitrary
+upstream routing or external deployment. Redirect responses are denied without
+following the destination. Non-root fixture pages reject explicit connected or
+unknown modes instead of substituting fixtures. The Research API uses its own
+restricted reader and remains independently runnable.
+
+**Reproducible fictional verification:** the existing Atlas CI builds the
+production worker and runs its fixture Chromium suite, then provisions a
+fresh disposable PostgreSQL 16 service using the existing migration chain,
+database marker and test guard. The guarded
+`python -m scripts.sf335_atlas_fictional_probe run --runner <isolated-runner>`
+command (from repository root) requires the same disposable database and
+environment as the Atlas CI step. It imports three fictional common decisions,
+creates a dedicated read-only test role, starts the real SF366 entry, verifies its direct readiness, supplies
+private temporary worker bindings, exercises the built browser path, and
+restarts/invalidate-tests the fictional service. It removes only its own
+temporary bindings and test records. The existing isolated runner must have
+its committed npm dependencies and Chromium installed, with ATLAS_ROOT and
+ATLAS_WRANGLER configured. Never run against an authentic or operational
+database. No new deployment or protected research authority follows.
+
+This is engineering evidence only; no chart qualification, performance,
+scientific or authentic cutover claim. G6 consumed; OOS SEALED; UNKNOWN != PASS;
+T09b UNPROVEN_NOT_PASS; execution_valid=false.
