@@ -1,0 +1,231 @@
+{
+  "schema": "sf-research-chart-v1",
+  "data_mode": "FICTIONAL",
+  "execution_valid": false,
+  "certainty": "SCENARIO_CONDITIONED",
+  "window": "IS",
+  "study_id": "example-study",
+  "decision_id": "2026-01-01T00:05:00+00:00",
+  "chart": {
+    "status": "AVAILABLE",
+    "view": {
+      "decision": {
+        "signal_interval_start": "2026-01-01T00:00:00+00:00",
+        "signal_interval_end": "2026-01-01T00:05:00+00:00",
+        "raw_trigger": {
+          "status": "UNAVAILABLE",
+          "reason_code": "NOT_PERSISTED"
+        },
+        "signal_stop": {
+          "status": "UNAVAILABLE",
+          "reason_code": "NOT_PERSISTED"
+        },
+        "indicators": {
+          "status": "UNAVAILABLE",
+          "reason_code": "NOT_PERSISTED"
+        },
+        "exact_trace": {
+          "status": "UNAVAILABLE",
+          "reason_code": "NOT_PERSISTED"
+        }
+      },
+      "units": {
+        "price_unit": "SOURCE_QUOTE_UNITS",
+        "price_basis": "RAW_TRADED_SOURCE",
+        "volume_unit": "UNAVAILABLE"
+      },
+      "candles": [
+        {
+          "bucket_start": "2026-01-01T00:00:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:01:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:02:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:03:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:04:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:05:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:06:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:07:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:08:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:09:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        },
+        {
+          "bucket_start": "2026-01-01T00:10:00+00:00",
+          "open": "100.0000",
+          "high": "103.00",
+          "low": "98.00",
+          "close": "101.00",
+          "volume": null
+        }
+      ],
+      "lanes": {
+        "REFERENCE_RAW": {
+          "BTC_OHLC_PATH_V1": {
+            "membership": "CREATED",
+            "state": "CLOSED",
+            "reason": "TARGET",
+            "terminal_event_bucket": "2026-01-01T00:07:00+00:00",
+            "valid_until_boundary": "2026-01-01T00:10:00+00:00",
+            "strategy_cutoff_boundary": null,
+            "entry_bucket": "2026-01-01T00:05:00+00:00",
+            "exit_bucket": "2026-01-01T00:07:00+00:00",
+            "entry_price": {
+              "status": "SAVED",
+              "value": "100.0000"
+            },
+            "modeled_stop_price": {
+              "status": "SAVED",
+              "value": "99.00"
+            },
+            "modeled_target_price": {
+              "status": "SAVED",
+              "value": "102.00"
+            },
+            "exit_price": {
+              "status": "SAVED",
+              "value": "102.00"
+            },
+            "r": {
+              "status": "WITHHELD",
+              "reason_code": "NOT_APPROVED"
+            }
+          },
+          "BTC_OLHC_PATH_V1": {
+            "membership": "CREATED",
+            "state": "CLOSED",
+            "reason": "STOP",
+            "terminal_event_bucket": "2026-01-01T00:07:00+00:00",
+            "valid_until_boundary": "2026-01-01T00:10:00+00:00",
+            "strategy_cutoff_boundary": null,
+            "entry_bucket": "2026-01-01T00:05:00+00:00",
+            "exit_bucket": "2026-01-01T00:07:00+00:00",
+            "entry_price": {
+              "status": "SAVED",
+              "value": "100.0000"
+            },
+            "modeled_stop_price": {
+              "status": "SAVED",
+              "value": "99.00"
+            },
+            "modeled_target_price": {
+              "status": "SAVED",
+              "value": "102.00"
+            },
+            "exit_price": {
+              "status": "SAVED",
+              "value": "99.00"
+            },
+            "r": {
+              "status": "WITHHELD",
+              "reason_code": "NOT_APPROVED"
+            }
+          }
+        },
+        "ADVERSE_RAW": {
+          "BTC_OHLC_PATH_V1": {
+            "membership": "CREATED",
+            "state": "EXPIRED",
+            "reason": "VALIDITY_WINDOW_END",
+            "terminal_event_bucket": "2026-01-01T00:10:00+00:00",
+            "valid_until_boundary": "2026-01-01T00:10:00+00:00",
+            "strategy_cutoff_boundary": null,
+            "entry_bucket": null,
+            "exit_bucket": null,
+            "entry_price": {
+              "status": "NOT_APPLICABLE",
+              "reason_code": "NO_FILL"
+            },
+            "modeled_stop_price": {
+              "status": "SAVED",
+              "value": "99.00"
+            },
+            "modeled_target_price": {
+              "status": "NOT_APPLICABLE",
+              "reason_code": "NO_FILL"
+            },
+            "exit_price": {
+              "status": "NOT_APPLICABLE",
+              "reason_code": "NO_FILL"
+            },
+            "r": {
+              "status": "WITHHELD",
+              "reason_code": "NOT_APPROVED"
+            }
+          },
+          "BTC_OLHC_PATH_V1": {
+            "membership": "BLOCKED",
+            "state": "BLOCKED",
+            "reason": "ACTIVE_SETUP_BLOCKED",
+            "blocking_state": "OPEN"
+          }
+        }
+      }
+    }
+  }
+}
