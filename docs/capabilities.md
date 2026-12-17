@@ -70,23 +70,20 @@ Evidence: [Operator guide](live-paper-operations.md); [CLI boundary tests](https
 
 ### Backtest Explorer
 
-The local Atlas Explorer has a chart-enabled fictional implementation and a
-selected-decision adapter for separately approved saved evidence. Fictional
-qualification covers synthetic inputs. The adapter was accepted for its code
-and synthetic proof. Authentic evidence access requires separate owner
-authority and local operational qualification. Scientific qualification and
-general trader availability remain unestablished.
+Restricted owner-local inspection; the integrated Explorer has fictional chart support and an accepted standing LOCAL IS single-decision inspection implementation. The owner reported authentic chart and ordinary restart success; this is not independent host verification or general study browsing. Routine viewing reuses accepted qualification and registered saved inspection data without a fresh per-view grant or protected attempt. Original scientific controls remain binding.
 
-Evidence: [Fictional implementation and acceptance](https://github.com/harishkamathuk/signalforge/pull/351),
-[adapter code-only acceptance](https://github.com/harishkamathuk/signalforge/pull/353#issuecomment-7627862918)
-and [current Explorer scope](https://github.com/harishkamathuk/signalforge/issues/335).
-[Scientific study](https://github.com/harishkamathuk/signalforge/issues/308) and
-[private reporting](https://github.com/harishkamathuk/signalforge/issues/334)
-remain separately governed.
+Evidence: [fictional implementation](https://github.com/harishkamathuk/signalforge/pull/351), [standing LOCAL inspection contract](engineering/sf335-standing-local-inspection-v1.md), [owner-reported operation](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7651093425) and [engineering FIN](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7651191979).
+
+### Research workstation direction
+
+Atlas is the approved primary research workstation direction, not an accepted integrated deployment. The existing Explorer remains the reference and fallback until separately accepted authentic cutover. The standalone API is the frontend access boundary; PostgreSQL remains persistence authority and browser database access is excluded.
+
+[Product decision](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7671410436); [consolidation sequencing](https://github.com/harishkamathuk/signalforge/issues/374#issuecomment-7673826528). Atlas baseline acceptance and freeze precede gated consolidation, then a representative integrated vertical slice. Bounded chart retrieval ([SF-367](https://github.com/harishkamathuk/signalforge/issues/367)) has a fictional implementation candidate as described below; workflow persistence ([SF-368](https://github.com/harishkamathuk/signalforge/issues/368)) is planned; further database operations qualification ([SF-369](https://github.com/harishkamathuk/signalforge/issues/369)) remains outstanding. Legacy retirement ([SF-373](https://github.com/harishkamathuk/signalforge/issues/373)) is deferred.
 
 ### Local research inventory
 
 Restricted operator implementation, accepted against fictional integration evidence.
+[ADR-012](architecture/decisions/ADR-012-local-postgresql-research-persistence.md) and [SF-364](https://github.com/harishkamathuk/signalforge/issues/364) establish the accepted categorical persistence foundation (migration 0011); SF-365 adds qualification and provenance controls (migration 0012).
 SF-365 imports the existing qualified IS categorical cohort into PostgreSQL,
 with immutable provenance, canonical qualification authority and recoverable
 publication. Initial authentic owner-local import and reconciliation succeeded
@@ -111,7 +108,7 @@ and restricted-reader integration remain separate LOCAL acceptance gates.
 
 Evidence: [SF-366 contract](engineering/sf366-research-api-v1.md),
 [independent engineering acceptance](https://github.com/harishkamathuk/signalforge/pull/375#pullrequestreview-6320106016)
-and [Atlas wire acceptance](https://github.com/harishkamathuk/signalforge/pull/375#issuecomment-7673663138).
+[Atlas wire acceptance](https://github.com/harishkamathuk/signalforge/pull/375#issuecomment-7673663138) and [engineering FIN](https://github.com/harishkamathuk/signalforge/issues/366#issuecomment-7674118228). SF-366 remains open for applicable LOCAL acceptance.
 
 ### Backtest Atlas — bounded saved chart candidate
 
@@ -159,6 +156,6 @@ Evidence: [Normative specification](strategies/btc-momentum-baseline-v0.md); [re
 
 The supplied golden experiment exercises deterministic infrastructure with synthetic inputs. Its two instruments have identical fixture contents, so their results are not independent market evidence. Gross metrics exclude costs; hypothetical OHLCV paths are not observed fills. Do not infer net profitability or execution validity from simulated outcomes.
 
-Specialist historical studies require their own approved specifications, source qualification, validation and disclosure gates. This page grants no protected-data access or research execution authority. Private research results remain outside public documentation.
+Specialist historical studies require their own approved specifications, source qualification, validation and disclosure gates. This page grants no protected-data access or research execution authority. Private research results remain outside public documentation. [SF-308](https://github.com/harishkamathuk/signalforge/issues/308) is closed; its scientific restrictions remain binding: G6 consumed, OOS sealed, UNKNOWN is not PASS, T09b UNPROVEN_NOT_PASS and `execution_valid=false`. Standing LOCAL inspection is not authority for historical execution, permit reuse, G6 retry, external disclosure or PAPER/live trading. [Private reporting](https://github.com/harishkamathuk/signalforge/issues/334) remains separately governed.
 
 See the [documentation home](index.md) for task-based guides and the [Engineering Definition of Done](engineering-definition-of-done.md) for delivery standards.

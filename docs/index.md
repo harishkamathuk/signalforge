@@ -16,6 +16,8 @@ Start with the [Trader and Research Guide](trader-research-guide.md) to choose a
 - [RSI reference strategy](strategies/rsi-mean-reversion-v1.md) and [BTC experimental strategy](strategies/btc-momentum-baseline-v0.md): versioned rules and restrictions.
 - [Historical bar execution](api/historical-execution.md) and [scenario research](api/scenario-research.md): specialist hypothetical modelling and evidence boundaries.
 
+For the approved research workstation direction and its current limitations, see [capabilities](capabilities.md#research-workstation-direction), [research persistence (ADR-012)](architecture/decisions/ADR-012-local-postgresql-research-persistence.md), [standing LOCAL inspection](engineering/sf335-standing-local-inspection-v1.md), [inventory recovery](engineering/sf365-inventory-recovery.md) and the [Research API v1 contract](engineering/sf366-research-api-v1.md). These specialist contracts are not general user deployment instructions.
+
 Synthetic examples demonstrate software behaviour, not profitability or suitability for real capital. Specialist research requires separate qualification and authorisation.
 
 ## Operators

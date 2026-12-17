@@ -42,7 +42,7 @@ Open the local URL printed by Vite. Check decision search/filter/sort, previous/
 
 ### Browser verification
 
-Atlas CI runs the isolated Playwright 1.56.1 Chromium suite in `tests/browser` against the generated Nitro Cloudflare worker after the production build, using isolated Wrangler 4.50.0 in local-only mode with bundling disabled. The application dependency manifest and lockfile are unchanged. Screenshots, HTML report and failure traces are retained in the `atlas-browser-evidence` Actions artifact for 14 days. This is real browser evidence, not a deployed Lovable test.
+Atlas CI runs the isolated Playwright 1.56.1 Chromium suite in `tests/browser` against the generated Nitro Cloudflare worker after the production build, using isolated Wrangler 4.173.1 (current committed browser-runner lock) in local-only mode with bundling disabled. The application dependency manifest and lockfile are unchanged. Screenshots, HTML report and failure traces are retained in the `atlas-browser-evidence` Actions artifact for 14 days. This is real browser evidence, not a deployed Lovable test.
 
 Selection policy: retain the requested visible decision; otherwise use the first result in the current sort order; empty results remove the decision parameter. Legacy case links are canonicalized to decision IDs. Inventory filtering and chart inspection scenarios are independent. The 24 records are synthetic repetitions of three authored templates, not research observations.
 
