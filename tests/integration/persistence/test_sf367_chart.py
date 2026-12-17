@@ -24,6 +24,7 @@ from sqlalchemy.engine import make_url
 
 from alembic import command
 from scripts import sf367_chart
+from signalforge.explorer import research_api
 from signalforge.explorer.artifact import ArtifactStore, Receipt, digest, encoded
 from signalforge.explorer.chart_import import admitted_chart, registered_projection
 from signalforge.explorer.contracts import IS_END, AdapterUnavailable, AuthenticView
@@ -585,6 +586,38 @@ def test_sf367_standalone_chart_contract(fictional):
             invalidate_qualification(conn, qid)
         for path in (status, route(key), route(later(5))):
             assert get(path, 503) == denied
+
+
+def test_sf367_chart_readonly_snapshot_and_fresh_qualification(fictional, monkeypatch):
+    engine, sid, _, key, view, *_ = fictional
+    with engine.begin() as writer:
+        assert publish_fictional_chart(writer, sid, view)
+    transactions = []
+    original_chart = research_api.read_chart
+    original_qualification = research_api.current_qualification
+
+    def check_snapshot(connection, *args, **kwargs):
+        assert connection.scalar(sa.text("SHOW transaction_read_only")) == "on"
+        assert connection.scalar(sa.text("SHOW transaction_isolation")) == "repeatable read"
+        transactions.append(connection.get_transaction())
+        return original_chart(connection, *args, **kwargs)
+
+    def check_qualification(connection, *args, **kwargs):
+        assert connection.scalar(sa.text("SHOW transaction_read_only")) == "on"
+        transactions.append(connection.get_transaction())
+        return original_qualification(connection, *args, **kwargs)
+
+    monkeypatch.setattr(research_api, "read_chart", check_snapshot)
+    monkeypatch.setattr(research_api, "current_qualification", check_qualification)
+    # Deliberately use the disposable writer engine here: the API must enforce
+    # read-only itself, not depend solely on the restricted role used in B4.
+    service = research_api.ResearchAPI(engine, "example-study", fictional_id=sid)
+    status, body = service.request(f"/v2/studies/example-study/decisions/{key}/chart")
+    assert status == 200
+    assert json.loads(body)["chart"] == {"status": "AVAILABLE", "view": view}
+    assert len(transactions) == 2
+    assert all(transaction is not None for transaction in transactions)
+    assert transactions[0] is not transactions[1]
 
 
 def test_sf367_standalone_transport(fictional):

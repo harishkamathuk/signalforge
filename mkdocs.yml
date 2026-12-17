@@ -83,6 +83,7 @@ nav:
           - M7 Recovery Golden: validation/m7-recovery-golden.md
       - Specialist engineering:
           - SF-366 Research API v1: engineering/sf366-research-api-v1.md
+          - SF-367 Minimum Chart Contract: engineering/sf367-minimum-chart-v1.md
           - Scenario Research Runner: engineering/scenario-research-runner.md
           - Stage 6 Gate D Preflight: engineering/stage6-gate-d-preflight.md
           - Stage 6 Result Custody: engineering/stage6-result-custody.md

@@ -43,6 +43,7 @@ def checked_view(view: object) -> dict[str, Any]:
 
 
 def chart_categories(view: dict[str, Any]) -> dict[tuple[str, str], str]:
+    """Map a validated saved view to the four existing categorical outcomes."""
     return {
         (path, profile): (
             "BLOCKED" if lane["membership"] == "BLOCKED"
@@ -61,6 +62,7 @@ def _expected_categories(rows: Projection, key: str) -> dict[tuple[str, str], st
 
 def projection(study_id: str, classification: str, source_key: str,
                binding: dict[str, Any], view: object) -> dict[str, Any]:
+    """Construct a canonical, bounded projection for hashing and exact comparison."""
     checked = checked_view(view)
     candles = checked["candles"]
     return {
@@ -78,6 +80,7 @@ def projection(study_id: str, classification: str, source_key: str,
 
 
 def fictional_projection(study_id: str, view: object) -> dict[str, Any]:
+    """Bind an invented view to its isolated fictional study, not authentic authority."""
     key = digest(encoded({"domain": "sf367-chart-source-v1", "classification": "FICTIONAL",
                           "study_id": study_id}))
     return projection(study_id, "FICTIONAL", key, {"schema": "sf367-chart-fixture-v1"}, view)
@@ -214,4 +217,5 @@ def publish_chart(connection: Connection, study_id: str, proj: dict[str, Any]) -
 
 
 def publish_fictional_chart(connection: Connection, study_id: str, view: object) -> bool:
+    """Stage an invented chart in the caller-owned disposable transaction."""
     return publish_chart(connection, study_id, fictional_projection(study_id, view))

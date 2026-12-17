@@ -1,4 +1,4 @@
-"""Versioned, owner-local categorical research query service."""
+"""Versioned owner-local categorical and bounded chart query service."""
 
 import hashlib
 import hmac
@@ -118,8 +118,11 @@ class ResearchAPI:
             "schema": CHART_SCHEMA, "data_mode": self.mode, "execution_valid": False,
             "certainty": "SCENARIO_CONDITIONED", "window": "IS", "study_id": self.alias,
         }
+        # The selected chart and categorical rows must share one read-only
+        # snapshot. Enforce read-only at the database, even if a caller
+        # accidentally supplies a more privileged role.
         with self.engine.connect().execution_options(
-            isolation_level="REPEATABLE READ",
+            isolation_level="REPEATABLE READ", postgresql_readonly=True,
         ) as connection:
             with connection.begin():
                 rows, _, qid, raw = _load(connection, self.study_id)
@@ -139,6 +142,7 @@ class ResearchAPI:
                         expected if expected is not None
                         and expected["decision_end"] == key else None,
                     ))
+            # Leaving the snapshot starts a fresh transaction for revocation.
             current_qualification(connection, self.study_id, qid)
             if identity is not None:
                 if self.store is None or self.case is None:
