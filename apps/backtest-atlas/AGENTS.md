@@ -80,7 +80,7 @@ Use the established application toolchain:
 - Node.js 22.23.5
 - Bun 1.4.5
 - Playwright 1.56.1
-- Wrangler 4.50.0
+- Wrangler 4.173.1 (current committed isolated browser-runner lock)
 
 Install application dependencies using:
 

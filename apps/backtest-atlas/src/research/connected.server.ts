@@ -1,21 +1,23 @@
+import { readWire } from './wire';
 import { z } from 'zod';
-import { decode, parseTarget } from './connected-contract';
+import { aliasSchema, decode, parseTarget } from './connected-contract';
 
 const browserOrigin = 'http://127.0.0.1:4173';
 const prefix = '/api/research';
-const maxBytes = 256 * 1024;
+
 const headers = {
   'Content-Type': 'application/json', 'Cache-Control': 'no-store, private',
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
 };
 const configSchema = z.object({
-  SF335_CONNECTED_MODE: z.literal('fictional'),
+  SF335_CONNECTED_MODE: z.enum(['fictional', 'authentic']),
+  SF335_CONNECTED_STUDY_ALIAS: aliasSchema.optional(),
   SF335_CONNECTED_API_ORIGIN: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
     .refine(value => Number(value.split(':').at(-1)) <= 65535 && value !== browserOrigin),
   SF335_CONNECTED_API_TOKEN: z.string().regex(/^[0-9a-f]{64}$/),
 });
 const upstreamError = z.strictObject({
-  schema: z.literal('sf-research-api-v1'),
+  schema: z.enum(['sf-research-api-v1', 'sf-research-chart-v1']),
   code: z.enum(['INVALID_QUERY', 'EVIDENCE_UNAVAILABLE']),
 });
 // Worker runtimes support manual redirects consistently; never let a bearer
@@ -33,9 +35,22 @@ function deny(code: ErrorCode, status: number) {
   return new Response(JSON.stringify({ schema: 'sf335-connected-error-v1', code }), { status, headers });
 }
 
-// No arbitrary upstream requests or incoming headers are forwarded. Configuration
-// is read solely by the production server. The response must be fictional even
-// if an operator mistakenly points the mediator at an authentic service.
+export function configuration(env: unknown) {
+  const binding = configSchema.safeParse(env);
+  const explicit = typeof env === 'object' && env !== null && (
+    'SF335_CONNECTED_STUDY_ALIAS' in env || 'SF335_CONNECTED_MODE' in env || 'SF335_CONNECTED_API_ORIGIN' in env || 'SF335_CONNECTED_API_TOKEN' in env
+  );
+  return binding.success || explicit ? binding : configSchema.safeParse(
+    typeof process === 'undefined' ? undefined : {
+      SF335_CONNECTED_STUDY_ALIAS: process.env['SF335_CONNECTED_STUDY_ALIAS'],
+      SF335_CONNECTED_MODE: process.env['SF335_CONNECTED_MODE'],
+      SF335_CONNECTED_API_ORIGIN: process.env['SF335_CONNECTED_API_ORIGIN'],
+      SF335_CONNECTED_API_TOKEN: process.env['SF335_CONNECTED_API_TOKEN'],
+    },
+  );
+}
+
+// Keep the upstream mode and credentials under server control.
 export async function connectedResearch(request: Request, env: unknown): Promise<Response> {
   try {
     const url = new URL(request.url);
@@ -43,26 +58,22 @@ export async function connectedResearch(request: Request, env: unknown): Promise
     if (url.origin !== browserOrigin || request.headers.get('host') !== '127.0.0.1:4173'
         || ![null, browserOrigin].includes(request.headers.get('origin'))
         || ![null, 'same-origin'].includes(request.headers.get('sec-fetch-site'))
-        || request.headers.get('x-sf335-connected') !== '1'
+        || !['1', 'authentic'].includes(request.headers.get('x-sf335-connected') ?? '')
         || request.headers.has('authorization') || request.body !== null
         || ![null, '0'].includes(request.headers.get('content-length'))
         || request.headers.has('transfer-encoding') || !url.pathname.startsWith(prefix + '/')) {
       return deny('TRANSPORT_DENIED', 403);
     }
+    if (request.url.endsWith('?') || url.hash) return deny('INVALID_QUERY', 400);
     const target = parseTarget(url.pathname.slice(prefix.length) + url.search);
     if (!target) return deny('INVALID_QUERY', 400);
-    const binding = configSchema.safeParse(env);
-    const explicit = typeof env === 'object' && env !== null && (
-      'SF335_CONNECTED_MODE' in env || 'SF335_CONNECTED_API_ORIGIN' in env || 'SF335_CONNECTED_API_TOKEN' in env
-    );
-    const config = binding.success || explicit ? binding : configSchema.safeParse(
-      typeof process === 'undefined' ? undefined : {
-        SF335_CONNECTED_MODE: process.env['SF335_CONNECTED_MODE'],
-        SF335_CONNECTED_API_ORIGIN: process.env['SF335_CONNECTED_API_ORIGIN'],
-        SF335_CONNECTED_API_TOKEN: process.env['SF335_CONNECTED_API_TOKEN'],
-      },
-    );
+    const config = configuration(env);
     if (!config.success) return deny('NOT_CONFIGURED', 503);
+    const authentic = config.data.SF335_CONNECTED_MODE === 'authentic';
+    const alias = config.data.SF335_CONNECTED_STUDY_ALIAS;
+    if (authentic && !alias) return deny('NOT_CONFIGURED', 503);
+    if (request.headers.get('x-sf335-connected') !== (authentic ? 'authentic' : '1')
+        || (alias && 'alias' in target && alias !== target.alias)) return deny('TRANSPORT_DENIED', 403);
     let response: Response;
     try {
       response = await fetch(config.data.SF335_CONNECTED_API_ORIGIN + target.target, {
@@ -77,45 +88,16 @@ export async function connectedResearch(request: Request, env: unknown): Promise
       await response.body?.cancel();
       return deny('TRANSPORT_DENIED', 403);
     }
-    if (![200, 400, 503].includes(response.status)
-        || !response.headers.get('content-type')?.startsWith('application/json')
-        || response.headers.get('cache-control') !== 'no-store, private' || !response.body) {
-      await response.body?.cancel();
-      return deny('INVALID_RESPONSE', 503);
-    }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const part = await reader.read();
-        if (part.done) break;
-        size += part.value.byteLength;
-        if (size > maxBytes) {
-          await reader.cancel();
-          return deny('INVALID_RESPONSE', 503);
-        }
-        chunks.push(part.value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    const body = new Uint8Array(size);
-    let offset = 0;
-    for (const part of chunks) { body.set(part, offset); offset += part.byteLength; }
     let raw: unknown;
-    try {
-      raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
-    } catch {
-      return deny('INVALID_RESPONSE', 503);
-    }
+    try { raw = await readWire(response); } catch { return deny('INVALID_RESPONSE', 503); }
     if (response.status !== 200) {
       const error = upstreamError.safeParse(raw);
-      if (error.success && response.status === 400 && error.data.code === 'INVALID_QUERY') return deny('INVALID_QUERY', 400);
-      if (error.success && response.status === 503 && error.data.code === 'EVIDENCE_UNAVAILABLE') return deny('EVIDENCE_UNAVAILABLE', 503);
+      if (!error.success || error.data.schema !== (target.target.startsWith('/v2/') ? 'sf-research-chart-v1' : 'sf-research-api-v1')) return deny('INVALID_RESPONSE', 503);
+      if (response.status === 400 && error.data.code === 'INVALID_QUERY') return deny('INVALID_QUERY', 400);
+      if (response.status === 503 && error.data.code === 'EVIDENCE_UNAVAILABLE') return deny('EVIDENCE_UNAVAILABLE', 503);
       return deny('INVALID_RESPONSE', 503);
     }
-    const decoded = decode(target, raw);
+    const decoded = decode(target, raw, authentic ? 'AUTHENTIC' : 'FICTIONAL', alias);
     if (!decoded) return deny('INVALID_RESPONSE', 503);
     return new Response(JSON.stringify(decoded.value), { status: 200, headers });
   } catch {

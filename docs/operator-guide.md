@@ -23,6 +23,24 @@ local authority only after applicable LOCAL prerequisites and owner authority
 are established. Atlas integration is separately governed by SF-335; never
 expose credentials or private research to a browser bundle or hosted service.
 
+## Bounded saved-chart inspection (separate from PAPER)
+
+The [SF-367 minimum chart contract](engineering/sf367-minimum-chart-v1.md)
+extends the service with a separate v2 chart capability and exact
+study/decision chart read. Existing v1 categorical disclosures remain unchanged.
+The chart presents observed source candles and saved modeled lane values;
+gross modeled R is withheld. A missing eligible chart is NOT_PERSISTED,
+not a reconstructed result. Unsupported or censored decisions have no chart.
+
+See the [Atlas application instructions](https://github.com/harishkamathuk/signalforge/blob/develop/apps/backtest-atlas/README.md)
+for the guarded fictional verification command and local production browser
+configuration. The authentic chart publisher (`scripts/sf367_chart.py`)
+is only for the existing canonical registration, under separate SF-369
+readiness and owner approval. Do not migrate, publish or start an authentic
+session on the basis of fictional CI. Keep credentials server-side and
+require verified loopback-only outbound isolation for the API, Atlas and
+dedicated browser before authentic connection.
+
 ## Before the session
 
 Operate only within the approved session and access arrangements. The current

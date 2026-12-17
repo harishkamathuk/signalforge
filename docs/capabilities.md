@@ -78,7 +78,7 @@ Evidence: [fictional implementation](https://github.com/harishkamathuk/signalfor
 
 Atlas is the approved primary research workstation direction, not an accepted integrated deployment. The existing Explorer remains the reference and fallback until separately accepted authentic cutover. The standalone API is the frontend access boundary; PostgreSQL remains persistence authority and browser database access is excluded.
 
-[Product decision](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7671410436); [consolidation sequencing](https://github.com/harishkamathuk/signalforge/issues/374#issuecomment-7673826528). Atlas baseline acceptance and freeze precede gated consolidation, then a representative integrated vertical slice. Chart retrieval ([SF-367](https://github.com/harishkamathuk/signalforge/issues/367)) and workflow persistence ([SF-368](https://github.com/harishkamathuk/signalforge/issues/368)) are planned; further database operations qualification ([SF-369](https://github.com/harishkamathuk/signalforge/issues/369)) remains outstanding. Legacy retirement ([SF-373](https://github.com/harishkamathuk/signalforge/issues/373)) is deferred.
+[Product decision](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7671410436); [consolidation sequencing](https://github.com/harishkamathuk/signalforge/issues/374#issuecomment-7673826528). Atlas baseline acceptance and freeze precede gated consolidation, then a representative integrated vertical slice. Bounded chart retrieval ([SF-367](https://github.com/harishkamathuk/signalforge/issues/367)) has a fictional implementation candidate as described below; workflow persistence ([SF-368](https://github.com/harishkamathuk/signalforge/issues/368)) is planned; further database operations qualification ([SF-369](https://github.com/harishkamathuk/signalforge/issues/369)) remains outstanding. Legacy retirement ([SF-373](https://github.com/harishkamathuk/signalforge/issues/373)) is deferred.
 
 ### Local research inventory
 
@@ -101,13 +101,28 @@ and [independent acceptance](https://github.com/harishkamathuk/signalforge/pull/
 Restricted operator implementation; categorical v1 contract accepted against
 fictional PostgreSQL integration evidence. One registered IS study per process,
 with read-only inventory, decision browsing and detail, independent scenario
-categories and qualification-aware denial. No chart retrieval, economics,
-original evidence reads or new historical execution. Authentic deployment
+categories and qualification-aware denial. Categorical v1 itself provides no
+chart retrieval or economics. Neither API version reopens original evidence
+or executes new historical research. Authentic deployment
 and restricted-reader integration remain separate LOCAL acceptance gates.
 
 Evidence: [SF-366 contract](engineering/sf366-research-api-v1.md),
 [independent engineering acceptance](https://github.com/harishkamathuk/signalforge/pull/375#pullrequestreview-6320106016)
 [Atlas wire acceptance](https://github.com/harishkamathuk/signalforge/pull/375#issuecomment-7673663138) and [engineering FIN](https://github.com/harishkamathuk/signalforge/issues/366#issuecomment-7674118228). SF-366 remains open for applicable LOCAL acceptance.
+
+### Backtest Atlas — bounded saved chart candidate
+
+SF-335 Checkpoint A connected fictional categorical integration was accepted
+in [PR380](https://github.com/harishkamathuk/signalforge/pull/380).
+The [SF-367 Checkpoint B contract](engineering/sf367-minimum-chart-v1.md)
+adds a separate v2 capability and selected-decision chart read, three additive
+PostgreSQL tables and four saved modeled lanes. The implementation candidate
+in [PR382](https://github.com/harishkamathuk/signalforge/pull/382) has fictional
+engineering verification at
+[revision fe9b4ef](https://github.com/harishkamathuk/signalforge/actions/runs/49968639070).
+Independent implementation acceptance, FIN and authentic LOCAL readiness
+are separate gates. No gross modeled R, observed fills, new historical
+execution, authentic availability or trading authority follows.
 
 ### Live broker order execution
 

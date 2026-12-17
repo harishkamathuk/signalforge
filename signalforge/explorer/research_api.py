@@ -1,4 +1,4 @@
-"""Versioned, owner-local categorical research query service."""
+"""Versioned owner-local categorical and bounded chart query service."""
 
 import hashlib
 import hmac
@@ -6,16 +6,19 @@ import json
 import re
 import secrets
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy.engine import Engine
 
 from signalforge.explorer.artifact import ArtifactStore
+from signalforge.explorer.chart_import import current_qualification, registered_projection
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
 from signalforge.explorer.inventory_import import read_admitted_projection, reconcile_inventory
 from signalforge.explorer.inventory_projection import CATEGORIES
-from signalforge.explorer.scope import LANES
+from signalforge.explorer.scope import LANES, utc
+from signalforge.persistence.research_chart import SCHEMA as CHART_SCHEMA
+from signalforge.persistence.research_chart import read_chart
 from signalforge.persistence.research_inventory import Projection, _inventory, _load
 from signalforge.persistence.research_provenance import StudyProvenance
 
@@ -82,12 +85,74 @@ class ResearchAPI:
 
     def request(self, target: str) -> tuple[int, bytes]:
         """Dispatch after transport authentication; fail closed on any evidence error."""
+        schema = CHART_SCHEMA if target.startswith("/v2/") else SCHEMA
         try:
+            if schema == CHART_SCHEMA:
+                return 200, self._chart_request(target)
             return 200, self._request(target)
         except (InvalidQuery, UnicodeError):
-            return 400, wire({"schema": SCHEMA, "code": "INVALID_QUERY"})
+            return 400, wire({"schema": schema, "code": "INVALID_QUERY"})
         except Exception:
-            return 503, wire({"schema": SCHEMA, "code": "EVIDENCE_UNAVAILABLE"})
+            return 503, wire({"schema": schema, "code": "EVIDENCE_UNAVAILABLE"})
+
+    def _chart_request(self, target: str) -> bytes:
+        if len(target) > 2048 or any(c in target for c in ("?", "#", "%")):
+            raise InvalidQuery()
+        key = None
+        if target != "/v2/chart/status":
+            match = re.fullmatch(
+                r"/v2/studies/([a-z][a-z0-9-]{0,63})/decisions/([^/]+)/chart", target,
+            )
+            if match is None:
+                raise InvalidQuery()
+            alias, key = match.groups()
+            try:
+                when = utc(key)
+                if not IS_START < when <= IS_END or (when - IS_START) % timedelta(minutes=5):
+                    raise InvalidQuery()
+            except ValueError:
+                raise InvalidQuery() from None
+            if alias != self.alias:
+                raise AdapterUnavailable()
+        result: dict[str, object] = {
+            "schema": CHART_SCHEMA, "data_mode": self.mode, "execution_valid": False,
+            "certainty": "SCENARIO_CONDITIONED", "window": "IS", "study_id": self.alias,
+        }
+        # The selected chart and categorical rows must share one read-only
+        # snapshot. Enforce read-only at the database, even if a caller
+        # accidentally supplies a more privileged role.
+        with self.engine.connect().execution_options(
+            isolation_level="REPEATABLE READ", postgresql_readonly=True,
+        ) as connection:
+            with connection.begin():
+                rows, _, qid, raw = _load(connection, self.study_id)
+                identity = StudyProvenance.model_validate_json(raw) if raw is not None else None
+                if (identity is not None) != (self.mode == "AUTHENTIC"):
+                    raise AdapterUnavailable()
+                expected = None
+                if identity is not None:
+                    if self.store is None or self.case is None:
+                        raise AdapterUnavailable()
+                    expected = registered_projection(self.store, self.case, identity)
+                if key is None:
+                    result.update(ready=True, chart_supported=True, cache_ttl_ms=0)
+                else:
+                    result.update(decision_id=key, chart=read_chart(
+                        connection, self.study_id, key, rows, self.mode,
+                        expected if expected is not None
+                        and expected["decision_end"] == key else None,
+                    ))
+            # Leaving the snapshot starts a fresh transaction for revocation.
+            current_qualification(connection, self.study_id, qid)
+            if identity is not None:
+                if self.store is None or self.case is None:
+                    raise AdapterUnavailable()
+                if registered_projection(self.store, self.case, identity) != expected:
+                    raise AdapterUnavailable()
+        payload = wire(result)
+        if len(payload) > 256 * 1024:
+            raise AdapterUnavailable()
+        return payload
 
     def _request(self, target: str) -> bytes:
         if len(target) > 2048 or "#" in target or not target.startswith("/v1/"):

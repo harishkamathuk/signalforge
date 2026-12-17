@@ -9,10 +9,10 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
-import { reportLovableError } from "../lib/lovable-error-reporting";
+
 
 function NotFoundComponent() {
   return (
@@ -36,13 +36,8 @@ function NotFoundComponent() {
   );
 }
 
-function ErrorComponent({ error, reset }: ErrorComponentProps) {
-  console.error(error);
+function ErrorComponent({ reset }: ErrorComponentProps) {
   const router = useRouter();
-  useEffect(() => {
-    reportLovableError(error, { boundary: "tanstack_root_error_component" });
-  }, [error]);
-
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
@@ -125,7 +120,7 @@ function RootComponent() {
   // A connected or unknown mode must not silently resolve to a fixture-only
   // page. Connected categorical research is intentionally scoped to '/'.
   if (modes.length > 1 || (modes.length === 1 && modes[0] !== 'fixture'
-      && (modes[0] !== 'connected-fictional' || location.pathname !== '/'))) {
+      && (!['connected-fictional', 'connected-authentic'].includes(modes[0] ?? '') || location.pathname !== '/'))) {
     return <main className="p-6"><p role="alert">Unsupported research mode. No data is displayed.</p>
       <a href="/">Switch to fixture mode</a></main>;
   }

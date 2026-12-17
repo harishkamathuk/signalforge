@@ -1,3 +1,4 @@
+import { ConnectedChart } from './ConnectedChart';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { categories, laneLabel, paths, profiles } from '@/research/connected-contract';
 import { type ConnectedRequest, type ConnectedSnapshot, type FailureCode } from '@/research/connected-client';
@@ -17,33 +18,33 @@ const labels: Record<FailureCode, string> = {
 const control = 'rounded border bg-background px-2 py-1.5 text-sm';
 const action = 'rounded border bg-secondary px-3 py-2 text-sm disabled:opacity-40';
 
-export function ConnectedEntry() {
+export function ConnectedEntry({ authentic }: { authentic: boolean }) {
   const [initial, setInitial] = useState<ConnectedRequest | null>(null);
   const [invalid, setInvalid] = useState(false);
   useEffect(() => {
     // Read literal browser URL parameters, not fixture URL coercion/fallbacks.
     const q = new URLSearchParams(window.location.search);
     const keys = [...q.keys()];
-    if (q.get('mode') !== 'connected-fictional' || new Set(keys).size !== keys.length
+    if (q.get('mode') !== (authentic ? 'connected-authentic' : 'connected-fictional') || new Set(keys).size !== keys.length
         || keys.some(k => !['mode', 'study', 'decision'].includes(k))) {
       setInvalid(true);
       return;
     }
-    setInitial({ study: q.get('study'), decision: q.get('decision'), query: defaultQuery, cursor: null });
-  }, []);
-  if (invalid) return <ConnectedFrame><p role="alert">Invalid connected selection.</p></ConnectedFrame>;
-  return initial ? <ConnectedWorkspace initial={initial} /> : <ConnectedFrame><p role="status">Connecting…</p></ConnectedFrame>;
+    setInitial({ mode: authentic ? 'AUTHENTIC' : 'FICTIONAL', study: q.get('study'), decision: q.get('decision'), query: defaultQuery, cursor: null });
+  }, [authentic]);
+  if (invalid) return <ConnectedFrame authentic={authentic}><p role="alert">Invalid connected selection.</p></ConnectedFrame>;
+  return initial ? <ConnectedWorkspace initial={initial} /> : <ConnectedFrame authentic={authentic}><p role="status">Connecting…</p></ConnectedFrame>;
 }
 
-function ConnectedFrame({ children }: { children: ReactNode }) {
+function ConnectedFrame({ children, authentic }: { children: ReactNode; authentic: boolean }) {
   return <main className="dark min-h-screen bg-background text-foreground p-4 lg:p-7">
     <header className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b pb-4">
       <div><h1 className="text-2xl font-semibold">SignalForge — Backtest Atlas</h1>
-        <p className="text-sm text-primary">CONNECTED FICTIONAL · Categorical research · IS only</p>
+        <p className="text-sm text-primary">{authentic ? 'CONNECTED AUTHENTIC' : 'CONNECTED FICTIONAL'} · IS only</p>
       </div>
-      <a className={action} href="/">Switch to fixture mode</a>
+      {!authentic && <a className={action} href="/">Switch to fixture mode</a>}
     </header>
-    <p className="mb-4 text-xs text-muted-foreground">Fictional PostgreSQL research, not historical observations or executable trading evidence. No authentic mode is supported.</p>
+    <p className="mb-4 text-xs text-muted-foreground">{authentic ? 'Saved IS research · SCENARIO_CONDITIONED · execution_valid=false' : 'Fictional PostgreSQL research, not historical observations or executable trading evidence.'}</p>
     {children}
   </main>;
 }
@@ -89,7 +90,7 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
     setNotice('');
     change({ ...request, study: null, decision: null, cursor: null });
   }
-  return <ConnectedFrame>
+  return <ConnectedFrame authentic={initial.mode === 'AUTHENTIC'}>
     <div className="flex flex-wrap items-center gap-3 mb-4">
       <button className={action} onClick={refresh} disabled={!active}>Revalidate</button>
       <button className={action} onClick={resetSelection}>Clear requested selection</button>
@@ -98,7 +99,8 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
         : active ? 'Revalidating…' : 'Disconnected or inactive'}</span>
     </div>
     {notice && <p className="mb-3 text-sm" role="status">{notice}</p>}
-    {failure && <p className="mb-3 text-sm" role="alert">{labels[failure.code]}</p>}
+    {failure && <p className="mb-3 text-sm" role="alert">{initial.mode === 'AUTHENTIC' && failure.code === 'NOT_CONFIGURED'
+      ? 'Research server is not configured.' : labels[failure.code]}</p>}
     <form onSubmit={apply} className="flex flex-wrap items-end gap-3 border rounded p-3 mb-4">
       <label className="grid gap-1 text-xs">UTC timestamp search<input aria-label="UTC timestamp search" className={control} value={search} maxLength={25} onChange={e => setSearch(e.target.value)} /></label>
       <label className="grid gap-1 text-xs">From UTC date<input aria-label="From UTC date" className={control} type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
@@ -170,11 +172,15 @@ function DecisionView({ snapshot }: { snapshot: ConnectedSnapshot }) {
         <p>{s.category}</p><p className="text-xs text-muted-foreground">{s.membership}</p>
       </section>)}
     </div>
-    <dl className="text-sm grid gap-1 mt-4">
+    {snapshot.chart && <ConnectedChart chart={snapshot.chart} />}
+    <details open={snapshot.chart?.status !== 'AVAILABLE'} className="mt-4 text-sm">
+      <summary>Categorical API (v1) disclosures</summary>
+      <dl className="grid gap-1 mt-2">
       <dt>Chart</dt><dd>{detail.chart.status} / {detail.chart.reason_code}</dd>
       <dt>Detailed lifecycle</dt><dd>{detail.detailed_lifecycle.status} / {detail.detailed_lifecycle.reason_code}</dd>
       <dt>Economics</dt><dd>{detail.economics.status} / {detail.economics.reason_code}</dd>
     </dl>
+    </details>
     <p className="mt-2 text-xs text-muted-foreground">Categories do not establish detailed reasons, observed fills, durations or returns.</p>
   </article>;
 }

@@ -66,6 +66,9 @@ class _Handler(BaseHTTPRequestHandler):
         if isinstance(self.server, _Server) and self.server.observe is not None:
             route = self.path if self.path in ("/v1/view", "/v1/ready") else "INVALID_ROUTE"
             self.server.observe(route, status)
+        if (status in (404, 405) and isinstance(self.server, _Server)
+                and self.server.research is not None and self.path.startswith("/v2/")):
+            payload = b""
         self.send_response(status)
         for name, value in (
             ("Content-Type", "application/json"),
@@ -99,6 +102,8 @@ class _Handler(BaseHTTPRequestHandler):
                 or self.headers.get("Origin") is not None
                 or self.headers.get("Host") != f"127.0.0.1:{server.server_port}"
                 or self.headers.get("Content-Length") not in (None, "0")
+                or (server.research is not None and self.path.startswith("/v2/")
+                    and len(self.headers.get_all("Content-Length", [])) > 1)
                 or self.headers.get("Transfer-Encoding") is not None
                 or not hmac.compare_digest(self.headers.get("Authorization", "").encode(),
                                            ("Bearer " + server.token).encode())):

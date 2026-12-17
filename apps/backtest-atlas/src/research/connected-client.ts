@@ -1,3 +1,5 @@
+import { agrees, type Chart, type Mode } from './chart-contract';
+import { readWire } from './wire';
 import { z } from 'zod';
 import { aliasSchema, canonicalDecision, decode, parseTarget, sameDecision, type Catalog, type Detail, type Inventory, type Page } from './connected-contract';
 
@@ -17,6 +19,7 @@ export interface Cursor {
   continuation: string;
 }
 export interface ConnectedRequest {
+  mode?: Mode;
   study: string | null;
   decision: string | null;
   query: string;
@@ -26,30 +29,31 @@ export interface ConnectedSnapshot {
   study: Catalog['studies'][0];
   inventory: Inventory['inventory'];
   page: Page;
+  chart: Chart | null;
   detail: Detail | null;
 }
-async function read(targetString: string, signal: AbortSignal) {
+async function readTarget(targetString: string, signal: AbortSignal, mode: Mode) {
   const target = parseTarget(targetString);
   if (!target) throw new ConnectedFailure('INVALID_QUERY');
   let response: Response;
   try {
     response = await fetch('/api/research' + target.target, {
-      headers: { 'x-sf335-connected': '1' }, cache: 'no-store', redirect: 'error', signal,
+      headers: { 'x-sf335-connected': mode === 'AUTHENTIC' ? 'authentic' : '1' }, cache: 'no-store', redirect: 'error', signal,
     });
   } catch {
     throw new ConnectedFailure('DISCONNECTED');
   }
-  if (response.headers.get('cache-control') !== 'no-store, private'
-      || !response.headers.get('content-type')?.startsWith('application/json')) {
-    throw new ConnectedFailure('INVALID_RESPONSE');
-  }
   let raw: unknown;
-  try { raw = await response.json(); } catch { throw new ConnectedFailure('INVALID_RESPONSE'); }
+  try { raw = await readWire(response); } catch { throw new ConnectedFailure('INVALID_RESPONSE'); }
   if (!response.ok) {
     const error = errorSchema.safeParse(raw);
-    throw new ConnectedFailure(error.success ? error.data.code : 'INVALID_RESPONSE');
+    if (!error.success) throw new ConnectedFailure('INVALID_RESPONSE');
+    const code = error.data.code;
+    const valid = code === 'TRANSPORT_DENIED' ? [403, 405].includes(response.status)
+      : response.status === (code === 'INVALID_QUERY' ? 400 : 503);
+    throw new ConnectedFailure(valid ? code : 'INVALID_RESPONSE');
   }
-  const decoded = decode(target, raw);
+  const decoded = decode(target, raw, mode);
   if (!decoded) throw new ConnectedFailure('INVALID_RESPONSE');
   return decoded;
 }
@@ -64,6 +68,7 @@ export async function loadConnected(request: ConnectedRequest, signal: AbortSign
       || (request.decision !== null && (request.study === null || !canonicalDecision(request.decision)))) {
     throw new ConnectedFailure('INVALID_SELECTION');
   }
+  const read = (target: string, abort: AbortSignal) => readTarget(target, abort, request.mode ?? 'FICTIONAL');
   const ready = await read('/v1/ready', signal);
   if (ready.kind !== 'ready') throw new ConnectedFailure('INVALID_RESPONSE');
   try {
@@ -72,6 +77,8 @@ export async function loadConnected(request: ConnectedRequest, signal: AbortSign
     if (status.kind !== 'status' || catalog.kind !== 'catalog') throw new ConnectedFailure('INVALID_RESPONSE');
     const study = catalog.value.studies[0];
     if (request.study !== null && request.study !== study.study_id) throw new ConnectedFailure('INVALID_SELECTION');
+    const support = await read('/v2/chart/status', signal);
+    if (support.kind !== 'capability' || support.value.study_id !== study.study_id) throw new ConnectedFailure('INVALID_RESPONSE');
     const prefix = '/v1/studies/' + study.study_id;
     const inventory = await read(prefix + '/inventory', signal);
     const query = new URLSearchParams(request.query);
@@ -91,6 +98,7 @@ export async function loadConnected(request: ConnectedRequest, signal: AbortSign
     if (inventory.kind !== 'inventory' || page.kind !== 'page'
         || inventory.value.inventory.unique_actionable !== study.unique_actionable
         || page.value.total > study.unique_actionable) throw new ConnectedFailure('INVALID_RESPONSE');
+    let chart: Chart | null = null;
     let detail: Detail | null = null;
     if (request.decision !== null) {
       // Literal canonical timestamp in the path; URLSearchParams is only for query fields.
@@ -99,8 +107,11 @@ export async function loadConnected(request: ConnectedRequest, signal: AbortSign
       const listed = page.value.decisions.find(d => d.decision_id === request.decision);
       if (listed && !sameDecision(listed, selected.value.decision)) throw new ConnectedFailure('INVALID_RESPONSE');
       detail = selected.value;
+      const result = await read('/v2/studies/' + study.study_id + '/decisions/' + request.decision + '/chart', signal);
+      if (result.kind !== 'chart' || !agrees(result.value.chart, detail.decision)) throw new ConnectedFailure('INVALID_RESPONSE');
+      chart = result.value.chart;
     }
-    return { study, inventory: inventory.value.inventory, page: page.value, detail };
+    return { study, inventory: inventory.value.inventory, page: page.value, detail, chart };
   } catch (error) {
     const code = error instanceof ConnectedFailure ? error.code : 'DISCONNECTED';
     throw new ConnectedFailure(code, true);

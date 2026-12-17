@@ -5,6 +5,10 @@ The local API evolves the existing Explorer transport; Atlas is the primary
 GUI. This increment is categorical only; #367 charts, #335 authentic Atlas
 integration and #373 retirement remain separate. No schema migration.
 
+The v1 categorical wire remains unchanged by the separate approved
+[SF-367 v2 chart extension](sf367-minimum-chart-v1.md). Its capability and
+availability masks describe v1 only. No authentic cutover is implied.
+
 ## Local entry and identity
 
 Run `python scripts/sf366_research_api.py --alias <public-alias> --store <canonical-store> --case <registered-case> --confirm-local-readiness`

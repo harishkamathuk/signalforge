@@ -106,6 +106,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/atlas-browser"
           node node_modules/@playwright/test/cli.js test --config playwright.config.mjs
+          node node_modules/@playwright/test/cli.js test --config chart.config.mjs
       - name: Set up Python for disposable connected proof
         if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
         uses: actions/setup-python@v5
@@ -143,6 +144,7 @@ jobs:
               ))
           PY
           python -m scripts.sf335_atlas_fictional_probe run --runner "$RUNNER_TEMP/atlas-browser"
+          python -m scripts.sf335_atlas_fictional_probe chart --runner "$RUNNER_TEMP/atlas-browser"
       - name: Retain browser evidence
         if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -151,6 +153,7 @@ jobs:
           path: |
             ${{ runner.temp }}/atlas-browser/playwright-report
             ${{ runner.temp }}/atlas-browser/test-results
+            ${{ runner.temp }}/atlas-browser/sf367-fictional-chart.png
           if-no-files-found: error
           retention-days: 14
       - name: Verify dependency lock unchanged

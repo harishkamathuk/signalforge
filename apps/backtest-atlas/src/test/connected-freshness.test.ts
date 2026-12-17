@@ -32,7 +32,7 @@ const snapshot: ConnectedSnapshot = {
     decisions: [], total: 0, offset: 0, limit: 50, has_more: false,
     next_offset: null, continuation: null,
   },
-  detail: null,
+  detail: null, chart: null,
 };
 
 function heldResponse() {
@@ -107,4 +107,22 @@ describe('connected active-browser freshness', () => {
     expect(load).toHaveBeenCalledTimes(2);
     expect(result.current.snapshot).toBeNull();
   });
+});
+
+it('cancels an obsolete selection and clears a published chart on disconnect', async () => {
+  const held = heldResponse();
+  const selected: ConnectedSnapshot = { ...snapshot, chart: { status: 'UNAVAILABLE', reason_code: 'NOT_PERSISTED' } };
+  const load = vi.mocked(loadConnected);
+  load.mockReturnValueOnce(held.promise).mockResolvedValueOnce(selected);
+  const { result } = renderHook(() => useConnectedWorkspace(request));
+  await advance(0);
+  act(() => result.current.change({ ...request, decision: '2026-01-01T00:05:00+00:00' }));
+  await advance(0);
+  expect(load.mock.calls[0]?.[1].aborted).toBe(true);
+  expect(result.current.snapshot).toBe(selected);
+  await act(async () => { held.release(); await held.promise; });
+  expect(result.current.snapshot).toBe(selected);
+  act(() => { window.dispatchEvent(new Event('offline')); });
+  expect(result.current.snapshot).toBeNull();
+  expect(load.mock.calls[1]?.[1].aborted).toBe(true);
 });
