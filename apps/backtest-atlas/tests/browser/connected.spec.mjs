@@ -268,10 +268,17 @@ test('persisted chart workflow: committed chart through actual API and productio
   const key = expected.decision_id;
   const violations = watchChartBoundary(page);
   await probeReadiness(page);
-  const chartResponse = page.waitForResponse(response =>
-    new URL(response.url()).pathname === chartRoute(key) && response.status() === 200);
-  await page.goto(exact(key));
-  expect(await (await chartResponse).json()).toStrictEqual(expected);
+  // Observe a successful real browser chart request, without reading its CDP
+  // response body across navigation/initial hydration cancellation. Require
+  // the rendered result, then independently compare the entire same-origin
+  // mediator envelope using Playwright's APIRequestContext (not CDP).
+  const [chartResponse] = await Promise.all([
+    page.waitForResponse(response =>
+      new URL(response.url()).pathname === chartRoute(key) &&
+      response.request().method() === 'GET' && response.status() === 200),
+    page.goto(exact(key)),
+  ]);
+  expect(chartResponse.request().headers()['x-sf335-connected']).toBe('1');
   await ready(page);
   const panel = await expectSavedChart(page);
   await actualChart(page, expected);
