@@ -1,0 +1,395 @@
+"""SF367 selective IS candle projector; never reinterpret an existing v1 selection.
+
+The caller establishes exact source/study/qualification authority before passing a
+closed binding. This module cannot authorise original research source access.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Callable, Literal
+
+from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, Candle
+
+_SCHEMA = "sf367-boundary-is-source-admission-v1"
+_VERSION = "sf367-selective-json-v1"
+_NUMBER = re.compile(rb"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_DECIMAL = re.compile(rb"[0-9]+(?:\.[0-9]+)?\Z")
+_FIELDS = frozenset({"time", "open", "high", "low", "close", "volume"})
+_WHITESPACE = b" \t\r\n"
+
+
+def _digest(payload: object) -> str:
+    """Canonical SHA-256 of approved structured fields, without parent economics."""
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=True, allow_nan=False).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+@dataclass(frozen=True)
+class BoundaryBinding:
+    """Private independently established pins; constructing this is not authority."""
+
+    schema: Literal["sf367-boundary-is-source-admission-v1"]
+    study_identity_sha256: str
+    qualification_sha256: str
+    authority_sha256: str
+    evidence_manifest_sha256: str
+    independent_audit_sha256: str
+    diagnostic_sha256: str
+    parent_raw_sha256: str
+    chunk_identity: str
+    chunk_start: datetime
+    chunk_end: datetime
+    size_policy: Literal["PINNED_HISTORICAL", "OBSERVED_RESOURCE_ONLY"]
+    parent_historical_size: int | None = None
+
+    def validate(self) -> None:
+        """Fail closed on an incomplete or contradictory binding."""
+        pins = (
+            self.study_identity_sha256, self.qualification_sha256,
+            self.authority_sha256, self.evidence_manifest_sha256,
+            self.independent_audit_sha256, self.diagnostic_sha256,
+            self.parent_raw_sha256,
+        )
+        if (self.schema != _SCHEMA
+                or any(not isinstance(v, str) or re.fullmatch(r"[0-9a-f]{64}", v) is None
+                       for v in pins)
+                or not self.chunk_identity or len(self.chunk_identity) > 256
+                or self.chunk_start.tzinfo is None or self.chunk_end.tzinfo is None
+                or self.chunk_start.utcoffset() != timedelta(0)
+                or self.chunk_end.utcoffset() != timedelta(0)
+                or self.chunk_start.second or self.chunk_end.second
+                or self.chunk_start.microsecond or self.chunk_end.microsecond
+                or not self.chunk_start < self.chunk_end
+                or ((self.size_policy == "PINNED_HISTORICAL")
+                    != (type(self.parent_historical_size) is int
+                        and self.parent_historical_size > 0))):
+            raise AdapterUnavailable()
+
+
+@dataclass(frozen=True)
+class BoundaryProjection:
+    """Validated IS-only candles and separate private ancestry identity."""
+
+    candles: tuple[Candle, ...]
+    is_semantic_sha256: str
+    private_lineage_sha256: str
+    observed_resource_bytes: int
+
+
+class _Scanner:
+    """Finite JSON scalar scanner; excludes all economic object deserialisation."""
+
+    def __init__(self, raw: bytes, *, max_token: int, max_records: int) -> None:
+        self.raw = raw
+        self.at = 0
+        self.max_token = max_token
+        self.max_records = max_records
+
+    def whitespace(self) -> None:
+        while self.at < len(self.raw) and self.raw[self.at] in _WHITESPACE:
+            self.at += 1
+
+    def consume(self, expected: int) -> None:
+        self.whitespace()
+        if self.at >= len(self.raw) or self.raw[self.at] != expected:
+            raise AdapterUnavailable()
+        self.at += 1
+
+    def scalar(self) -> tuple[int, int]:
+        """Validate one scalar token structurally, retaining opaque byte offsets."""
+        self.whitespace()
+        start = self.at
+        if start == len(self.raw):
+            raise AdapterUnavailable()
+        token = self.raw[start]
+        if token == 34:
+            self.at += 1
+            while self.at < len(self.raw):
+                if self.at - start > self.max_token:
+                    raise AdapterUnavailable()
+                char = self.raw[self.at]
+                if char == 34:
+                    self.at += 1
+                    break
+                if char == 92:
+                    self.at += 1
+                    if self.at >= len(self.raw):
+                        raise AdapterUnavailable()
+                    escape = self.raw[self.at]
+                    if escape == 117:
+                        for n in range(1, 5):
+                            if (self.at + n >= len(self.raw)
+                                    or self.raw[self.at + n]
+                                    not in b"0123456789abcdefABCDEF"):
+                                raise AdapterUnavailable()
+                        self.at += 4
+                    elif escape not in b'"\\/bfnrt':
+                        raise AdapterUnavailable()
+                elif char < 32:
+                    raise AdapterUnavailable()
+                self.at += 1
+            else:
+                raise AdapterUnavailable()
+        elif token in b"-0123456789":
+            match = _NUMBER.match(self.raw, start)
+            if match is None:
+                raise AdapterUnavailable()
+            self.at = match.end()
+        else:
+            length = next((len(v) for v in (b"true", b"false", b"null")
+                           if self.raw.startswith(v, start)), None)
+            if length is None:
+                raise AdapterUnavailable()
+            self.at += length
+        if self.at - start > self.max_token:
+            raise AdapterUnavailable()
+        return start, self.at
+
+    def key(self) -> str:
+        start, end = self.scalar()
+        if self.raw[start] != 34:
+            raise AdapterUnavailable()
+        try:
+            name = json.loads(self.raw[start:end].decode("utf-8"))
+        except (ValueError, UnicodeError):
+            raise AdapterUnavailable() from None
+        if type(name) is not str or len(name) > 128:
+            raise AdapterUnavailable()
+        return name
+
+    def members(self, allowed: frozenset[str], callback: Callable[[str], None]) -> None:
+        self.consume(123)
+        seen: set[str] = set()
+        self.whitespace()
+        if self.at < len(self.raw) and self.raw[self.at] == 125:
+            self.at += 1
+            return
+        while True:
+            name = self.key()
+            if name not in allowed or name in seen:
+                raise AdapterUnavailable()
+            seen.add(name)
+            self.consume(58)
+            callback(name)
+            self.whitespace()
+            if self.at == len(self.raw):
+                raise AdapterUnavailable()
+            delimiter = self.raw[self.at]
+            self.at += 1
+            if delimiter == 125:
+                return
+            if delimiter != 44:
+                raise AdapterUnavailable()
+
+    def rows(self, callback: Callable[[dict[str, tuple[int, int]]], None]) -> None:
+        self.consume(91)
+        self.whitespace()
+        if self.at < len(self.raw) and self.raw[self.at] == 93:
+            self.at += 1
+            return
+        count = 0
+        while True:
+            count += 1
+            if count > self.max_records:
+                raise AdapterUnavailable()
+            fields: dict[str, tuple[int, int]] = {}
+            self.members(_FIELDS, lambda k: fields.__setitem__(k, self.scalar()))
+            if fields.keys() != _FIELDS:
+                raise AdapterUnavailable()
+            callback(fields)
+            self.whitespace()
+            if self.at == len(self.raw):
+                raise AdapterUnavailable()
+            delimiter = self.raw[self.at]
+            self.at += 1
+            if delimiter == 93:
+                return
+            if delimiter != 44:
+                raise AdapterUnavailable()
+
+
+def _decode_is(raw: bytes, span: tuple[int, int], *, volume: bool) -> tuple[Decimal, str]:
+    """Only permitted IS economic fields reach numeric conversion."""
+    token = raw[span[0]:span[1]]
+    if token.startswith(b'"'):
+        try:
+            value = json.loads(token.decode("utf-8"))
+        except (ValueError, UnicodeError):
+            raise AdapterUnavailable() from None
+        if type(value) is not str:
+            raise AdapterUnavailable()
+        source = value.encode("ascii", errors="strict")
+    else:
+        source = token
+        value = source.decode("ascii", errors="strict")
+    if len(source) > 84 or _DECIMAL.fullmatch(source) is None:
+        raise AdapterUnavailable()
+    try:
+        decimal = Decimal(value)
+    except (ValueError, InvalidOperation):
+        raise AdapterUnavailable() from None
+    if (not decimal.is_finite()
+            or (volume and (decimal != decimal.to_integral_value()
+                            or decimal > 9007199254740991))):
+        raise AdapterUnavailable()
+    return decimal, value
+
+
+def project_boundary_parent(
+    raw: bytes, binding: BoundaryBinding, *,
+    observed_resource_bytes: int,
+    allow_volume: bool,
+    authority_check: Callable[[], None],
+    on_economic_decode: Callable[[str], None] | None = None,
+    max_token_bytes: int = 1024,
+    max_records: int = 200_000,
+) -> BoundaryProjection:
+    """Validate pinned bytes and project only the complete original IS intersection.
+
+    Trusted LOCAL caller enforces its own CPU, wall, AS and aggregate-read limits.
+    No caller may use this function as scientific source/qualification authority.
+    """
+    try:
+        binding.validate()
+        if (type(raw) is not bytes or type(observed_resource_bytes) is not int
+                or observed_resource_bytes != len(raw)
+                or not 0 < len(raw) <= 512 * 1024**2
+                or not 1 <= max_token_bytes <= 1024
+                or not 1 <= max_records <= 200_000
+                or type(allow_volume) is not bool):
+            raise AdapterUnavailable()
+        authority_check()
+        if hashlib.sha256(raw).hexdigest() != binding.parent_raw_sha256:
+            raise AdapterUnavailable()
+        if (binding.size_policy == "PINNED_HISTORICAL"
+                and len(raw) != binding.parent_historical_size):
+            raise AdapterUnavailable()
+        left = max(binding.chunk_start, IS_START)
+        right = min(binding.chunk_end, IS_END)
+        if (left >= right or (right - left) % timedelta(minutes=1)
+                or (binding.chunk_end - binding.chunk_start) % timedelta(minutes=1)):
+            raise AdapterUnavailable()
+        seen: set[int] = set()
+        selected: dict[int, Candle] = {}
+        scanner = _Scanner(raw, max_token=max_token_bytes, max_records=max_records)
+
+        def candle(fields: dict[str, tuple[int, int]]) -> None:
+            authority_check()
+            a, b = fields["time"]
+            token = raw[a:b]
+            if (not token.isascii() or not token.isdigit()
+                    or len(token) > 12 or token.startswith(b"0")):
+                raise AdapterUnavailable()
+            at = int(token)
+            if (at % 60 or at in seen
+                    or not int(binding.chunk_start.timestamp()) <= at
+                    < int(binding.chunk_end.timestamp())):
+                raise AdapterUnavailable()
+            seen.add(at)
+            if not int(left.timestamp()) <= at < int(right.timestamp()):
+                return
+            values: dict[str, Decimal] = {}
+            lexemes: dict[str, str] = {}
+            for field in ("open", "high", "low", "close", "volume"):
+                if on_economic_decode is not None:
+                    on_economic_decode(field)
+                values[field], lexemes[field] = _decode_is(
+                    raw, fields[field], volume=field == "volume")
+            if (not 0 < values["low"] <= min(values["open"], values["close"])
+                    or values["high"] < max(values["open"], values["close"])
+                    or values["volume"] < 0):
+                raise AdapterUnavailable()
+            selected[at] = Candle(
+                bucket_start=datetime.fromtimestamp(at, UTC).isoformat(),
+                open=lexemes["open"], high=lexemes["high"],
+                low=lexemes["low"], close=lexemes["close"],
+                volume=int(values["volume"]) if allow_volume else None,
+            )
+
+        fields_seen: set[str] = set()
+
+        def top(key: str) -> None:
+            fields_seen.add(key)
+            if key == "success":
+                a, b = scanner.scalar()
+                if raw[a:b] != b"true":
+                    raise AdapterUnavailable()
+            else:
+                scanner.rows(candle)
+
+        scanner.members(frozenset({"success", "result"}), top)
+        scanner.whitespace()
+        if scanner.at != len(raw) or fields_seen != {"success", "result"}:
+            raise AdapterUnavailable()
+        parent_minutes = set(range(int(binding.chunk_start.timestamp()),
+                                   int(binding.chunk_end.timestamp()), 60))
+        is_minutes = set(range(int(left.timestamp()), int(right.timestamp()), 60))
+        if seen != parent_minutes or set(selected) != is_minutes:
+            raise AdapterUnavailable()
+        candles = tuple(selected[t] for t in sorted(selected))
+        semantic = _digest([{**c.model_dump(), "time": t}
+                            for t, c in zip(sorted(selected), candles, strict=True)])
+        lineage = _digest({
+            "schema": _SCHEMA, "projector": _VERSION,
+            "study": binding.study_identity_sha256,
+            "qualification": binding.qualification_sha256,
+            "authority": binding.authority_sha256,
+            "manifest": binding.evidence_manifest_sha256,
+            "audit": binding.independent_audit_sha256,
+            "diagnostic": binding.diagnostic_sha256,
+            "parent": binding.parent_raw_sha256,
+            "chunk": binding.chunk_identity,
+            "chunk_start": binding.chunk_start.isoformat(),
+            "chunk_end": binding.chunk_end.isoformat(),
+            "left": left.isoformat(), "right": right.isoformat(),
+            "size_policy": binding.size_policy,
+            "historical_size": binding.parent_historical_size,
+            "is_semantic": semantic, "complete": True,
+        })
+        authority_check()
+        return BoundaryProjection(candles, semantic, lineage, observed_resource_bytes)
+    except Exception:
+        raise AdapterUnavailable() from None
+
+
+def admit_boundary_parent(
+    reader: object, relative_path: str, binding: BoundaryBinding, *,
+    allow_volume: bool, authority_check: Callable[[], None],
+    on_economic_decode: Callable[[str], None] | None = None,
+) -> BoundaryProjection:
+    """Internal two-policy reader bridge; does not change existing v1 selection."""
+    from signalforge.explorer.boundary_private_io import ApprovedObservedReader
+    from signalforge.explorer.private_io import ApprovedReader
+
+    try:
+        binding.validate()
+        authority_check()
+        if binding.size_policy == "PINNED_HISTORICAL":
+            if type(reader) is not ApprovedReader:
+                raise AdapterUnavailable()
+            ref = reader._refs.get(relative_path)
+            if (ref is None or ref.sha256 != binding.parent_raw_sha256
+                    or ref.size_bytes != binding.parent_historical_size):
+                raise AdapterUnavailable()
+            raw = reader.read(relative_path)
+            observed = len(raw)
+        else:
+            if type(reader) is not ApprovedObservedReader:
+                raise AdapterUnavailable()
+            ref = reader._observed_refs.get(relative_path)
+            if ref is None or ref.sha256 != binding.parent_raw_sha256:
+                raise AdapterUnavailable()
+            raw, observed = reader.read_observed(relative_path)
+        return project_boundary_parent(
+            raw, binding, observed_resource_bytes=observed,
+            allow_volume=allow_volume, authority_check=authority_check,
+            on_economic_decode=on_economic_decode)
+    except Exception:
+        raise AdapterUnavailable() from None
