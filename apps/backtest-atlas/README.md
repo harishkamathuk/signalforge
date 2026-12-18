@@ -164,7 +164,12 @@ Verify the actual proxy preserves the configured Host and exact HTTPS
 origin (or same-host HTTP transport with `X-Forwarded-Proto: https`).
 Conflicting Origin/Host/forwarded host, scheme or port are denied; forwarding
 metadata is not an authentication mechanism. Never route by client-supplied
-forwarded headers. No dedicated isolated browser, blanket outbound/DNS/proxy
+forwarded headers. The pinned Wrangler HTTP worker adapter rewrites same-host
+URL-valued headers to its internal HTTP scheme; an explicit Origin rewritten
+this way is denied rather than treated as HTTPS. Atlas uses ordinary
+same-origin GETs without an Origin header. Do not weaken Origin validation or
+switch transport normalization to admit a downgraded Origin. Verify the
+actual owner-browser path before connecting private evidence. No dedicated isolated browser, blanket outbound/DNS/proxy
 denial or local display infrastructure is required; bundled assets,
 same-origin CSP, no-store/no-referrer and no external application evidence
 traffic remain mandatory.

@@ -45,11 +45,19 @@ test('production worker accepts only the configured private gateway origin', asy
     expect(response.headers['referrer-policy']).toBe('no-referrer');
     expect(response.body).not.toContain(token);
     expect(response.body).not.toContain('example-study');
-    const good = await gateway(api, { Origin: origin });
-    expect(good.status).toBe(200);
+    // The application's ordinary same-origin GET sends no Origin header.
+    // Pinned Wrangler rewrites same-host URL-valued headers to its internal
+    // HTTP scheme; never admit that downgraded Origin at the app boundary.
+    const good = await gateway(api, { 'Sec-Fetch-Site': 'same-origin' });
+    expect(good.status, 'same-origin GET; upstream reads: ' + reads.length).toBe(200);
     expect(JSON.parse(good.body)).toEqual(capability);
     expect(good.headers['cache-control']).toBe('no-store, private');
     expect(good.headers['access-control-allow-origin']).toBeUndefined();
+    // Even an explicitly supplied HTTPS Origin is rewritten by the pinned
+    // runner. The synthetic unit test covers an unmodified HTTPS Origin.
+    // Both rewritten and genuinely wrong-scheme values must fail closed.
+    expect((await gateway(api, { Origin: origin })).status).toBe(403);
+    expect((await gateway(api, { Origin: 'http://' + host })).status).toBe(403);
     for (const headers of [{ Host: '127.0.0.1:4173' }, { Host: 'wrong.example' },
       { Origin: 'https://wrong.example' }, { 'X-Forwarded-Host': 'wrong.example' },
       { 'X-Forwarded-Proto': 'http' }, { Forwarded: 'host=' + host + ';proto=https' },
