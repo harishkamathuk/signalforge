@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from typing import Literal
 
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, Candle
@@ -189,6 +190,10 @@ class _Scanner:
             if delimiter != 44:
                 raise AdapterUnavailable()
 
+    def field(self, target: dict[str, tuple[int, int]], name: str) -> None:
+        """Capture one field without loop-state closure."""
+        target[name] = self.scalar()
+
     def rows(self, callback: Callable[[dict[str, tuple[int, int]]], None]) -> None:
         self.consume(91)
         self.whitespace()
@@ -201,10 +206,7 @@ class _Scanner:
             if count > self.max_records:
                 raise AdapterUnavailable()
             fields: dict[str, tuple[int, int]] = {}
-            def capture_field(name: str) -> None:
-                fields[name] = self.scalar()
-
-            self.members(_FIELDS, capture_field)
+            self.members(_FIELDS, partial(self.field, fields))
             if fields.keys() != _FIELDS:
                 raise AdapterUnavailable()
             callback(fields)
