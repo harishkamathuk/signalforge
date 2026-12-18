@@ -63,6 +63,7 @@ class BoundaryBinding:
                 or any(not isinstance(v, str) or re.fullmatch(r"[0-9a-f]{64}", v) is None
                        for v in pins)
                 or not self.chunk_identity or len(self.chunk_identity) > 256
+                or self.size_policy not in ("PINNED_HISTORICAL", "OBSERVED_RESOURCE_ONLY")
                 or self.chunk_start.tzinfo is None or self.chunk_end.tzinfo is None
                 or self.chunk_start.utcoffset() != timedelta(0)
                 or self.chunk_end.utcoffset() != timedelta(0)
@@ -83,6 +84,32 @@ class BoundaryProjection:
     is_semantic_sha256: str
     private_lineage_sha256: str
     observed_resource_bytes: int
+
+
+
+def _advance_utf8(raw: bytes, offset: int) -> int:
+    """Validate UTF-8 bytes without decoding OOS economic text."""
+    lead = raw[offset]
+    if 0xC2 <= lead <= 0xDF:
+        bounds = ((0x80, 0xBF),)
+    elif lead == 0xE0:
+        bounds = ((0xA0, 0xBF), (0x80, 0xBF))
+    elif 0xE1 <= lead <= 0xEC or 0xEE <= lead <= 0xEF:
+        bounds = ((0x80, 0xBF),) * 2
+    elif lead == 0xED:
+        bounds = ((0x80, 0x9F), (0x80, 0xBF))
+    elif lead == 0xF0:
+        bounds = ((0x90, 0xBF), (0x80, 0xBF), (0x80, 0xBF))
+    elif 0xF1 <= lead <= 0xF3:
+        bounds = ((0x80, 0xBF),) * 3
+    elif lead == 0xF4:
+        bounds = ((0x80, 0x8F), (0x80, 0xBF), (0x80, 0xBF))
+    else:
+        raise AdapterUnavailable()
+    for step, (low, high) in enumerate(bounds, 1):
+        if offset + step >= len(raw) or not low <= raw[offset + step] <= high:
+            raise AdapterUnavailable()
+    return offset + len(bounds) + 1
 
 
 class _Scanner:
@@ -136,6 +163,9 @@ class _Scanner:
                         raise AdapterUnavailable()
                 elif char < 32:
                     raise AdapterUnavailable()
+                elif char >= 128:
+                    self.at = _advance_utf8(self.raw, self.at)
+                    continue
                 self.at += 1
             else:
                 raise AdapterUnavailable()
