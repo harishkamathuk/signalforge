@@ -752,7 +752,9 @@ def test_sf367_restricted_publication_idempotence_reader_and_mutation_denial(
                 conn.execute(statement)
     with reader.connect() as conn:
         with pytest.raises(sa.exc.DBAPIError, match="permission denied"):
-            conn.execute(charts.insert().values(study_id=sid))
+            conn.execute(sa.text(
+                "INSERT INTO research_charts (study_id) VALUES (:sid)"
+            ), {"sid": sid})
     with reader.connect() as conn:
         with pytest.raises(sa.exc.DBAPIError, match="permission denied"):
             conn.execute(qualifications.update().where(
@@ -858,13 +860,10 @@ def test_sf367_shared_authentic_source_conflict_across_qualifications(
                 chart_candles,
             ).where(chart_candles.c.source_key == source))
             assert candle_count >= len(prepared[0][6]["candles"])
-            for _, _, sid, _, key, rows, view, _ in prepared[:2]:
+            for store, identity, sid, _, key, rows, view, _ in prepared[:2]:
                 assert _counts(conn, sid, source) == (candle_count, 1, 4)
-                assert read_chart(conn, sid, key, rows, "AUTHENTIC",
-                                  registered_projection(prepared[0][0], "case", prepared[0][1])
-                                  if sid == prepared[0][2]
-                                  else registered_projection(prepared[1][0], "case", prepared[1][1])
-                                  )["view"] == view
+                expected = registered_projection(store, "case", identity)
+                assert read_chart(conn, sid, key, rows, "AUTHENTIC", expected)["view"] == view
         with importer.begin() as conn:
             with pytest.raises(AdapterUnavailable):
                 admitted_chart(conn, prepared[2][0], "case", publish=True)
