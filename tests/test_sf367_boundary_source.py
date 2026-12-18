@@ -10,7 +10,7 @@ from signalforge.explorer.boundary_source import (
     BoundaryBinding,
     project_boundary_parent,
 )
-from signalforge.explorer.contracts import AdapterUnavailable, IS_END, IS_START
+from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
 
 
 def _raw(start: datetime, end: datetime, *, oos: str = "OOS_SENTINEL",
