@@ -1,11 +1,15 @@
 """Fictional branch-B descriptor checks and unchanged v1 approved-reader tests."""
 
 import hashlib
+import json
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
 from signalforge.explorer.boundary_private_io import ApprovedObservedReader, ObservedSizeRef
-from signalforge.explorer.contracts import AdapterUnavailable
+from signalforge.explorer.boundary_source import BoundaryBinding, admit_boundary_parent
+from signalforge.explorer.contracts import IS_END, AdapterUnavailable
 from signalforge.explorer.diagnostics import OperationalFailure
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
 
@@ -71,3 +75,56 @@ def test_symlink_unlisted_path_and_invalid_digest_reference_denied(tmp_path):
         ApprovedObservedReader(
             root, (ObservedSizeRef("real", "not-a-sha"),),
             _budget(100), check=lambda: None)
+
+
+def test_fictional_file_to_is_projection_under_both_size_policies(tmp_path):
+    """Prove the exact internal reader-to-projector route without authentic data."""
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    rows = [
+        {"time": int(at.timestamp()),
+         "open": "100.000" if at < IS_END else "NOT_AN_OOS_PRICE",
+         "high": "100.000" if at < IS_END else "NOT_AN_OOS_PRICE",
+         "low": "100.000" if at < IS_END else "NOT_AN_OOS_PRICE",
+         "close": "100.000" if at < IS_END else "NOT_AN_OOS_PRICE",
+         "volume": "5"}
+        for at in (start, IS_END)
+    ]
+    raw = json.dumps({"success": True, "result": rows}).encode()
+    source = root / "chunk.json"
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    digest = hashlib.sha256(raw).hexdigest()
+    binding = BoundaryBinding(
+        schema="sf367-boundary-is-source-admission-v1",
+        study_identity_sha256="1" * 64, qualification_sha256="2" * 64,
+        authority_sha256="3" * 64, evidence_manifest_sha256="4" * 64,
+        independent_audit_sha256="5" * 64, diagnostic_sha256="6" * 64,
+        parent_raw_sha256=digest, chunk_identity="fictional-chunk",
+        chunk_start=start, chunk_end=end, size_policy="OBSERVED_RESOURCE_ONLY",
+    )
+    observed = ApprovedObservedReader(
+        root, (ObservedSizeRef("chunk.json", digest),),
+        _budget(len(raw)), check=lambda: None)
+    via_b = admit_boundary_parent(
+        observed, "chunk.json", binding, allow_volume=True,
+        authority_check=lambda: None)
+    assert len(via_b.candles) == 1
+    assert via_b.candles[0].open == "100.000"
+    assert via_b.candles[0].volume == 5
+
+    historical = replace(
+        binding, size_policy="PINNED_HISTORICAL", parent_historical_size=len(raw))
+    pinned = ApprovedReader(
+        root, (PinnedFileRef("chunk.json", digest, len(raw)),),
+        _budget(len(raw)))
+    via_a = admit_boundary_parent(
+        pinned, "chunk.json", historical, allow_volume=True,
+        authority_check=lambda: None)
+    assert via_a.candles == via_b.candles
+    assert via_a.is_semantic_sha256 == via_b.is_semantic_sha256
+    with pytest.raises(AdapterUnavailable):
+        admit_boundary_parent(
+            observed, "chunk.json", historical, allow_volume=True,
+            authority_check=lambda: None)
