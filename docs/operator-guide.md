@@ -36,10 +36,16 @@ See the [Atlas application instructions](https://github.com/harishkamathuk/signa
 for the guarded fictional verification command and local production browser
 configuration. The authentic chart publisher (`scripts/sf367_chart.py`)
 is only for the existing canonical registration, under separate SF-369
-readiness and owner approval. Do not migrate, publish or start an authentic
-session on the basis of fictional CI. Keep credentials server-side and
-require verified loopback-only outbound isolation for the API, Atlas and
-dedicated browser before authentic connection.
+readiness and [conditional owner authority](https://github.com/harishkamathuk/signalforge/issues/369#issuecomment-7833632891).
+Do not migrate, publish or start an authentic session until the access amendment
+is accepted and merged and harmless tests verify the private topology. Keep
+credentials server-side and Atlas, API and database listeners loopback-only.
+Use ordinary owner-controlled browsers through verified owner-only Tailscale
+Serve HTTPS; no Funnel, public/LAN exposure or direct remote service access.
+Configure the exact server-side browser origin and verify actual proxy Host/
+Origin handling, non-owner denial and no external application evidence traffic.
+Dedicated browser/blanket outbound isolation is no longer required. Refer to
+the SF367 contract for the remaining DB, publication and owner-acceptance gates.
 
 ## Before the session
 

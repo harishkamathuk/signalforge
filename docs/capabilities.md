@@ -120,8 +120,12 @@ PostgreSQL tables and four saved modeled lanes. The implementation candidate
 in [PR382](https://github.com/harishkamathuk/signalforge/pull/382) has fictional
 engineering verification at
 [revision fe9b4ef](https://github.com/harishkamathuk/signalforge/actions/runs/49968639070).
-Independent implementation acceptance, FIN and authentic LOCAL readiness
-are separate gates. No gross modeled R, observed fills, new historical
+Checkpoint B [FIN completed](https://github.com/harishkamathuk/signalforge/issues/367#issuecomment-7797084380)
+at develop `41cacb6c0fde4eefe75dd7ab1b064886cd79b5ee`.
+[SF-369 owner decision](https://github.com/harishkamathuk/signalforge/issues/369#issuecomment-7833632891)
+permits ordinary owner browsers through a verified owner-only private HTTPS
+gateway to loopback Atlas. The bounded access amendment has separate REV/FIN;
+authentic LOCAL topology, publication and owner acceptance remain unverified. No gross modeled R, observed fills, new historical
 execution, authentic availability or trading authority follows.
 
 ### Live broker order execution

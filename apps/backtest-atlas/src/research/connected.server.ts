@@ -2,7 +2,7 @@ import { readWire } from './wire';
 import { z } from 'zod';
 import { aliasSchema, decode, parseTarget } from './connected-contract';
 
-const browserOrigin = 'http://127.0.0.1:4173';
+import { allowedBrowserOrigin, loopbackBrowserOrigin, validBrowserOrigin } from './browser-origin.server';
 const prefix = '/api/research';
 
 const headers = {
@@ -12,10 +12,12 @@ const headers = {
 const configSchema = z.object({
   SF335_CONNECTED_MODE: z.enum(['fictional', 'authentic']),
   SF335_CONNECTED_STUDY_ALIAS: aliasSchema.optional(),
+  SF335_CONNECTED_BROWSER_ORIGIN: z.string().refine(validBrowserOrigin).default(loopbackBrowserOrigin),
   SF335_CONNECTED_API_ORIGIN: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
-    .refine(value => Number(value.split(':').at(-1)) <= 65535 && value !== browserOrigin),
+    .refine(value => Number(value.split(':').at(-1)) <= 65535 && value !== loopbackBrowserOrigin),
   SF335_CONNECTED_API_TOKEN: z.string().regex(/^[0-9a-f]{64}$/),
-});
+}).refine(value => value.SF335_CONNECTED_MODE === 'authentic'
+  || value.SF335_CONNECTED_BROWSER_ORIGIN === loopbackBrowserOrigin);
 const upstreamError = z.strictObject({
   schema: z.enum(['sf-research-api-v1', 'sf-research-chart-v1']),
   code: z.enum(['INVALID_QUERY', 'EVIDENCE_UNAVAILABLE']),
@@ -38,10 +40,11 @@ function deny(code: ErrorCode, status: number) {
 export function configuration(env: unknown) {
   const binding = configSchema.safeParse(env);
   const explicit = typeof env === 'object' && env !== null && (
-    'SF335_CONNECTED_STUDY_ALIAS' in env || 'SF335_CONNECTED_MODE' in env || 'SF335_CONNECTED_API_ORIGIN' in env || 'SF335_CONNECTED_API_TOKEN' in env
+    'SF335_CONNECTED_BROWSER_ORIGIN' in env || 'SF335_CONNECTED_STUDY_ALIAS' in env || 'SF335_CONNECTED_MODE' in env || 'SF335_CONNECTED_API_ORIGIN' in env || 'SF335_CONNECTED_API_TOKEN' in env
   );
   return binding.success || explicit ? binding : configSchema.safeParse(
     typeof process === 'undefined' ? undefined : {
+      SF335_CONNECTED_BROWSER_ORIGIN: process.env['SF335_CONNECTED_BROWSER_ORIGIN'],
       SF335_CONNECTED_STUDY_ALIAS: process.env['SF335_CONNECTED_STUDY_ALIAS'],
       SF335_CONNECTED_MODE: process.env['SF335_CONNECTED_MODE'],
       SF335_CONNECTED_API_ORIGIN: process.env['SF335_CONNECTED_API_ORIGIN'],
@@ -55,8 +58,9 @@ export async function connectedResearch(request: Request, env: unknown): Promise
   try {
     const url = new URL(request.url);
     if (request.method !== 'GET') return deny('TRANSPORT_DENIED', 405);
-    if (url.origin !== browserOrigin || request.headers.get('host') !== '127.0.0.1:4173'
-        || ![null, browserOrigin].includes(request.headers.get('origin'))
+    const config = configuration(env);
+    if (!config.success) return deny('NOT_CONFIGURED', 503);
+    if (!allowedBrowserOrigin(request, config.data.SF335_CONNECTED_BROWSER_ORIGIN)
         || ![null, 'same-origin'].includes(request.headers.get('sec-fetch-site'))
         || !['1', 'authentic'].includes(request.headers.get('x-sf335-connected') ?? '')
         || request.headers.has('authorization') || request.body !== null
@@ -67,8 +71,6 @@ export async function connectedResearch(request: Request, env: unknown): Promise
     if (request.url.endsWith('?') || url.hash) return deny('INVALID_QUERY', 400);
     const target = parseTarget(url.pathname.slice(prefix.length) + url.search);
     if (!target) return deny('INVALID_QUERY', 400);
-    const config = configuration(env);
-    if (!config.success) return deny('NOT_CONFIGURED', 503);
     const authentic = config.data.SF335_CONNECTED_MODE === 'authentic';
     const alias = config.data.SF335_CONNECTED_STUDY_ALIAS;
     if (authentic && !alias) return deny('NOT_CONFIGURED', 503);

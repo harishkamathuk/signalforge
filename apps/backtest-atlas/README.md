@@ -140,12 +140,47 @@ the entire selection. If exact prices collapse at rendering precision, the
 chart is unavailable. Selection and refresh share the active workspace lease
 and cancellation boundary. The categorical API's own disclosures remain separate.
 
-The server accepts an authentic-mode shell only at the loopback root with
-`?mode=connected-authentic`, a matching server-only `SF335_CONNECTED_MODE`,
-fixed `SF335_CONNECTED_STUDY_ALIAS`, and the restricted API bindings above.
-The URL alone grants no access. This code path is for synthetic verification
-until separate owner approval, OS-level egress isolation and local readiness.
-No authentic launch or migration is part of B3.
+The authentic-mode shell accepts only the configured browser origin at the root
+with `?mode=connected-authentic`, matching server-only
+`SF335_CONNECTED_MODE=authentic`, fixed `SF335_CONNECTED_STUDY_ALIAS`, and the
+restricted loopback API bindings above. The URL alone grants no access.
+
+### SF-369 — owner-private production access
+
+[Owner decision](https://github.com/harishkamathuk/signalforge/issues/369#issuecomment-7833632891)
+permits an ordinary owner-controlled browser via Tailscale Serve HTTPS to the
+local production worker. Keep Wrangler bound to `127.0.0.1:4173`, and SF366 and
+PostgreSQL loopback-only. Set the **server-only** binding
+`SF335_CONNECTED_BROWSER_ORIGIN=https://example.example-tailnet.ts.net`,
+replacing the invented hostname with the exact private gateway origin (no
+trailing slash). Omission preserves loopback browser access for existing
+fictional and synthetic tests. This binding does not set the API origin or
+establish access control. The API origin remains exact loopback HTTP.
+
+Use the gateway's owner-only access policy; membership of the tailnet alone
+is insufficient. No Funnel, LAN/public listener, direct remote API/DB/Atlas
+listener, hosted deployment or browser. See [Tailscale Serve documentation](https://tailscale.com/docs/reference/tailscale-cli/serve).
+Verify the actual proxy preserves the configured Host and exact HTTPS
+origin (or same-host HTTP transport with `X-Forwarded-Proto: https`).
+Conflicting Origin/Host/forwarded host, scheme or port are denied; forwarding
+metadata is not an authentication mechanism. Never route by client-supplied
+forwarded headers. No dedicated isolated browser, blanket outbound/DNS/proxy
+denial or local display infrastructure is required; bundled assets,
+same-origin CSP, no-store/no-referrer and no external application evidence
+traffic remain mandatory.
+
+Before authentic operation, finish amendment REV/FIN and prove owner access,
+non-owner denial, loopback listeners, no public/LAN exposure and no external
+application evidence transmission with harmless nonprivate requests. Then
+follow the [SF367 contract](../../docs/engineering/sf367-minimum-chart-v1.md)
+for the already conditionally authorised single registered publication and
+owner acceptance. No private credentials, evidence or diagnostics in hosted
+tools, no historical rerun.
+
+The production-worker gateway transport regression uses an invented host
+and synthetic upstream only:
+`node node_modules/@playwright/test/cli.js test --config private-origin.config.mjs`.
+This is not proof of actual Tailscale access or authentic readiness.
 
 In the isolated browser runner, run `node node_modules/@playwright/test/cli.js test --config chart.config.mjs`
 after the normal production suite. The locked worker uses inert test bindings

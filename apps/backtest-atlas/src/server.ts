@@ -47,11 +47,16 @@ export default {
           'SF335_CONNECTED_MODE' in bindings && bindings.SF335_CONNECTED_MODE === 'authentic') ||
           (typeof process !== 'undefined' && process.env['SF335_CONNECTED_MODE'] === 'authentic')) {
         const alias = config.success && config.data.SF335_CONNECTED_STUDY_ALIAS;
-        if (!authentic || !alias || !allowedSession(request, alias)) {
+        if (!authentic || !alias || !allowedSession(request, alias, config.data.SF335_CONNECTED_BROWSER_ORIGIN)) {
           return await privateResponse(new Response('TRANSPORT_DENIED', { status: 403 }));
         }
         // Never serialize an explicit selection into SSR or hydration state.
-        const shell = new Request(url.origin + '/?mode=connected-authentic', { headers: request.headers });
+        const shellHeaders = new Headers(request.headers);
+        // SSR receives only the fixed canonical browser origin, not proxy input.
+        for (const name of request.headers.keys()) {
+          if (name.startsWith('x-forwarded-') || name === 'forwarded') shellHeaders.delete(name);
+        }
+        const shell = new Request(config.data.SF335_CONNECTED_BROWSER_ORIGIN + '/?mode=connected-authentic', { headers: shellHeaders });
         const response = await (await getServerEntry()).fetch(shell, env, ctx);
         if (response.status !== 200) throw new Error('SSR_UNAVAILABLE');
         return await privateResponse(response);
