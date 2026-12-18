@@ -495,6 +495,63 @@ def test_sf386_retained_pr361_receipt_restricted_publisher(
         _cleanup(engine, sid, qid, source)
 
 
+def test_sf386_pre_fix_legacy_receipt_reproduces_key_error(tmp_path, monkeypatch):
+    """Execute the exact historical module against the same fictional receipt."""
+    store, identity, _ = _registered_case(tmp_path, monkeypatch, legacy_receipt=True)
+    revision = "1a2407965c56705ed2149d3238f895fae74c14b5"
+    source = subprocess.check_output(
+        ["git", "show", f"{revision}:signalforge/explorer/chart_import.py"], cwd=ROOT,
+    )
+    namespace = {"__name__": "sf386_pre_fix_chart_import"}
+    exec(compile(source, f"{revision}:chart_import.py", "exec"), namespace)
+    with pytest.raises(KeyError) as error:
+        namespace["_registered_projection"](store, "case", identity)
+    assert error.value.args == ("scenario_run_id",)
+    assert registered_projection(store, "case", identity)["binding"][
+        "study_provenance_sha256"
+    ] == digest(identity.canonical().encode())
+
+
+def test_sf386_persisted_conflicting_lane_pin_denies_publisher(
+    engine, restricted_engines, tmp_path, monkeypatch, capsys,
+):
+    """A self-consistent but conflicting fictional admitted identity must deny."""
+    importer, reader = restricted_engines
+    store, identity, view = _registered_case(tmp_path, monkeypatch, legacy_receipt=True)
+    source = registered_projection(store, "case", identity)["source_key"]
+    wrong = identity.model_dump()
+    wrong["lanes"][0]["result_sha256"] = "0" * 64
+    conflicting = StudyProvenance.model_validate(wrong)
+    sid, qid = conflicting.study_id(), conflicting.qualification_id
+    key = view["decision"]["signal_interval_end"]
+    rows = tuple(sorted((
+        (key, "BTC_OHLC_PATH_V1", "REFERENCE_RAW", "TARGET"),
+        (key, "BTC_OLHC_PATH_V1", "REFERENCE_RAW", "EXPIRED"),
+        (key, "BTC_OHLC_PATH_V1", "ADVERSE_RAW", "TARGET"),
+        (key, "BTC_OLHC_PATH_V1", "ADVERSE_RAW", "BLOCKED"),
+    )))
+    try:
+        with engine.begin() as admin:
+            assert _publish_projection(admin, sid, qid, rows, conflicting)
+        with reader.connect() as conn:
+            assert _load(conn, sid)[3] == conflicting.canonical()
+            assert _counts(conn, sid, source) == (0, 0, 0)
+        monkeypatch.setenv("SF367_DATABASE_URL", importer.url.render_as_string(
+            hide_password=False,
+        ))
+        monkeypatch.setattr(sys, "argv", [
+            "sf367_chart", "--store", str(store.root), "--case", "case",
+            "--confirm-local-readiness",
+        ])
+        assert sf367_chart.main() == 1
+        assert "SF367_UNAVAILABLE" in capsys.readouterr().out
+        with reader.connect() as conn:
+            assert _load(conn, sid)[3] == conflicting.canonical()
+            assert _counts(conn, sid, source) == (0, 0, 0)
+    finally:
+        _cleanup(engine, sid, qid, source)
+
+
 def test_sf386_legacy_receipt_rejects_provenance_pin_conflicts(tmp_path, monkeypatch):
     store, identity, _ = _registered_case(tmp_path, monkeypatch, legacy_receipt=True)
     original = identity.model_dump()
