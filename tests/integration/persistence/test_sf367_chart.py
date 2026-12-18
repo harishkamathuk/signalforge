@@ -512,7 +512,11 @@ def test_sf386_legacy_receipt_rejects_provenance_pin_conflicts(tmp_path, monkeyp
 def test_sf386_new_receipt_run_id_conflict_denied(tmp_path, monkeypatch):
     store, identity, _ = _registered_case(tmp_path, monkeypatch)
     wrong = identity.model_dump()
-    wrong["lanes"][0]["run_id"] = "0" * 64
+    # Keep four distinct valid run IDs: the later receipt must still reject a
+    # cross-lane swap rather than relying only on Pydantic shape validation.
+    wrong["lanes"][0]["run_id"], wrong["lanes"][1]["run_id"] = (
+        wrong["lanes"][1]["run_id"], wrong["lanes"][0]["run_id"],
+    )
     with pytest.raises(AdapterUnavailable):
         registered_projection(store, "case", StudyProvenance.model_validate(wrong))
 
