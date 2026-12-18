@@ -266,7 +266,8 @@ def test_sf367_candle_storage_conflict_and_corrupt_value_denied(fictional):
         assert _counts(writer, sid, source) == (11, 1, 4)
 
 
-def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False):
+def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False,
+                     dataset_id=None, lexeme_conflict=False):
     # Invented authority records exercise the real private-store and provenance
     # join. They are not generated or admitted authentic research evidence.
     monkeypatch.syspath_prepend(str(ROOT / "tests/unit/explorer"))
@@ -274,7 +275,7 @@ def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False):
 
     qid = secrets.token_hex(32)
     raw_scope = scope_dict()
-    dataset = "sf367-fictional-" + qid
+    dataset = dataset_id or "sf367-fictional-" + qid
     raw_scope["source_binding"]["dataset_id"] = dataset
     raw_scope["candle_binding"]["source_dataset_id"] = dataset
     raw_scope["candle_binding"]["audit_binding"]["qualification_record_sha256"] = qid
@@ -282,7 +283,16 @@ def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False):
         ApprovedScope.model_validate(raw_scope),
     )
     source = selection.source_binding
-    view = AuthenticView.model_validate_json(view_bytes())
+    if lexeme_conflict:
+        # Preserve numeric equality while changing the stored decimal lexeme.
+        payload = json.loads(view_bytes())
+        original_open = payload["candles"][0]["open"]
+        payload["candles"][0]["open"] = (
+            original_open + "0" if "." in original_open else original_open + ".0"
+        )
+        view = AuthenticView.model_validate(payload)
+    else:
+        view = AuthenticView.model_validate_json(view_bytes())
     strategy = {
         "id": "btc_momentum_baseline_v0", "version": "0.1.0-experimental",
         "engine_calculation_version": "engine-v1", "config_hash": "a" * 64,
@@ -629,3 +639,240 @@ def test_sf367_standalone_transport(fictional):
             get(path, 404, body=b"x")
             get(path, 404, headers={"Content-Length": "0", "content-length": "1"}, body=b"x")
             get(path, 405, method="POST")
+
+
+# The real owner-local importer has SELECT/INSERT on seven research tables and
+# UPDATE(valid) only on qualifications. Each test role below is created in the
+# already-guarded disposable database and uses independent physical connections.
+@pytest.fixture
+def restricted_engines(engine):
+    tag = secrets.token_hex(6)
+    importer, reader = f"sf367_importer_{tag}", f"sf367_reader_{tag}"
+    password = secrets.token_hex(24)  # Disposable synthetic CI credential only.
+    all_tables = (
+        "research_qualifications, research_studies, research_decisions, "
+        "research_outcomes, research_chart_candles, research_charts, research_chart_lanes"
+    )
+    with engine.begin() as admin:
+        for role in (importer, reader):
+            admin.execute(sa.text(f"CREATE ROLE {role} LOGIN NOINHERIT PASSWORD '{password}'"))
+            admin.execute(sa.text(f"GRANT USAGE ON SCHEMA public TO {role}"))
+        admin.execute(sa.text(f"GRANT SELECT, INSERT ON {all_tables} TO {importer}"))
+        admin.execute(sa.text(
+            f"GRANT UPDATE (valid) ON research_qualifications TO {importer}"
+        ))
+        admin.execute(sa.text(f"GRANT SELECT ON {all_tables} TO {reader}"))
+    url = make_url(os.environ["DATABASE_URL"])
+    importer_engine = sa.create_engine(
+        url.set(username=importer, password=password), poolclass=sa.pool.NullPool,
+    )
+    reader_engine = sa.create_engine(
+        url.set(username=reader, password=password), poolclass=sa.pool.NullPool,
+    )
+    try:
+        with importer_engine.connect() as conn:
+            assert conn.scalar(sa.text("SELECT current_user")) == importer
+            assert conn.scalar(sa.text(
+                "SELECT has_column_privilege(current_user, "
+                "'research_qualifications', 'valid', 'UPDATE')"
+            )) is True
+            assert conn.scalar(sa.text(
+                "SELECT has_table_privilege(current_user, 'research_studies', 'UPDATE')"
+            )) is False
+        with reader_engine.connect() as conn:
+            assert conn.scalar(sa.text("SELECT current_user")) == reader
+            assert conn.scalar(sa.text(
+                "SELECT has_table_privilege(current_user, 'research_charts', 'INSERT')"
+            )) is False
+        yield importer_engine, reader_engine
+    finally:
+        importer_engine.dispose()
+        reader_engine.dispose()
+        with engine.begin() as admin:
+            for role in (importer, reader):
+                # No role owns objects; revoke its temporary test grants.
+                admin.execute(sa.text(f"DROP OWNED BY {role}"))
+                admin.execute(sa.text(f"DROP ROLE {role}"))
+
+
+def _assert_backend_blocked(engine, holder_pid, waiter_pid, future):
+    deadline = monotonic() + 10
+    with engine.connect() as observer:
+        while holder_pid not in observer.scalar(sa.text(
+            "SELECT pg_blocking_pids(:pid)"
+        ), {"pid": waiter_pid}):
+            assert not future.done(), "second transaction completed without waiting"
+            assert monotonic() < deadline, "separate connection never blocked"
+            sleep(0.02)
+
+
+def test_sf367_restricted_role_reproduces_original_lock_failure(fictional, restricted_engines):
+    _, sid, _, _, view, _, _ = fictional
+    importer, reader = restricted_engines
+    with importer.connect() as conn:
+        with pytest.raises(sa.exc.DBAPIError, match="permission denied"):
+            conn.execute(sa.select(studies.c.study_id).where(
+                studies.c.study_id == sid,
+            ).with_for_update()).scalar_one()
+        conn.rollback()
+    # The approved replacement keeps the qualification lock and no study UPDATE.
+    with importer.begin() as writer:
+        assert publish_fictional_chart(writer, sid, view)
+    with reader.connect() as conn:
+        assert conn.scalar(sa.select(sa.func.count()).select_from(charts).where(
+            charts.c.study_id == sid,
+        )) == 1
+
+
+def test_sf367_restricted_publication_idempotence_reader_and_mutation_denial(
+    fictional, restricted_engines,
+):
+    _, sid, qid, key, view, rows, source = fictional
+    importer, reader = restricted_engines
+    with importer.begin() as conn:
+        assert publish_fictional_chart(conn, sid, view)
+    with importer.begin() as conn:
+        assert not publish_fictional_chart(conn, sid, view)
+    with reader.connect() as conn:
+        assert _counts(conn, sid, source) == (11, 1, 4)
+        assert read_chart(conn, sid, key, rows, "FICTIONAL", None)["view"] == view
+    prohibited = [
+        studies.update().where(studies.c.study_id == sid).values(decision_count=0),
+        studies.delete().where(studies.c.study_id == sid),
+        decisions.delete().where(decisions.c.study_id == sid),
+        outcomes.update().where(outcomes.c.study_id == sid).values(category="STOP"),
+        qualifications.update().where(qualifications.c.qualification_id == qid).values(
+            qualification_id=secrets.token_hex(32),
+        ),
+        charts.update().where(charts.c.study_id == sid).values(candle_count=6),
+    ]
+    for statement in prohibited:
+        with importer.connect() as conn:
+            with pytest.raises(sa.exc.DBAPIError, match="permission denied"):
+                conn.execute(statement)
+    with reader.connect() as conn:
+        with pytest.raises(sa.exc.DBAPIError, match="permission denied"):
+            conn.execute(sa.text(
+                "INSERT INTO research_charts (study_id) VALUES (:sid)"
+            ), {"sid": sid})
+    with reader.connect() as conn:
+        with pytest.raises(sa.exc.DBAPIError, match="permission denied"):
+            conn.execute(qualifications.update().where(
+                qualifications.c.qualification_id == qid,
+            ).values(valid=False))
+    with reader.connect() as conn:
+        assert _counts(conn, sid, source) == (11, 1, 4)
+        assert read_chart(conn, sid, key, rows, "FICTIONAL", None)["view"] == view
+
+
+def test_sf367_restricted_role_rollback_has_no_partial_chart(fictional, restricted_engines):
+    _, sid, _, _, view, _, source = fictional
+    importer, reader = restricted_engines
+
+    def fault(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO research_chart_lanes"):
+            raise RuntimeError("synthetic interrupted write")
+
+    with importer.begin() as writer:
+        sa.event.listen(writer, "before_cursor_execute", fault)
+        try:
+            with pytest.raises(RuntimeError, match="synthetic interrupted write"):
+                publish_fictional_chart(writer, sid, view)
+        finally:
+            sa.event.remove(writer, "before_cursor_execute", fault)
+        assert _counts(writer, sid, source) == (0, 0, 0)
+    with reader.connect() as conn:
+        assert _counts(conn, sid, source) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("conflict", ["chart", "inventory", "invalidation"])
+def test_sf367_restricted_overlap_serializes_qualification(
+    fictional, restricted_engines, conflict,
+):
+    engine, sid, qid, key, view, rows, source = fictional
+    importer, reader = restricted_engines
+    ready = Event()
+    backends = []
+
+    def competitor():
+        with importer.begin() as conn:
+            conn.execute(sa.text("SET LOCAL lock_timeout = '20s'"))
+            backends.append(conn.scalar(sa.text("SELECT pg_backend_pid()")))
+            ready.set()
+            if conflict == "chart":
+                return publish_fictional_chart(conn, sid, view)
+            if conflict == "inventory":
+                return import_fictional_projection(conn, sid, qid, rows)
+            invalidate_qualification(conn, qid)
+            return "INVALIDATED"
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with importer.begin() as holder:
+            holder_pid = holder.scalar(sa.text("SELECT pg_backend_pid()"))
+            assert publish_fictional_chart(holder, sid, view)
+            future = pool.submit(competitor)
+            assert ready.wait(10)
+            _assert_backend_blocked(engine, holder_pid, backends[0], future)
+        expected = {"chart": False, "inventory": False, "invalidation": "INVALIDATED"}
+        assert future.result(timeout=15) == expected[conflict]
+    with reader.connect() as conn:
+        assert _counts(conn, sid, source) == (11, 1, 4)
+        if conflict == "invalidation":
+            with pytest.raises(AdapterUnavailable):
+                _load(conn, sid)
+        else:
+            assert read_chart(conn, sid, key, rows, "FICTIONAL", None)["view"] == view
+
+
+def test_sf367_shared_authentic_source_conflict_across_qualifications(
+    engine, restricted_engines, tmp_path, monkeypatch,
+):
+    importer, reader = restricted_engines
+    shared = "sf367-fictional-common-source"
+    prepared = []
+    for index in range(3):
+        child = tmp_path / str(index)
+        child.mkdir()
+        store, identity, view = _registered_case(
+            child, monkeypatch, dataset_id=shared, lexeme_conflict=index == 2,
+        )
+        key = view["decision"]["signal_interval_end"]
+        sid, qid = identity.study_id(), identity.qualification_id
+        rows = tuple(sorted((
+            (key, "BTC_OHLC_PATH_V1", "REFERENCE_RAW", "TARGET"),
+            (key, "BTC_OLHC_PATH_V1", "REFERENCE_RAW", "EXPIRED"),
+            (key, "BTC_OHLC_PATH_V1", "ADVERSE_RAW", "TARGET"),
+            (key, "BTC_OLHC_PATH_V1", "ADVERSE_RAW", "BLOCKED"),
+        )))
+        source = registered_projection(store, "case", identity)["source_key"]
+        prepared.append((store, identity, sid, qid, key, rows, view, source))
+    assert len({item[-1] for item in prepared}) == 1
+    try:
+        with engine.begin() as admin:
+            for _, identity, sid, qid, _, rows, _, _ in prepared:
+                assert _publish_projection(admin, sid, qid, rows, identity)
+        for store, _, sid, _, key, _, _, _ in prepared[:2]:
+            with importer.begin() as conn:
+                assert admitted_chart(conn, store, "case", publish=True) == (sid, key, True)
+        with reader.connect() as conn:
+            source = prepared[0][-1]
+            candle_count = conn.scalar(sa.select(sa.func.count()).select_from(
+                chart_candles,
+            ).where(chart_candles.c.source_key == source))
+            assert candle_count >= len(prepared[0][6]["candles"])
+            for store, identity, sid, _, key, rows, view, _ in prepared[:2]:
+                assert _counts(conn, sid, source) == (candle_count, 1, 4)
+                expected = registered_projection(store, "case", identity)
+                assert read_chart(conn, sid, key, rows, "AUTHENTIC", expected)["view"] == view
+        with importer.begin() as conn:
+            with pytest.raises(AdapterUnavailable):
+                admitted_chart(conn, prepared[2][0], "case", publish=True)
+        with reader.connect() as conn:
+            for _, _, sid, _, _, _, _, source in prepared[:2]:
+                assert _counts(conn, sid, source) == (candle_count, 1, 4)
+            assert _counts(conn, prepared[2][2], prepared[2][-1]) == (
+                candle_count, 0, 0,
+            )
+    finally:
+        for _, _, sid, qid, _, _, _, source in prepared:
+            _cleanup(engine, sid, qid, source)
