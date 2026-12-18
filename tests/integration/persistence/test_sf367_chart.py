@@ -286,7 +286,10 @@ def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False,
     if lexeme_conflict:
         # Preserve numeric equality while changing the stored decimal lexeme.
         payload = json.loads(view_bytes())
-        payload["candles"][0]["open"] += "0"
+        original_open = payload["candles"][0]["open"]
+        payload["candles"][0]["open"] = (
+            original_open + "0" if "." in original_open else original_open + ".0"
+        )
         view = AuthenticView.model_validate(payload)
     else:
         view = AuthenticView.model_validate_json(view_bytes())
