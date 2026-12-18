@@ -106,3 +106,59 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   expect(await page.evaluate(() => [window.reportCount, localStorage.length, sessionStorage.length])).toEqual([0, 0, 0]);
   expect(violations).toEqual([]);
 });
+
+// REV394-F01: real production SSR with an exact server-side LOCAL opt-in.
+// All chart responses are synthetic and fulfilled inside Playwright; no private research bytes.
+test('SF391 LOCAL timing survives authentic SSR hydration; default and URL overrides fail closed', async ({ page }) => {
+  const token = 'a'.repeat(64);
+  const selectedUrl = '/?' + new URLSearchParams({ mode: 'connected-authentic', study: study_id, decision: decision_id });
+  const marker = 'owner-private-v1';
+  const chartPath = '/api/research/v2/studies/' + study_id + '/decisions/' + decision_id + '/chart';
+  const [shell, bypass] = await Promise.all([
+    page.request.get(selectedUrl),
+    page.request.get('/?mode=connected-authentic&timing=9999999999'),
+  ]);
+  expect(shell.status()).toBe(200);
+  expect(await shell.text()).toContain('data-sf335-local-timing="' + marker + '"');
+  expect(bypass.status()).toBe(403);
+  const violations = [];
+  page.on('request', r => {
+    if (new URL(r.url()).origin !== 'http://127.0.0.1:4173' || r.headers().authorization ||
+      JSON.stringify(r.headers()).includes(token)) violations.push('external or credential');
+  });
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  let entered;
+  const observed = new Promise(resolve => { entered = resolve; });
+  let completed = false;
+  await page.route('**/api/research/**', async route => {
+    const path = new URL(route.request().url()).pathname.slice('/api/research'.length);
+    if (route.request().headers()['x-sf335-connected'] !== 'authentic') violations.push('incorrect mode');
+    if (route.request().url().includes(chartPath)) {
+      entered();
+      await pending;
+    }
+    await route.fulfill({ json: path === selected ? { ...common, study_id, decision_id, chart } : packets[path],
+      headers: { 'cache-control': 'no-store, private' } }).catch(() => {});
+    if (path === selected) completed = true;
+  });
+  try {
+    const documentResponse = await page.goto(selectedUrl);
+    expect(documentResponse.status()).toBe(200);
+    await observed;
+    expect(await page.evaluate(() => document.documentElement.getAttribute('data-sf335-local-timing'))).toBe(marker);
+    // Real browser request remains pending across the old 15s deadline.
+    await page.waitForTimeout(16_250);
+    expect(completed).toBe(false);
+    expect(await page.evaluate(() => document.documentElement.getAttribute('data-sf335-local-timing'))).toBe(marker);
+    expect(await page.getByLabel('Saved decision chart').count()).toBe(0);
+    release();
+    await expect(page.getByLabel('Saved decision chart').locator('canvas').first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.getAttribute('data-sf335-local-timing'))).toBe(marker);
+    expect(violations).toEqual([]);
+    expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
