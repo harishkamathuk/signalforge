@@ -1,12 +1,16 @@
 import { aliasSchema, canonicalDecision } from './connected-contract';
 
-export function allowedSession(request: Request, alias: string) {
+import { allowedBrowserOrigin } from './browser-origin.server';
+
+export function allowedSession(request: Request, alias: string, browserOrigin: string) {
   const url = new URL(request.url);
   const q = url.searchParams;
   const keys = [...q.keys()];
   const decision = q.get('decision');
-  return url.origin === 'http://127.0.0.1:4173' && request.headers.get('host') === url.host
-    && [null, url.origin].includes(request.headers.get('origin'))
+  return allowedBrowserOrigin(request, browserOrigin)
+    && !request.headers.has('authorization') && request.body === null
+    && [null, '0'].includes(request.headers.get('content-length'))
+    && !request.headers.has('transfer-encoding')
     && request.method === 'GET' && url.pathname === '/' && q.get('mode') === 'connected-authentic'
     && keys.length === new Set(keys).size && keys.every(k => ['mode', 'study', 'decision'].includes(k))
     && aliasSchema.safeParse(alias).success && (!q.has('study') || q.get('study') === alias)

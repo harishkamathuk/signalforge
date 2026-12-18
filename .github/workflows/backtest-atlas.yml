@@ -107,6 +107,7 @@ jobs:
           cd "$RUNNER_TEMP/atlas-browser"
           node node_modules/@playwright/test/cli.js test --config playwright.config.mjs
           node node_modules/@playwright/test/cli.js test --config chart.config.mjs
+          node node_modules/@playwright/test/cli.js test --config private-origin.config.mjs
       - name: Set up Python for disposable connected proof
         if: ${{ !cancelled() && steps.worker_setup.outcome == 'success' }}
         uses: actions/setup-python@v5
