@@ -145,3 +145,54 @@ def test_is_semantic_determinism_and_exact_price_lexeme():
     second = _project(raw, start, end)
     assert first == second
     assert first.candles[0].open == "100.000"
+
+def test_actual_economic_decoder_and_candle_constructor_are_is_only(monkeypatch):
+    """Instrument the real conversion/construction gates, not just an output hook."""
+    from signalforge.explorer import boundary_source as module
+
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    raw = _raw(start, end, timestamp_last=True, oos="UNPARSABLE_OUTSIDE_IS")
+    conversion_calls = []
+    constructor_calls = []
+    original_decode = module._decode_is
+    original_candle = module.Candle
+
+    def traced_decode(data, span, *, volume):
+        conversion_calls.append(volume)
+        return original_decode(data, span, volume=volume)
+
+    def traced_candle(**values):
+        constructor_calls.append(values["bucket_start"])
+        return original_candle(**values)
+
+    monkeypatch.setattr(module, "_decode_is", traced_decode)
+    monkeypatch.setattr(module, "Candle", traced_candle)
+    projected = _project(raw, start, end)
+    assert len(projected.candles) == 1
+    assert conversion_calls == [False, False, False, False, True]
+    assert len(constructor_calls) == 1
+    # Even admitted economics are untouched if a trailing envelope rejects.
+    invalid_envelope = b'{"result":' + raw.split(b'"result":', 1)[1].rsplit(b"}", 1)[0]
+    invalid_envelope += b',"success":false}'
+    conversion_calls.clear()
+    constructor_calls.clear()
+    with pytest.raises(AdapterUnavailable):
+        _project(invalid_envelope, start, end)
+    assert conversion_calls == []
+    assert constructor_calls == []
+
+
+def test_unknown_size_policy_and_invalid_utf8_outside_is_denied():
+    """Reject unapproved branch names and invalid structural bytes, even outside IS."""
+    from dataclasses import replace
+
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    raw = _raw(start, end)
+    invalid_policy = replace(_binding(raw, start, end), size_policy="OTHER")
+    with pytest.raises(AdapterUnavailable):
+        project_boundary_parent(
+            raw, invalid_policy, observed_resource_bytes=len(raw),
+            allow_volume=True, authority_check=lambda: None)
+    bad_utf8 = _raw(start, end).replace(b"OOS_SENTINEL", b"\xff")
+    with pytest.raises(AdapterUnavailable):
+        _project(bad_utf8, start, end)
