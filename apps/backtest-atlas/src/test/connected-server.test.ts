@@ -114,3 +114,26 @@ describe('SF367 server-bound synthetic sessions', () => {
     expect((await connectedResearch(request(status, optIn), bindings)).status).toBe(503);
   });
 });
+
+describe('SF391 server-only LOCAL timing gate', () => {
+  it('rejects fictional/unknown values and preserves per-upstream deadlines outside opted-in authentic LOCAL', async () => {
+    const { configuration } = await import('@/research/connected.server');
+    const local = { ...config, SF335_CONNECTED_MODE: 'authentic',
+      SF335_CONNECTED_STUDY_ALIAS: 'fixture-study',
+      SF335_LOCAL_TIMING_EXCEPTION: 'owner-private-v1' };
+    expect(configuration({ ...config, SF335_LOCAL_TIMING_EXCEPTION: 'owner-private-v1' }).success).toBe(false);
+    expect(configuration({ ...local, SF335_LOCAL_TIMING_EXCEPTION: 'arbitrary' }).success).toBe(false);
+    expect(configuration(local).success).toBe(true);
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => original(ms));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstream({ schema: 'sf-research-api-v1', code: 'EVIDENCE_UNAVAILABLE' }, 503)));
+    try {
+      await connectedResearch(request(), config);
+      expect(timeout).toHaveBeenCalledWith(20000);
+      await connectedResearch(request(target, { 'x-sf335-connected': 'authentic' }), local);
+      expect(timeout).toHaveBeenCalledWith(120000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+});
