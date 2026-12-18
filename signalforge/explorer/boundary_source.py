@@ -90,6 +90,7 @@ class BoundaryProjection:
 def _advance_utf8(raw: bytes, offset: int) -> int:
     """Validate UTF-8 bytes without decoding OOS economic text."""
     lead = raw[offset]
+    bounds: tuple[tuple[int, int], ...]
     if 0xC2 <= lead <= 0xDF:
         bounds = ((0x80, 0xBF),)
     elif lead == 0xE0:
