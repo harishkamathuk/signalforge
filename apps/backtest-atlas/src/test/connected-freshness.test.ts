@@ -252,19 +252,24 @@ describe('SF391 owner-private LOCAL timing exception', () => {
     expect(result.current.snapshot).toBeNull();
   });
 
-  it('expires the previous evidence at 65 minutes independently of pending renewal', async () => {
+  it('replaces the initial lease with a successful renewal at 60 minutes', async () => {
     const pending = heldResponse();
     const load = vi.mocked(loadConnected)
-      .mockResolvedValueOnce(snapshot).mockReturnValueOnce(pending.promise);
+      .mockResolvedValueOnce(snapshot).mockResolvedValueOnce(structuredClone(snapshot))
+      .mockReturnValueOnce(pending.promise);
     const { result } = renderHook(() => useConnectedWorkspace(request));
     await advance(0);
     await advance(3_600_000);
     expect(load).toHaveBeenCalledTimes(2);
-    expect(result.current.snapshot).toBe(snapshot);
-    await advance(299_999);
-    expect(result.current.snapshot).toBe(snapshot);
-    await advance(1);
+    expect(result.current.snapshot).not.toBeNull();
+    // The original 65-minute expiry is canceled only after full validation.
+    await advance(300_000);
+    expect(result.current.snapshot).not.toBeNull();
+    await advance(3_300_000);
+    expect(load).toHaveBeenCalledTimes(3);
+    await advance(120_000);
     expect(result.current.snapshot).toBeNull();
+    expect(result.current.failure?.code).toBe('DISCONNECTED');
   });
 
   it('clears on selection supersession and observed denial without resurrecting late results', async () => {
