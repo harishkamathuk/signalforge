@@ -175,11 +175,19 @@ def publish_chart(connection: Connection, study_id: str, proj: dict[str, Any]) -
             qualifications.c.qualification_id == qid,
         ).with_for_update()) is not True:
             raise AdapterUnavailable()
-        if connection.scalar(sa.select(studies.c.study_id).where(
+        # The restricted importer deliberately cannot UPDATE study rows, so a
+        # second FOR UPDATE lock would make valid publication impossible.
+        # SF365 study creation and qualification invalidation already serialise
+        # on the qualification row locked above. Read the immutable binding
+        # under that lock, then reverify the complete projection via _load.
+        bound_qid = connection.scalar(sa.select(studies.c.qualification_id).where(
             studies.c.study_id == study_id,
-        ).with_for_update()) != study_id:
+        ))
+        if bound_qid != qid:
             raise AdapterUnavailable()
-        rows, _, _, raw = _load(connection, study_id)
+        rows, _, loaded_qid, raw = _load(connection, study_id)
+        if loaded_qid != qid:
+            raise AdapterUnavailable()
         classification = "AUTHENTIC" if raw is not None else "FICTIONAL"
         if (proj["classification"] != classification or proj["study_id"] != study_id
                 or utc(key) == IS_END
