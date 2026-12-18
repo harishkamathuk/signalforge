@@ -267,7 +267,7 @@ def test_sf367_candle_storage_conflict_and_corrupt_value_denied(fictional):
 
 
 def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False,
-                     dataset_id=None, lexeme_conflict=False):
+                     dataset_id=None, lexeme_conflict=False, legacy_receipt=False):
     # Invented authority records exercise the real private-store and provenance
     # join. They are not generated or admitted authentic research evidence.
     monkeypatch.syspath_prepend(str(ROOT / "tests/unit/explorer"))
@@ -320,8 +320,12 @@ def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False,
                        "source_diagnostic_id": source.diagnostic_id},
             "session_and_window": {"is_start": selection.is_start, "oos_start": selection.is_end},
             "classifications": {"source_quality": "VALIDATED_IS", "execution_valid": False},
-            "scenario_run_id": run_id, "result_sha256": result, "oracle_sha256": oracle,
+            "result_sha256": result, "oracle_sha256": oracle,
         }
+        # Match the accepted PR361 receipt producer: it authenticated all
+        # saved evidence but did not persist the scenario run ID in the receipt.
+        if not legacy_receipt:
+            proofs[lane.name]["scenario_run_id"] = run_id
         originals.append({
             "path": lane.policy, "profile": lane.profile, "run_id": run_id,
             "result_sha256": result, "oracle_sha256": oracle,
@@ -428,6 +432,89 @@ def test_sf367_registered_join_redaction_and_dual_validity(registered, tmp_path,
     with engine.begin() as writer:
         with pytest.raises(AdapterUnavailable):
             admitted_chart(writer, store, "case", publish=True)
+
+
+def test_sf386_retained_pr361_receipt_restricted_publisher(
+    engine, restricted_engines, tmp_path, monkeypatch, capsys,
+):
+    """Accepted PR361 receipt lacks run IDs; only admitted SF365 identity supplies them."""
+    importer, reader = restricted_engines
+    store, identity, view = _registered_case(tmp_path, monkeypatch, legacy_receipt=True)
+    key = view["decision"]["signal_interval_end"]
+    sid, qid = identity.study_id(), identity.qualification_id
+    rows = tuple(sorted((
+        (key, "BTC_OHLC_PATH_V1", "REFERENCE_RAW", "TARGET"),
+        (key, "BTC_OLHC_PATH_V1", "REFERENCE_RAW", "EXPIRED"),
+        (key, "BTC_OHLC_PATH_V1", "ADVERSE_RAW", "TARGET"),
+        (key, "BTC_OLHC_PATH_V1", "ADVERSE_RAW", "BLOCKED"),
+    )))
+    expected = registered_projection(store, "case", identity)
+    source = expected["source_key"]
+    # Inspect the producer-compatible fictional receipt, not protected bytes.
+    receipt, = (store.root / "objects").iterdir()
+    proofs = json.loads((receipt / "receipt.json").read_text())["provenance"][
+        "validated_identities"
+    ]
+    assert len(proofs) == 4
+    assert all("scenario_run_id" not in proof for proof in proofs.values())
+    args = ["sf367_chart", "--store", str(store.root), "--case", "case",
+            "--confirm-local-readiness"]
+    try:
+        with engine.begin() as admin:
+            assert _publish_projection(admin, sid, qid, rows, identity)
+        with reader.connect() as conn:
+            admitted_raw = _load(conn, sid)[3]
+            assert admitted_raw == identity.canonical()
+        monkeypatch.setenv("SF367_DATABASE_URL", importer.url.render_as_string(
+            hide_password=False,
+        ))
+        monkeypatch.setattr(sys, "argv", args)
+        assert sf367_chart.main() == 0
+        assert "SF367_PUBLISHED" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", args + ["--reconcile"])
+        assert sf367_chart.main() == 0
+        assert "SF367_RECONCILED" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", args)
+        assert sf367_chart.main() == 0
+        assert "SF367_ALREADY_PUBLISHED" in capsys.readouterr().out
+        with reader.connect() as conn:
+            assert _load(conn, sid)[3] == admitted_raw
+            assert _counts(conn, sid, source) == (len(view["candles"]), 1, 4)
+            assert admitted_chart(conn, store, "case") == (sid, key, False)
+            assert read_chart(conn, sid, key, rows, "AUTHENTIC", expected) == {
+                "status": "AVAILABLE", "view": view,
+            }
+            assert conn.scalar(sa.text(
+                "SELECT has_table_privilege(current_user, 'research_charts', 'INSERT')"
+            )) is False
+        with importer.connect() as conn:
+            assert conn.scalar(sa.text(
+                "SELECT has_table_privilege(current_user, 'research_studies', 'UPDATE')"
+            )) is False
+    finally:
+        _cleanup(engine, sid, qid, source)
+
+
+def test_sf386_legacy_receipt_rejects_provenance_pin_conflicts(tmp_path, monkeypatch):
+    store, identity, _ = _registered_case(tmp_path, monkeypatch, legacy_receipt=True)
+    original = identity.model_dump()
+    for field in ("result_sha256", "oracle_sha256", "custody_sha256"):
+        wrong = copy.deepcopy(original)
+        wrong["lanes"][0][field] = "0" * 64
+        with pytest.raises(AdapterUnavailable):
+            registered_projection(store, "case", StudyProvenance.model_validate(wrong))
+    swapped = copy.deepcopy(original)
+    swapped["lanes"][0]["run_id"] = swapped["lanes"][1]["run_id"]
+    with pytest.raises((AdapterUnavailable, ValueError)):
+        registered_projection(store, "case", StudyProvenance.model_validate(swapped))
+
+
+def test_sf386_new_receipt_run_id_conflict_denied(tmp_path, monkeypatch):
+    store, identity, _ = _registered_case(tmp_path, monkeypatch)
+    wrong = identity.model_dump()
+    wrong["lanes"][0]["run_id"] = "0" * 64
+    with pytest.raises(AdapterUnavailable):
+        registered_projection(store, "case", StudyProvenance.model_validate(wrong))
 
 
 def test_sf367_registered_wrong_calculation_denied(tmp_path, monkeypatch):
