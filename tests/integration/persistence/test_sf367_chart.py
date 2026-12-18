@@ -852,13 +852,28 @@ def test_sf367_shared_authentic_source_conflict_across_qualifications(
         for store, _, sid, _, key, _, _, _ in prepared[:2]:
             with importer.begin() as conn:
                 assert admitted_chart(conn, store, "case", publish=True) == (sid, key, True)
+        with reader.connect() as conn:
+            source = prepared[0][-1]
+            candle_count = conn.scalar(sa.select(sa.func.count()).select_from(
+                chart_candles,
+            ).where(chart_candles.c.source_key == source))
+            assert candle_count >= len(prepared[0][6]["candles"])
+            for _, _, sid, _, key, rows, view, _ in prepared[:2]:
+                assert _counts(conn, sid, source) == (candle_count, 1, 4)
+                assert read_chart(conn, sid, key, rows, "AUTHENTIC",
+                                  registered_projection(prepared[0][0], "case", prepared[0][1])
+                                  if sid == prepared[0][2]
+                                  else registered_projection(prepared[1][0], "case", prepared[1][1])
+                                  )["view"] == view
         with importer.begin() as conn:
             with pytest.raises(AdapterUnavailable):
                 admitted_chart(conn, prepared[2][0], "case", publish=True)
         with reader.connect() as conn:
             for _, _, sid, _, _, _, _, source in prepared[:2]:
-                assert _counts(conn, sid, source) == (11, 1, 4)
-            assert _counts(conn, prepared[2][2], prepared[2][-1]) == (11, 0, 0)
+                assert _counts(conn, sid, source) == (candle_count, 1, 4)
+            assert _counts(conn, prepared[2][2], prepared[2][-1]) == (
+                candle_count, 0, 0,
+            )
     finally:
         for _, _, sid, qid, _, _, _, source in prepared:
             _cleanup(engine, sid, qid, source)
