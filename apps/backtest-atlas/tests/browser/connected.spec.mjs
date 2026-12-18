@@ -297,6 +297,27 @@ test('persisted chart workflow: committed chart through actual API and productio
   await panel.getByRole('button', { name: 'Reference OHLC' }).click();
   await expect(panel.getByText('100.0000', { exact: true })).toBeVisible();
   await expect(panel.locator('canvas').first()).toBeVisible();
+  // SF391: unchanged validated chart and catalogue must survive actual
+  // automatic renewal. DOM identity proves neither chart nor list remounts;
+  // a chart recreation would reset the library's zoom/inspection viewport.
+  const canvas = panel.locator('canvas').first();
+  await canvas.evaluate(element => { element.dataset.sf391Continuity = 'original'; });
+  const listing = page.getByLabel('Connected decisions');
+  await listing.evaluate(element => { element.dataset.sf391Continuity = 'original'; });
+  const bounds = await canvas.boundingBox();
+  if (!bounds) throw new Error('Chart canvas missing');
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.mouse.wheel(0, -180);
+  for (let renewal = 0; renewal < 2; renewal++) {
+    await page.waitForResponse(response => new URL(response.url()).pathname === chartRoute(key)
+      && response.status() === 200, { timeout: 18000 });
+    await expect(canvas).toHaveAttribute('data-sf391-continuity', 'original');
+    await expect(listing).toHaveAttribute('data-sf391-continuity', 'original');
+    await expect(row(page, key)).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByRole('button', { name: 'Reference OHLC' })).toHaveAttribute('aria-pressed', 'true');
+  }
+  await expectSavedChart(page);
+  console.log('SF391_AUTOMATIC_CHART_CONTINUITY_PASS');
   // Retain only a known fictional chart screenshot, not network traces.
   await page.screenshot({ path: 'sf367-fictional-chart.png', fullPage: true });
   await select(page, second);

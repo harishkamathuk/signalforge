@@ -63,35 +63,51 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
   useEffect(() => {
     if (!active) return;
     const current = ++generation.current;
-    const controller = new AbortController();
-    const started = performance.now();
+    let controller: AbortController | undefined;
     let refreshTimer: number | undefined;
-    // Bound the active-browser lease from the first request, not its arrival.
-    // The backend remains authoritative on every call. Suspended browsers and
-    // already delivered pixels cannot be retroactively revoked.
-    const deadline = window.setTimeout(() => {
-      if (generation.current !== current) return;
-      generation.current += 1;
-      controller.abort();
-      setResult({ request, snapshot: null, failure: new ConnectedFailure('DISCONNECTED') });
-    }, 15000);
+    let deadline: number | undefined;
+    let expiry: number | undefined;
+
+    // One sequential renewal chain per exact selection. A pending replacement
+    // cannot extend the previous snapshot's independent request-start lease.
     async function run() {
+      if (generation.current !== current) return;
+      const abort = new AbortController();
+      controller = abort;
+      const started = performance.now();
+      deadline = window.setTimeout(() => {
+        if (generation.current !== current) return;
+        abort.abort();
+        window.clearTimeout(expiry);
+        setResult({ request, snapshot: null, failure: new ConnectedFailure('DISCONNECTED') });
+      }, 15000);
       try {
-        const snapshot = await loadConnected(request, controller.signal);
-        if (generation.current !== current || controller.signal.aborted) return;
+        const snapshot = await loadConnected(request, abort.signal);
+        if (generation.current !== current || abort.signal.aborted) return;
         const remaining = 15000 - (performance.now() - started);
         if (remaining <= 0) throw new ConnectedFailure('DISCONNECTED');
-        // Discovery may select the single registered study once. Lock that
-        // exact alias before later revalidation so a changed service cannot
-        // silently substitute a different study.
+        // Lock discovery to the single registered alias before revalidation.
         if (request.study === null) {
           change({ ...request, study: snapshot.study.study_id });
           return;
         }
-        setResult({ request, snapshot, failure: null });
-        refreshTimer = window.setTimeout(refresh, Math.min(10000, remaining));
+        window.clearTimeout(expiry);
+        // Preserve chart identity only for identical validated chart
+        // content, never for a different selection or a changed chart.
+        setResult(previous => {
+          const old = previous?.request === request ? previous.snapshot : null;
+          const stable = old?.chart && JSON.stringify(old.chart) === JSON.stringify(snapshot.chart);
+          return { request, snapshot: stable && old ? { ...snapshot, chart: old.chart } : snapshot, failure: null };
+        });
+        expiry = window.setTimeout(() => {
+          if (generation.current === current) setResult(null);
+        }, Math.max(0, started + 15000 - performance.now()));
+        // Start renewal at 10s from initiation, not 10s after arrival.
+        // Slow successful reads renew immediately without overlapping requests.
+        refreshTimer = window.setTimeout(() => { void run(); }, Math.max(0, started + 10000 - performance.now()));
       } catch (error) {
-        if (generation.current !== current || controller.signal.aborted) return;
+        if (generation.current !== current || abort.signal.aborted) return;
+        window.clearTimeout(expiry);
         const failure = error instanceof ConnectedFailure ? error : new ConnectedFailure('DISCONNECTED');
         if (failure.code === 'STALE_CONTINUATION' && request.cursor !== null) {
           setNotice('Continuation invalidated. Returned to the first page; select a decision again.');
@@ -106,11 +122,12 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
     void run();
     return () => {
       generation.current += 1;
-      controller.abort();
+      controller?.abort();
       window.clearTimeout(deadline);
-      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      window.clearTimeout(expiry);
+      window.clearTimeout(refreshTimer);
     };
-  }, [request, active, refresh, change]);
+  }, [request, active, change]);
 
   const current = result?.request === request ? result : null;
   return { request, snapshot: current?.snapshot ?? null, failure: current?.failure ?? null,

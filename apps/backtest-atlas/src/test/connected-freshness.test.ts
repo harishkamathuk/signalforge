@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadConnected, type ConnectedRequest, type ConnectedSnapshot } from '@/research/connected-client';
+import { ConnectedFailure, loadConnected, type ConnectedRequest, type ConnectedSnapshot } from '@/research/connected-client';
 import { useConnectedWorkspace } from '@/research/use-connected-workspace';
 
 vi.mock('@/research/connected-client', async importOriginal => ({
@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe('connected active-browser freshness', () => {
-  it('automatically revalidates, clears the old snapshot, times out and ignores a late response', async () => {
+  it('retains only the original lease during automatic renewal, times out and ignores a late response', async () => {
     const held = heldResponse();
     const load = vi.mocked(loadConnected);
     load.mockResolvedValueOnce(snapshot).mockReturnValueOnce(held.promise);
@@ -76,10 +76,14 @@ describe('connected active-browser freshness', () => {
     expect(result.current.snapshot).toBe(snapshot);
     await advance(1);
     expect(load).toHaveBeenCalledTimes(2);
+    expect(result.current.snapshot).toBe(snapshot);
+    await advance(4999);
+    expect(result.current.snapshot).toBe(snapshot);
+    await advance(1);
     expect(result.current.snapshot).toBeNull();
     const signal = load.mock.calls[1]?.[1];
     expect(signal?.aborted).toBe(false);
-    await advance(14999);
+    await advance(9999);
     expect(result.current.snapshot).toBeNull();
     expect(result.current.failure).toBeNull();
     await advance(1);
@@ -103,6 +107,7 @@ describe('connected active-browser freshness', () => {
     expect(result.current.snapshot).toBe(snapshot);
     await advance(999);
     expect(result.current.snapshot).toBe(snapshot);
+    expect(load).toHaveBeenCalledTimes(2);
     await advance(1);
     expect(load).toHaveBeenCalledTimes(2);
     expect(result.current.snapshot).toBeNull();
@@ -125,4 +130,89 @@ it('cancels an obsolete selection and clears a published chart on disconnect', a
   act(() => { window.dispatchEvent(new Event('offline')); });
   expect(result.current.snapshot).toBeNull();
   expect(load.mock.calls[1]?.[1].aborted).toBe(true);
+});
+
+it('renews repeatedly without replacing unchanged chart identity or extending a pending lease', async () => {
+  const selected: ConnectedSnapshot = { ...snapshot, chart: { status: 'UNAVAILABLE', reason_code: 'NOT_PERSISTED' } };
+  const fresh = structuredClone(selected);
+  const pending = heldResponse();
+  const load = vi.mocked(loadConnected);
+  load.mockResolvedValueOnce(selected).mockResolvedValueOnce(fresh)
+    .mockResolvedValueOnce(structuredClone(selected)).mockReturnValueOnce(pending.promise);
+  const { result } = renderHook(() => useConnectedWorkspace(request));
+  await advance(0);
+  const initialChart = result.current.snapshot?.chart;
+  await advance(10000);
+  expect(result.current.snapshot?.chart).toBe(initialChart);
+  await advance(10000);
+  expect(result.current.snapshot?.chart).toBe(initialChart);
+  await advance(10000);
+  expect(load).toHaveBeenCalledTimes(4);
+  expect(result.current.snapshot?.chart).toBe(initialChart);
+  await advance(5000);
+  expect(result.current.snapshot).toBeNull();
+  await act(async () => { pending.release(); await pending.promise; });
+  expect(result.current.snapshot).toBe(snapshot);
+  expect(result.current.snapshot?.chart).toBeNull();
+});
+
+it('clears validated evidence immediately on a denied automatic renewal', async () => {
+  const load = vi.mocked(loadConnected);
+  load.mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new ConnectedFailure('EVIDENCE_UNAVAILABLE', true));
+  const { result } = renderHook(() => useConnectedWorkspace(request));
+  await advance(0);
+  expect(result.current.snapshot).toBe(snapshot);
+  await advance(10000);
+  expect(result.current.snapshot).toBeNull();
+  expect(result.current.failure?.code).toBe('EVIDENCE_UNAVAILABLE');
+  await advance(20000);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it('focus, hide, offline and reconnect invalidate previous renewal generations', async () => {
+  const held = heldResponse();
+  const focused = heldResponse();
+  const load = vi.mocked(loadConnected);
+  load.mockResolvedValueOnce(snapshot).mockReturnValueOnce(held.promise)
+    .mockReturnValueOnce(focused.promise).mockResolvedValueOnce(snapshot);
+  const { result } = renderHook(() => useConnectedWorkspace(request));
+  await advance(0);
+  await advance(10000);
+  expect(result.current.snapshot).toBe(snapshot);
+  act(() => { window.dispatchEvent(new Event('focus')); });
+  await advance(0);
+  expect(result.current.snapshot).toBeNull();
+  expect(load.mock.calls[1]?.[1].aborted).toBe(true);
+  expect(load).toHaveBeenCalledTimes(3);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(load.mock.calls[2]?.[1].aborted).toBe(true);
+  await act(async () => { held.release(); focused.release(); await Promise.all([held.promise, focused.promise]); });
+  expect(result.current.snapshot).toBeNull();
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  act(() => { window.dispatchEvent(new Event('offline')); });
+  expect(result.current.active).toBe(false);
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+  act(() => { window.dispatchEvent(new Event('online')); });
+  await advance(0);
+  expect(result.current.snapshot).toBe(snapshot);
+  expect(load).toHaveBeenCalledTimes(4);
+});
+
+it('selection change cancels an automatic renewal and never restores its old chart', async () => {
+  const held = heldResponse();
+  const first: ConnectedSnapshot = { ...snapshot, chart: { status: 'UNAVAILABLE', reason_code: 'NOT_PERSISTED' } };
+  const second: ConnectedSnapshot = { ...snapshot, chart: { status: 'UNAVAILABLE', reason_code: 'UNSUPPORTED' } };
+  const load = vi.mocked(loadConnected);
+  load.mockResolvedValueOnce(first).mockReturnValueOnce(held.promise).mockResolvedValueOnce(second);
+  const { result } = renderHook(() => useConnectedWorkspace(request));
+  await advance(0);
+  await advance(10000);
+  act(() => result.current.change({ ...request, decision: '2026-01-01T00:10:00+00:00' }));
+  await advance(0);
+  expect(load.mock.calls[1]?.[1].aborted).toBe(true);
+  expect(result.current.snapshot).toBe(second);
+  await act(async () => { held.release(); await held.promise; });
+  expect(result.current.snapshot).toBe(second);
 });
