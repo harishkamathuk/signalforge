@@ -17,7 +17,7 @@ export function allowedSession(request: Request, alias: string, browserOrigin: s
     && (decision === null || (q.has('study') && canonicalDecision(decision)));
 }
 
-export async function privateResponse(response: Response) {
+export async function privateResponse(response: Response, ownerLocalTiming = false) {
   const headers = new Headers(response.headers);
   let body: BodyInit | null = response.body;
   let script = "'self'";
@@ -25,7 +25,11 @@ export async function privateResponse(response: Response) {
     // Only the server-rendered, fixed connected shell needs inline hydration.
     const nonce = crypto.randomUUID().replaceAll('-', '');
     script += " 'nonce-" + nonce + "'";
-    body = (await response.text()).replaceAll(/<script(?=[\s>])/g, '<script nonce="' + nonce + '"');
+    const html = await response.text();
+    // Exact server-supplied marker contains no secret or research evidence.
+    body = (ownerLocalTiming ? html.replace(/<html(?=[\s>])/i,
+      '<html data-sf335-local-timing="owner-private-v1"') : html)
+      .replaceAll(/<script(?=[\s>])/g, '<script nonce="' + nonce + '"');
     headers.delete('content-length');
   }
   headers.set('Content-Security-Policy', [
