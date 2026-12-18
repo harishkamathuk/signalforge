@@ -12,12 +12,13 @@ const headers = {
 const configSchema = z.object({
   SF335_CONNECTED_MODE: z.enum(['fictional', 'authentic']),
   SF335_CONNECTED_STUDY_ALIAS: aliasSchema.optional(),
+  SF335_LOCAL_TIMING_EXCEPTION: z.literal('owner-private-v1').optional(),
   SF335_CONNECTED_BROWSER_ORIGIN: z.string().refine(validBrowserOrigin).default(loopbackBrowserOrigin),
   SF335_CONNECTED_API_ORIGIN: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
     .refine(value => Number(value.split(':').at(-1)) <= 65535 && value !== loopbackBrowserOrigin),
   SF335_CONNECTED_API_TOKEN: z.string().regex(/^[0-9a-f]{64}$/),
 }).refine(value => value.SF335_CONNECTED_MODE === 'authentic'
-  || value.SF335_CONNECTED_BROWSER_ORIGIN === loopbackBrowserOrigin);
+  || (value.SF335_CONNECTED_BROWSER_ORIGIN === loopbackBrowserOrigin && value.SF335_LOCAL_TIMING_EXCEPTION === undefined));
 const upstreamError = z.strictObject({
   schema: z.enum(['sf-research-api-v1', 'sf-research-chart-v1']),
   code: z.enum(['INVALID_QUERY', 'EVIDENCE_UNAVAILABLE']),
@@ -40,11 +41,12 @@ function deny(code: ErrorCode, status: number) {
 export function configuration(env: unknown) {
   const binding = configSchema.safeParse(env);
   const explicit = typeof env === 'object' && env !== null && (
-    'SF335_CONNECTED_BROWSER_ORIGIN' in env || 'SF335_CONNECTED_STUDY_ALIAS' in env || 'SF335_CONNECTED_MODE' in env || 'SF335_CONNECTED_API_ORIGIN' in env || 'SF335_CONNECTED_API_TOKEN' in env
+    'SF335_LOCAL_TIMING_EXCEPTION' in env || 'SF335_CONNECTED_BROWSER_ORIGIN' in env || 'SF335_CONNECTED_STUDY_ALIAS' in env || 'SF335_CONNECTED_MODE' in env || 'SF335_CONNECTED_API_ORIGIN' in env || 'SF335_CONNECTED_API_TOKEN' in env
   );
   return binding.success || explicit ? binding : configSchema.safeParse(
     typeof process === 'undefined' ? undefined : {
       SF335_CONNECTED_BROWSER_ORIGIN: process.env['SF335_CONNECTED_BROWSER_ORIGIN'],
+      SF335_LOCAL_TIMING_EXCEPTION: process.env['SF335_LOCAL_TIMING_EXCEPTION'],
       SF335_CONNECTED_STUDY_ALIAS: process.env['SF335_CONNECTED_STUDY_ALIAS'],
       SF335_CONNECTED_MODE: process.env['SF335_CONNECTED_MODE'],
       SF335_CONNECTED_API_ORIGIN: process.env['SF335_CONNECTED_API_ORIGIN'],
@@ -80,7 +82,7 @@ export async function connectedResearch(request: Request, env: unknown): Promise
     try {
       response = await fetch(config.data.SF335_CONNECTED_API_ORIGIN + target.target, {
         method: 'GET', headers: { Authorization: 'Bearer ' + config.data.SF335_CONNECTED_API_TOKEN },
-        cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(20000),
+        cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(config.data.SF335_LOCAL_TIMING_EXCEPTION === 'owner-private-v1' ? 120000 : 20000),
       });
     } catch (error) {
       console.warn('SF335_UPSTREAM_FAILURE', upstreamFailure(error));
