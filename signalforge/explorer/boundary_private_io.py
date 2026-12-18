@@ -4,9 +4,9 @@ import hashlib
 import os
 import re
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.private_io import ApprovedReader, ReadBudget
