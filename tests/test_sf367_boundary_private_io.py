@@ -6,6 +6,7 @@ import pytest
 
 from signalforge.explorer.boundary_private_io import ApprovedObservedReader, ObservedSizeRef
 from signalforge.explorer.contracts import AdapterUnavailable
+from signalforge.explorer.diagnostics import OperationalFailure
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
 
 
@@ -47,7 +48,7 @@ def test_observed_reader_digest_and_limits_fail_closed(tmp_path):
     good = ApprovedObservedReader(
         root, (ObservedSizeRef("fictional.json", hashlib.sha256(content).hexdigest()),),
         ReadBudget(1, 1, 1), check=lambda: None)
-    with pytest.raises(Exception):
+    with pytest.raises(OperationalFailure):
         good.read_observed("fictional.json")
 
 
