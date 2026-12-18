@@ -51,7 +51,7 @@ def test_observed_reader_digest_and_limits_fail_closed(tmp_path):
         bad.read_observed("fictional.json")
     good = ApprovedObservedReader(
         root, (ObservedSizeRef("fictional.json", hashlib.sha256(content).hexdigest()),),
-        ReadBudget(1, 1, 1), check=lambda: None)
+        ReadBudget(1, 1, len(content) * 2), check=lambda: None)
     with pytest.raises(OperationalFailure):
         good.read_observed("fictional.json")
 
