@@ -9,10 +9,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Callable, Literal
+from typing import Literal
 
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, Candle
 
@@ -200,7 +201,10 @@ class _Scanner:
             if count > self.max_records:
                 raise AdapterUnavailable()
             fields: dict[str, tuple[int, int]] = {}
-            self.members(_FIELDS, lambda k: fields.__setitem__(k, self.scalar()))
+            def capture_field(name: str) -> None:
+                fields[name] = self.scalar()
+
+            self.members(_FIELDS, capture_field)
             if fields.keys() != _FIELDS:
                 raise AdapterUnavailable()
             callback(fields)
