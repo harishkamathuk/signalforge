@@ -214,3 +214,12 @@ invalidation. It retains a fictional chart screenshot in the isolated runner
 (`sf367-fictional-chart.png`) and cleans up its own rows, role and temporary
 bindings. Successful execution is fictional engineering proof, not authentic
 qualification or owner acceptance. Never use an operational or authentic DB.
+
+
+### SF391 temporary owner-private LOCAL timing exception
+
+The [owner-approved exception](https://github.com/harishkamathuk/signalforge/issues/391#issuecomment-7846874608) is enabled **only** by adding `SF335_LOCAL_TIMING_EXCEPTION=owner-private-v1` to the existing mode-600 server-only `.output/server/.dev.vars` for the authenticated owner-private LOCAL deployment. Rebuild/restart the local Wrangler worker using the current installation procedure; never expose the research API token or place this flag in `VITE_*`, browser URL, or storage. A fixed non-secret marker in the authenticated SSR shell selects the local timing profile. It does not confer access rights.
+
+The opt-in profile sets a **120s complete retrieval deadline**, **60min** automatic renewal and **65min request-start** evidence expiry, and extends the local worker's per-upstream timeout from 20s to 120s. Non-opted-in connected sessions retain 15s/10s/15s browser deadlines and 20s upstream timeout; fictional sessions reject this exception. All observed failures, denials, selection changes, manual refresh and focus/hide/offline/reconnect clear the affected evidence as before; never extend a pending old lease.
+
+Historical research is not a live market feed. The temporary longer validity window avoids expensive repeated full retrieval and chart disruption while SF367 eligible chart coverage is expanded; it increases exposure to otherwise undetected qualification revocation and is **not** a permanent policy. Roll back by removing the flag, rebuilding/restarting the local worker as required, and verifying ordinary timing returns. See the [versioned chart contract](../../docs/engineering/sf367-minimum-chart-v1.md) and deferred [SF393 review](https://github.com/harishkamathuk/signalforge/issues/393). Adoption requires targeted 04.65 REV/FIN; this flag grants no bulk publication, protected execution or external release.
