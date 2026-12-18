@@ -283,7 +283,7 @@ def project_boundary_parent(
                 or (binding.chunk_end - binding.chunk_start) % timedelta(minutes=1)):
             raise AdapterUnavailable()
         seen: set[int] = set()
-        selected: dict[int, Candle] = {}
+        selected_fields: dict[int, dict[str, tuple[int, int]]] = {}
         scanner = _Scanner(raw, max_token=max_token_bytes, max_records=max_records)
 
         def candle(fields: dict[str, tuple[int, int]]) -> None:
@@ -301,23 +301,7 @@ def project_boundary_parent(
             seen.add(at)
             if not int(left.timestamp()) <= at < int(right.timestamp()):
                 return
-            values: dict[str, Decimal] = {}
-            lexemes: dict[str, str] = {}
-            for field in ("open", "high", "low", "close", "volume"):
-                if on_economic_decode is not None:
-                    on_economic_decode(field)
-                values[field], lexemes[field] = _decode_is(
-                    raw, fields[field], volume=field == "volume")
-            if (not 0 < values["low"] <= min(values["open"], values["close"])
-                    or values["high"] < max(values["open"], values["close"])
-                    or values["volume"] < 0):
-                raise AdapterUnavailable()
-            selected[at] = Candle(
-                bucket_start=datetime.fromtimestamp(at, UTC).isoformat(),
-                open=lexemes["open"], high=lexemes["high"],
-                low=lexemes["low"], close=lexemes["close"],
-                volume=int(values["volume"]) if allow_volume else None,
-            )
+            selected_fields[at] = fields
 
         fields_seen: set[str] = set()
 
@@ -337,8 +321,30 @@ def project_boundary_parent(
         parent_minutes = set(range(int(binding.chunk_start.timestamp()),
                                    int(binding.chunk_end.timestamp()), 60))
         is_minutes = set(range(int(left.timestamp()), int(right.timestamp()), 60))
-        if seen != parent_minutes or set(selected) != is_minutes:
+        if seen != parent_minutes or set(selected_fields) != is_minutes:
             raise AdapterUnavailable()
+        # No selected economic fields are decoded before all structural and
+        # timestamp-completeness checks have succeeded.
+        selected: dict[int, Candle] = {}
+        for at, fields in sorted(selected_fields.items()):
+            authority_check()
+            values: dict[str, Decimal] = {}
+            lexemes: dict[str, str] = {}
+            for field in ("open", "high", "low", "close", "volume"):
+                if on_economic_decode is not None:
+                    on_economic_decode(field)
+                values[field], lexemes[field] = _decode_is(
+                    raw, fields[field], volume=field == "volume")
+            if (not 0 < values["low"] <= min(values["open"], values["close"])
+                    or values["high"] < max(values["open"], values["close"])
+                    or values["volume"] < 0):
+                raise AdapterUnavailable()
+            selected[at] = Candle(
+                bucket_start=datetime.fromtimestamp(at, UTC).isoformat(),
+                open=lexemes["open"], high=lexemes["high"],
+                low=lexemes["low"], close=lexemes["close"],
+                volume=int(values["volume"]) if allow_volume else None,
+            )
         candles = tuple(selected[t] for t in sorted(selected))
         semantic = _digest([{**c.model_dump(), "time": t}
                             for t, c in zip(sorted(selected), candles, strict=True)])
@@ -389,8 +395,8 @@ def admit_boundary_parent(
         else:
             if type(reader) is not ApprovedObservedReader:
                 raise AdapterUnavailable()
-            ref = reader._observed_refs.get(relative_path)
-            if ref is None or ref.sha256 != binding.parent_raw_sha256:
+            observed_ref = reader._observed_refs.get(relative_path)
+            if observed_ref is None or observed_ref.sha256 != binding.parent_raw_sha256:
                 raise AdapterUnavailable()
             raw, observed = reader.read_observed(relative_path)
         return project_boundary_parent(
