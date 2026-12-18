@@ -59,7 +59,7 @@ export default {
         const shell = new Request(config.data.SF335_CONNECTED_BROWSER_ORIGIN + '/?mode=connected-authentic', { headers: shellHeaders });
         const response = await (await getServerEntry()).fetch(shell, env, ctx);
         if (response.status !== 200) throw new Error('SSR_UNAVAILABLE');
-        return await privateResponse(response);
+        return await privateResponse(response, config.data.SF335_LOCAL_TIMING_EXCEPTION === 'owner-private-v1');
       }
       const response = await (await getServerEntry()).fetch(request, env, ctx);
       if (response.status >= 500) throw new Error('SSR_UNAVAILABLE');
