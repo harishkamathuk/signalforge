@@ -72,6 +72,11 @@ def _registered_projection(
             or len(proofs) != 4):
         raise AdapterUnavailable()
     source = selection.source_binding
+    # SF365 admitted the original run identities from fully verified saved evidence.
+    # The accepted SF335/PR361 receipt predates their inclusion in the receipt's
+    # validated_identities; bind those existing immutable DB identities to the
+    # independently registered result/oracle/custody pins, never invent a run.
+    original_by_lane = {(item.path, item.profile): item for item in identity.lanes}
     original = []
     invariant = None
     for lane in sorted(selection.sets, key=lambda v: (v.policy, v.profile)):
@@ -105,11 +110,20 @@ def _registered_projection(
         if invariant is not None and invariant != common:
             raise AdapterUnavailable()
         invariant = common
+        accepted = original_by_lane.get((lane.policy, lane.profile))
+        custody_sha256 = digest(encoded(lane.records.model_dump()))
+        if (accepted is None
+                or accepted.result_sha256 != lane.components.scenario_result.sha256
+                or accepted.oracle_sha256 != lane.components.actionable_decisions.sha256
+                or accepted.custody_sha256 != custody_sha256
+                or ("scenario_run_id" in proof
+                    and proof["scenario_run_id"] != accepted.run_id)):
+            raise AdapterUnavailable()
         original.append(OriginalLane.model_validate({
-            "path": lane.policy, "profile": lane.profile, "run_id": proof["scenario_run_id"],
+            "path": lane.policy, "profile": lane.profile, "run_id": accepted.run_id,
             "result_sha256": lane.components.scenario_result.sha256,
             "oracle_sha256": lane.components.actionable_decisions.sha256,
-            "custody_sha256": digest(encoded(lane.records.model_dump())),
+            "custody_sha256": custody_sha256,
         }))
     reconstructed = StudyProvenance.model_validate({
         "qualification_id": reg.qualification_sha256, "status_authority_sha256": authority,
