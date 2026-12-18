@@ -32,6 +32,19 @@ V2 = frozenset({
     RESEARCH + "test_sf308_science_v2.py",
     RESEARCH + "test_sf308_science_v2_custody.py",
 })
+# SF315 rebalance: complete JUnit module timings from CI 50307042119.
+# Move 108.669s A -> B and 103.916s D -> C; retain whole modules.
+REBALANCE_B = frozenset({
+    "tests/integration/persistence/test_sf365_import.py",
+    "tests/integration/persistence/test_sf366_api.py",
+    "tests/integration/persistence/test_migrations.py",
+    "tests/integration/persistence/test_sf367_chart.py",
+})
+REBALANCE_C = frozenset({
+    "tests/unit/research/test_sf296_prospective_guarded.py",
+    "tests/unit/explorer/test_artifact.py",
+    "tests/unit/research/test_sf308_v2_disclosure_e2e.py",
+})
 HEAVY = "tests/unit/research/test_scenario_execution.py"
 PHASES = ("setup", "call", "teardown")
 
@@ -44,6 +57,10 @@ def require(condition, message):
 def partition(nodeid):
     path = nodeid.split("::", 1)[0]
     require(path.startswith("tests/") and path.endswith(".py"), "unexpected test path")
+    if path in REBALANCE_B:
+        return "B"
+    if path in REBALANCE_C:
+        return "C"
     if path.startswith("tests/integration/") or path == HEAVY:
         return "A"
     if path in ECONOMIC:
