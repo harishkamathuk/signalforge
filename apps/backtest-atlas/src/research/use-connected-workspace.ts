@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { connectedTiming } from './connected-timing';
 import { ConnectedFailure, loadConnected, type ConnectedRequest, type ConnectedSnapshot } from './connected-client';
 
 type Result = { request: ConnectedRequest; snapshot: ConnectedSnapshot; failure: null }
@@ -62,6 +63,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
 
   useEffect(() => {
     if (!active) return;
+    const timing = connectedTiming();
     const current = ++generation.current;
     let controller: AbortController | undefined;
     let refreshTimer: number | undefined;
@@ -80,11 +82,11 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
         abort.abort();
         window.clearTimeout(expiry);
         setResult({ request, snapshot: null, failure: new ConnectedFailure('DISCONNECTED') });
-      }, 15000);
+      }, timing.requestDeadlineMs);
       try {
         const snapshot = await loadConnected(request, abort.signal);
         if (generation.current !== current || abort.signal.aborted) return;
-        const remaining = 15000 - (performance.now() - started);
+        const remaining = timing.evidenceLeaseMs - (performance.now() - started);
         if (remaining <= 0) throw new ConnectedFailure('DISCONNECTED');
         // Lock discovery to the single registered alias before revalidation.
         if (request.study === null) {
@@ -101,10 +103,10 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
         });
         expiry = window.setTimeout(() => {
           if (generation.current === current) setResult(null);
-        }, Math.max(0, started + 15000 - performance.now()));
-        // Start renewal at 10s from initiation, not 10s after arrival.
+        }, Math.max(0, started + timing.evidenceLeaseMs - performance.now()));
+        // Start renewal at the selected interval from initiation, not after arrival.
         // Slow successful reads renew immediately without overlapping requests.
-        refreshTimer = window.setTimeout(() => { void run(); }, Math.max(0, started + 10000 - performance.now()));
+        refreshTimer = window.setTimeout(() => { void run(); }, Math.max(0, started + timing.renewalMs - performance.now()));
       } catch (error) {
         if (generation.current !== current || abort.signal.aborted) return;
         window.clearTimeout(expiry);

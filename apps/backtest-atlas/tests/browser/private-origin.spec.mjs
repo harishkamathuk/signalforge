@@ -44,6 +44,9 @@ test('production worker accepts only the configured private gateway origin', asy
     expect(response.headers['cache-control']).toBe('no-store, private');
     expect(response.headers['referrer-policy']).toBe('no-referrer');
     expect(response.body).not.toContain(token);
+    // Control: AUTHENTIC with no server timing opt-in must not carry the LOCAL marker.
+    expect(response.body).not.toContain('data-sf335-local-timing');
+    expect((await gateway(shell + '&timing=owner-private-v1')).status).toBe(403);
     expect(response.body).not.toContain('example-study');
     // The application's ordinary same-origin GET sends no Origin header.
     // Pinned Wrangler rewrites same-host URL-valued headers to its internal
