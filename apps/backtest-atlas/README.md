@@ -85,10 +85,14 @@ Checkpoint A covers v1 categorical evidence. The v2 chart extension is described
 - Transport readiness is not evidence readiness. The connected view uses no
   fixture query cache; each selection/filter/page/revalidation calls the API.
   A 15-second active-browser lease starts at request initiation; revalidation
-  occurs within that lease, on focus and on reconnect. An unattended browser
-  invalidation probe and controlled-clock hook tests cover automatic refresh,
-  expiry, timeout and obsolete responses. Denial, hide, disconnect
-  and superseded requests clear affected data. Previously delivered pixels and
+  starts at 10 seconds from initiation (immediately after slower successful
+  reads), on focus and on reconnect. During automatic same-selection renewal,
+  already validated evidence remains visible only within its original lease.
+  A successfully validated replacement is installed atomically; an unchanged
+  chart retains its interaction state. Explicit revalidation, focus, selection
+  changes, expiry, denial, hide and disconnect clear affected data. An
+  unattended browser invalidation probe and controlled-clock tests exercise
+  refresh, expiry, timeout and obsolete responses. Previously delivered pixels and
   suspended browser memory cannot be retroactively revoked. Multi-request views
   are not a database transaction; each API call validates its own snapshot.
 
