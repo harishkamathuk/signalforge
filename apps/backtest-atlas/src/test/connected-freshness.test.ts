@@ -55,6 +55,7 @@ beforeEach(() => {
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
   vi.mocked(loadConnected).mockReset();
+  document.documentElement.removeAttribute('data-sf335-local-timing');
 });
 
 afterEach(() => {
@@ -215,4 +216,85 @@ it('selection change cancels an automatic renewal and never restores its old cha
   expect(result.current.snapshot).toBe(second);
   await act(async () => { held.release(); await held.promise; });
   expect(result.current.snapshot).toBe(second);
+});
+
+describe('SF391 owner-private LOCAL timing exception', () => {
+  beforeEach(() => {
+    document.documentElement.setAttribute('data-sf335-local-timing', 'owner-private-v1');
+  });
+
+  it('accepts retrieval after 15 seconds and begins automatic renewal only at 60 minutes', async () => {
+    const held = heldResponse();
+    const load = vi.mocked(loadConnected).mockReturnValueOnce(held.promise);
+    const { result } = renderHook(() => useConnectedWorkspace(request));
+    await advance(20_000);
+    expect(result.current.snapshot).toBeNull();
+    expect(load.mock.calls[0]?.[1].aborted).toBe(false);
+    await act(async () => { held.release(); await held.promise; });
+    expect(result.current.snapshot).toBe(snapshot);
+    await advance(3_579_999);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(result.current.snapshot).toBe(snapshot);
+    await advance(1);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts at the independent 120-second deadline and ignores late results', async () => {
+    const held = heldResponse();
+    const load = vi.mocked(loadConnected).mockReturnValueOnce(held.promise);
+    const { result } = renderHook(() => useConnectedWorkspace(request));
+    await advance(119_999);
+    expect(load.mock.calls[0]?.[1].aborted).toBe(false);
+    await advance(1);
+    expect(load.mock.calls[0]?.[1].aborted).toBe(true);
+    expect(result.current.failure?.code).toBe('DISCONNECTED');
+    await act(async () => { held.release(); await held.promise; });
+    expect(result.current.snapshot).toBeNull();
+  });
+
+  it('expires the previous evidence at 65 minutes independently of pending renewal', async () => {
+    const pending = heldResponse();
+    const load = vi.mocked(loadConnected)
+      .mockResolvedValueOnce(snapshot).mockReturnValueOnce(pending.promise);
+    const { result } = renderHook(() => useConnectedWorkspace(request));
+    await advance(0);
+    await advance(3_600_000);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(result.current.snapshot).toBe(snapshot);
+    await advance(299_999);
+    expect(result.current.snapshot).toBe(snapshot);
+    await advance(1);
+    expect(result.current.snapshot).toBeNull();
+  });
+
+  it('clears on selection supersession and observed denial without resurrecting late results', async () => {
+    const held = heldResponse();
+    const load = vi.mocked(loadConnected)
+      .mockResolvedValueOnce(snapshot).mockReturnValueOnce(held.promise)
+      .mockRejectedValueOnce(new ConnectedFailure('EVIDENCE_UNAVAILABLE', true));
+    const { result } = renderHook(() => useConnectedWorkspace(request));
+    await advance(0);
+    await advance(3_600_000);
+    expect(result.current.snapshot).toBe(snapshot);
+    act(() => result.current.change({ ...request, decision: '2026-01-01T00:05:00+00:00' }));
+    await advance(0);
+    expect(load.mock.calls[1]?.[1].aborted).toBe(true);
+    expect(result.current.snapshot).toBeNull();
+    expect(result.current.failure?.code).toBe('EVIDENCE_UNAVAILABLE');
+    await act(async () => { held.release(); await held.promise; });
+    expect(result.current.snapshot).toBeNull();
+  });
+
+  it('rejects arbitrary browser timing markers and restores 10s/15s defaults', async () => {
+    document.documentElement.setAttribute('data-sf335-local-timing', '120000');
+    const held = heldResponse();
+    const load = vi.mocked(loadConnected)
+      .mockResolvedValueOnce(snapshot).mockReturnValueOnce(held.promise);
+    const { result } = renderHook(() => useConnectedWorkspace(request));
+    await advance(0);
+    await advance(10_000);
+    expect(load).toHaveBeenCalledTimes(2);
+    await advance(5_000);
+    expect(result.current.snapshot).toBeNull();
+  });
 });
