@@ -7,9 +7,14 @@ closed binding. This module cannot authorise original research source access.
 from __future__ import annotations
 
 import hashlib
+import resource
+import signal
+import threading
+import time
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -17,6 +22,8 @@ from functools import partial
 from typing import Literal
 
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, Candle
+from signalforge.explorer.diagnostics import AdmissionAbort, Category, OperationalFailure
+from signalforge.explorer.private_io import ReadBudget
 
 _SCHEMA = "sf367-boundary-is-source-admission-v1"
 _VERSION = "sf367-selective-json-v1"
@@ -405,6 +412,66 @@ def project_boundary_parent(
         return BoundaryProjection(candles, semantic, lineage, observed_resource_bytes)
     except Exception:
         raise AdapterUnavailable() from None
+
+
+
+@contextmanager
+def boundary_resources(
+    budget: ReadBudget, *, wall_seconds: int = 600, cpu_seconds: int = 600,
+    address_bytes: int = 4 * 1024**3,
+) -> Iterator[Callable[[], None]]:
+    """One dedicated LOCAL main-thread admission scope, shared across all parents.
+
+    Reuse the existing admission signal and read-budget conventions. No nested
+    timers or concurrent work are permitted in this process-wide scope.
+    """
+    if (threading.current_thread() is not threading.main_thread()
+            or threading.active_count() != 1
+            or signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0)
+            or not 0 < wall_seconds <= 600 or not 0 < cpu_seconds <= 600
+            or not 0 < address_bytes <= 4 * 1024**3
+            or not 0 < budget.remaining_bytes <= 2 * 1024**3
+            or not 0 < budget.max_component_bytes <= 512 * 1024**2
+            or not 0 < budget.remaining_reads <= 200_000):
+        raise AdapterUnavailable()
+    old_as = resource.getrlimit(resource.RLIMIT_AS)
+    old_cpu = resource.getrlimit(resource.RLIMIT_CPU)
+    old_handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGALRM, signal.SIGXCPU)}
+    wall_start, cpu_start = time.monotonic(), time.process_time()
+
+    def check() -> None:
+        if time.monotonic() - wall_start >= wall_seconds:
+            raise AdmissionAbort(Category.ADMISSION_TIMEOUT)
+        if time.process_time() - cpu_start >= cpu_seconds:
+            raise AdmissionAbort(Category.RESOURCE_EXHAUSTED)
+
+    def interrupt(signum: int, frame: object) -> None:
+        raise AdmissionAbort(Category.ADMISSION_TIMEOUT if signum == signal.SIGALRM
+                             else Category.RESOURCE_EXHAUSTED)
+
+    def tighter(old: int, requested: int) -> int:
+        return requested if old == resource.RLIM_INFINITY else min(old, requested)
+
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (tighter(old_as[0], address_bytes), old_as[1]))
+        cpu_limit = int(cpu_start) + cpu_seconds + 1
+        resource.setrlimit(resource.RLIMIT_CPU, (tighter(old_cpu[0], cpu_limit), old_cpu[1]))
+        for sig in old_handlers:
+            signal.signal(sig, interrupt)
+        signal.setitimer(signal.ITIMER_REAL, wall_seconds)
+        check()
+        yield check
+        check()
+    except AdmissionAbort as exc:
+        raise OperationalFailure(exc.category) from None
+    except MemoryError:
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        resource.setrlimit(resource.RLIMIT_AS, old_as)
+        resource.setrlimit(resource.RLIMIT_CPU, old_cpu)
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
 
 
 def admit_boundary_parent(
