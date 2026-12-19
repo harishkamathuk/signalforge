@@ -196,3 +196,26 @@ def test_unknown_size_policy_and_invalid_utf8_outside_is_denied():
     bad_utf8 = _raw(start, end).replace(b"OOS_SENTINEL", b"\xff")
     with pytest.raises(AdapterUnavailable):
         _project(bad_utf8, start, end)
+
+
+def test_declared_interval_exceeds_record_limit_before_scanning(monkeypatch):
+    from signalforge.explorer import boundary_source as module
+
+    start = IS_END - timedelta(minutes=1)
+    end = IS_END + timedelta(days=365)
+    raw = b'{"success":true,"result":[]}'
+    def forbidden(*args, **kwargs):
+        pytest.fail("oversized interval reached scanner")
+    monkeypatch.setattr(module._Scanner, "rows", forbidden)
+    with pytest.raises(AdapterUnavailable):
+        _project(raw, start, end, max_records=10)
+
+
+@pytest.mark.parametrize("token", [b"true", b"false", b"null", b"[]", b"{}"])
+def test_excluded_invalid_token_type_denied_before_economic_conversion(token):
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    raw = _raw(start, end, timestamp_last=True).replace(b'"OOS_SENTINEL"', token)
+    calls = []
+    with pytest.raises(AdapterUnavailable):
+        _project(raw, start, end, on_economic_decode=calls.append)
+    assert calls == []
