@@ -2,13 +2,19 @@
 
 import hashlib
 import json
+import resource
+import time
 from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
 from signalforge.explorer.boundary_private_io import ApprovedObservedReader, ObservedSizeRef
-from signalforge.explorer.boundary_source import BoundaryBinding, admit_boundary_parent
+from signalforge.explorer.boundary_source import (
+    BoundaryBinding,
+    admit_boundary_parent,
+    boundary_resources,
+)
 from signalforge.explorer.contracts import IS_END, AdapterUnavailable
 from signalforge.explorer.diagnostics import OperationalFailure
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
@@ -107,9 +113,10 @@ def test_fictional_file_to_is_projection_under_both_size_policies(tmp_path):
     observed = ApprovedObservedReader(
         root, (ObservedSizeRef("chunk.json", digest),),
         _budget(len(raw)), check=lambda: None)
-    via_b = admit_boundary_parent(
-        observed, "chunk.json", binding, allow_volume=True,
-        authority_check=lambda: None)
+    with boundary_resources(observed._budget) as check:
+        via_b = admit_boundary_parent(
+            observed, "chunk.json", binding, allow_volume=True,
+            authority_check=check)
     assert len(via_b.candles) == 1
     assert via_b.candles[0].open == "100.000"
     assert via_b.candles[0].volume == 5
@@ -119,9 +126,10 @@ def test_fictional_file_to_is_projection_under_both_size_policies(tmp_path):
     pinned = ApprovedReader(
         root, (PinnedFileRef("chunk.json", digest, len(raw)),),
         _budget(len(raw)))
-    via_a = admit_boundary_parent(
-        pinned, "chunk.json", historical, allow_volume=True,
-        authority_check=lambda: None)
+    with boundary_resources(pinned._budget) as check:
+        via_a = admit_boundary_parent(
+            pinned, "chunk.json", historical, allow_volume=True,
+            authority_check=check)
     assert via_a.candles == via_b.candles
     assert via_a.is_semantic_sha256 == via_b.is_semantic_sha256
     with pytest.raises(AdapterUnavailable):
@@ -146,3 +154,28 @@ def test_eof_probe_reserved_before_payload_read(tmp_path):
     reader = ApprovedObservedReader(root, (ref,), budget, check=lambda: None)
     assert reader.read_observed("chunk") == (raw, len(raw))
     assert budget.remaining_bytes == 0
+
+
+def test_composed_scope_limits_and_restoration():
+    before = resource.getrlimit(resource.RLIMIT_AS)
+    budget = ReadBudget(100, 2, 100)
+    with boundary_resources(budget, address_bytes=4 * 1024**3) as check:
+        assert resource.getrlimit(resource.RLIMIT_AS)[0] <= 4 * 1024**3
+        budget.debit(60)
+        with pytest.raises(OperationalFailure):
+            budget.debit(60)
+        check()
+    assert resource.getrlimit(resource.RLIMIT_AS) == before
+
+
+def test_wall_timeout_interrupts_operation():
+    with pytest.raises(OperationalFailure):
+        with boundary_resources(ReadBudget(100, 2, 100), wall_seconds=1):
+            time.sleep(2)
+
+
+def test_cpu_timeout_interrupts_operation():
+    with pytest.raises(OperationalFailure):
+        with boundary_resources(ReadBudget(100, 2, 100), cpu_seconds=1) as check:
+            while True:
+                check()
