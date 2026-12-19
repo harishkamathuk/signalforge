@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from signalforge.explorer.contracts import AdapterUnavailable
+from signalforge.explorer.diagnostics import Category, OperationalFailure
 from signalforge.explorer.private_io import ApprovedReader, ReadBudget
 
 
@@ -53,7 +54,7 @@ class ApprovedObservedReader(ApprovedReader):
                     parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                     dir_fd=directory_fd,
                 )
-                with os.fdopen(file_fd, "rb") as stream:
+                with os.fdopen(file_fd, "rb", buffering=0) as stream:
                     before = os.fstat(stream.fileno())
                     if (not stat.S_ISREG(before.st_mode)
                             or before.st_uid != os.getuid()
@@ -63,6 +64,9 @@ class ApprovedObservedReader(ApprovedReader):
                     size = before.st_size
                     # This observed length is a budget input, never a historical pin.
                     self._budget.debit(size)
+                    if self._budget.remaining_bytes < 1:
+                        raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
+                    self._budget.remaining_bytes -= 1
                     self._check()
                     payload = bytearray()
                     digest = hashlib.sha256()
