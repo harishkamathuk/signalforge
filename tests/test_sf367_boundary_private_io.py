@@ -128,3 +128,21 @@ def test_fictional_file_to_is_projection_under_both_size_policies(tmp_path):
         admit_boundary_parent(
             observed, "chunk.json", historical, allow_volume=True,
             authority_check=lambda: None)
+
+
+def test_eof_probe_reserved_before_payload_read(tmp_path):
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    raw = b"fictional"
+    source = root / "chunk"
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    ref = ObservedSizeRef("chunk", hashlib.sha256(raw).hexdigest())
+    exhausted = ReadBudget(len(raw), 1, len(raw))
+    reader = ApprovedObservedReader(root, (ref,), exhausted, check=lambda: None)
+    with pytest.raises(OperationalFailure):
+        reader.read_observed("chunk")
+    budget = ReadBudget(len(raw) + 1, 1, len(raw))
+    reader = ApprovedObservedReader(root, (ref,), budget, check=lambda: None)
+    assert reader.read_observed("chunk") == (raw, len(raw))
+    assert budget.remaining_bytes == 0
