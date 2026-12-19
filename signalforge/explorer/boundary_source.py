@@ -415,6 +415,9 @@ def project_boundary_parent(
 
 
 
+_active_budget: ReadBudget | None = None
+
+
 @contextmanager
 def boundary_resources(
     budget: ReadBudget, *, wall_seconds: int = 600, cpu_seconds: int = 600,
@@ -425,7 +428,9 @@ def boundary_resources(
     Reuse the existing admission signal and read-budget conventions. No nested
     timers or concurrent work are permitted in this process-wide scope.
     """
-    if (threading.current_thread() is not threading.main_thread()
+    global _active_budget
+    if (_active_budget is not None
+            or threading.current_thread() is not threading.main_thread()
             or threading.active_count() != 1
             or signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0)
             or not 0 < wall_seconds <= 600 or not 0 < cpu_seconds <= 600
@@ -460,6 +465,7 @@ def boundary_resources(
             signal.signal(sig, interrupt)
         signal.setitimer(signal.ITIMER_REAL, wall_seconds)
         check()
+        _active_budget = budget
         yield check
         check()
     except AdmissionAbort as exc:
@@ -467,6 +473,7 @@ def boundary_resources(
     except MemoryError:
         raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
     finally:
+        _active_budget = None
         signal.setitimer(signal.ITIMER_REAL, 0)
         resource.setrlimit(resource.RLIMIT_AS, old_as)
         resource.setrlimit(resource.RLIMIT_CPU, old_cpu)
@@ -484,6 +491,9 @@ def admit_boundary_parent(
     from signalforge.explorer.private_io import ApprovedReader
 
     try:
+        if (not isinstance(reader, ApprovedReader) or _active_budget is None
+                or reader._budget is not _active_budget):
+            raise AdapterUnavailable()
         binding.validate()
         authority_check()
         if binding.size_policy == "PINNED_HISTORICAL":
@@ -493,6 +503,9 @@ def admit_boundary_parent(
             if (ref is None or ref.sha256 != binding.parent_raw_sha256
                     or ref.size_bytes != binding.parent_historical_size):
                 raise AdapterUnavailable()
+            if reader._budget.remaining_bytes <= ref.size_bytes:
+                raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
+            reader._budget.remaining_bytes -= 1
             raw = reader.read(relative_path)
             observed = len(raw)
         else:
