@@ -1,0 +1,181 @@
+"""Fictional branch-B descriptor checks and unchanged v1 approved-reader tests."""
+
+import hashlib
+import json
+import resource
+import time
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from signalforge.explorer.boundary_private_io import ApprovedObservedReader, ObservedSizeRef
+from signalforge.explorer.boundary_source import (
+    BoundaryBinding,
+    admit_boundary_parent,
+    boundary_resources,
+)
+from signalforge.explorer.contracts import IS_END, AdapterUnavailable
+from signalforge.explorer.diagnostics import OperationalFailure
+from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
+
+
+def _budget(length: int) -> ReadBudget:
+    return ReadBudget(remaining_bytes=length * 2, remaining_reads=2,
+                      max_component_bytes=length * 2)
+
+
+def test_observed_size_not_historical_and_v1_reader_remains_unchanged(tmp_path):
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    source = root / "fictional.json"
+    content = b'{"success":true,"result":[]}'
+    source.write_bytes(content)
+    source.chmod(0o600)
+    digest = hashlib.sha256(content).hexdigest()
+    observed = ApprovedObservedReader(
+        root, (ObservedSizeRef("fictional.json", digest),),
+        _budget(len(content)), check=lambda: None)
+    assert observed.read_observed("fictional.json") == (content, len(content))
+    original = ApprovedReader(
+        root, (PinnedFileRef("fictional.json", digest, len(content)),),
+        _budget(len(content)))
+    assert original.read("fictional.json") == content
+
+
+def test_observed_reader_digest_and_limits_fail_closed(tmp_path):
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    content = b"fictional only"
+    source = root / "fictional.json"
+    source.write_bytes(content)
+    source.chmod(0o600)
+    bad = ApprovedObservedReader(
+        root, (ObservedSizeRef("fictional.json", "0" * 64),),
+        _budget(len(content)), check=lambda: None)
+    with pytest.raises(AdapterUnavailable):
+        bad.read_observed("fictional.json")
+    good = ApprovedObservedReader(
+        root, (ObservedSizeRef("fictional.json", hashlib.sha256(content).hexdigest()),),
+        ReadBudget(1, 1, len(content) * 2), check=lambda: None)
+    with pytest.raises(OperationalFailure):
+        good.read_observed("fictional.json")
+
+
+def test_symlink_unlisted_path_and_invalid_digest_reference_denied(tmp_path):
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    real = root / "real"
+    real.write_bytes(b"fictional")
+    real.chmod(0o600)
+    (root / "alias").symlink_to("real")
+    digest = hashlib.sha256(b"fictional").hexdigest()
+    observed = ApprovedObservedReader(
+        root, (ObservedSizeRef("alias", digest),), _budget(100),
+        check=lambda: None)
+    with pytest.raises(AdapterUnavailable):
+        observed.read_observed("alias")
+    with pytest.raises(AdapterUnavailable):
+        observed.read_observed("real")
+    with pytest.raises(AdapterUnavailable):
+        ApprovedObservedReader(
+            root, (ObservedSizeRef("real", "not-a-sha"),),
+            _budget(100), check=lambda: None)
+
+
+def test_fictional_file_to_is_projection_under_both_size_policies(tmp_path):
+    """Prove the exact internal reader-to-projector route without authentic data."""
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    rows = [
+        {"time": int(at.timestamp()),
+         "open": "100.000" if at < IS_END else "NOT_AN_OOS_PRICE",
+         "high": "100.000" if at < IS_END else "NOT_AN_OOS_PRICE",
+         "low": "100.000" if at < IS_END else "NOT_AN_OOS_PRICE",
+         "close": "100.000" if at < IS_END else "NOT_AN_OOS_PRICE",
+         "volume": "5"}
+        for at in (start, IS_END)
+    ]
+    raw = json.dumps({"success": True, "result": rows}).encode()
+    source = root / "chunk.json"
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    digest = hashlib.sha256(raw).hexdigest()
+    binding = BoundaryBinding(
+        schema="sf367-boundary-is-source-admission-v1",
+        study_identity_sha256="1" * 64, qualification_sha256="2" * 64,
+        authority_sha256="3" * 64, evidence_manifest_sha256="4" * 64,
+        independent_audit_sha256="5" * 64, diagnostic_sha256="6" * 64,
+        parent_raw_sha256=digest, chunk_identity="fictional-chunk",
+        chunk_start=start, chunk_end=end, size_policy="OBSERVED_RESOURCE_ONLY",
+    )
+    observed = ApprovedObservedReader(
+        root, (ObservedSizeRef("chunk.json", digest),),
+        _budget(len(raw)), check=lambda: None)
+    with boundary_resources(observed._budget) as check:
+        via_b = admit_boundary_parent(
+            observed, "chunk.json", binding, allow_volume=True,
+            authority_check=check)
+    assert len(via_b.candles) == 1
+    assert via_b.candles[0].open == "100.000"
+    assert via_b.candles[0].volume == 5
+
+    historical = replace(
+        binding, size_policy="PINNED_HISTORICAL", parent_historical_size=len(raw))
+    pinned = ApprovedReader(
+        root, (PinnedFileRef("chunk.json", digest, len(raw)),),
+        _budget(len(raw)))
+    with boundary_resources(pinned._budget) as check:
+        via_a = admit_boundary_parent(
+            pinned, "chunk.json", historical, allow_volume=True,
+            authority_check=check)
+    assert via_a.candles == via_b.candles
+    assert via_a.is_semantic_sha256 == via_b.is_semantic_sha256
+    with pytest.raises(AdapterUnavailable):
+        admit_boundary_parent(
+            observed, "chunk.json", historical, allow_volume=True,
+            authority_check=lambda: None)
+
+
+def test_eof_probe_reserved_before_payload_read(tmp_path):
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    raw = b"fictional"
+    source = root / "chunk"
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    ref = ObservedSizeRef("chunk", hashlib.sha256(raw).hexdigest())
+    exhausted = ReadBudget(len(raw), 1, len(raw))
+    reader = ApprovedObservedReader(root, (ref,), exhausted, check=lambda: None)
+    with pytest.raises(OperationalFailure):
+        reader.read_observed("chunk")
+    budget = ReadBudget(len(raw) + 1, 1, len(raw))
+    reader = ApprovedObservedReader(root, (ref,), budget, check=lambda: None)
+    assert reader.read_observed("chunk") == (raw, len(raw))
+    assert budget.remaining_bytes == 0
+
+
+def test_composed_scope_limits_and_restoration():
+    before = resource.getrlimit(resource.RLIMIT_AS)
+    budget = ReadBudget(100, 2, 100)
+    with boundary_resources(budget, address_bytes=4 * 1024**3) as check:
+        assert resource.getrlimit(resource.RLIMIT_AS)[0] <= 4 * 1024**3
+        budget.debit(60)
+        with pytest.raises(OperationalFailure):
+            budget.debit(60)
+        check()
+    assert resource.getrlimit(resource.RLIMIT_AS) == before
+
+
+def test_wall_timeout_interrupts_operation():
+    with pytest.raises(OperationalFailure):
+        with boundary_resources(ReadBudget(100, 2, 100), wall_seconds=1):
+            time.sleep(2)
+
+
+def test_cpu_timeout_interrupts_operation():
+    with pytest.raises(OperationalFailure):
+        with boundary_resources(ReadBudget(100, 2, 100), cpu_seconds=1) as check:
+            while True:
+                check()
