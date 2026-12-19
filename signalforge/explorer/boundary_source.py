@@ -223,7 +223,10 @@ class _Scanner:
 
     def field(self, target: dict[str, tuple[int, int]], name: str) -> None:
         """Capture one field without loop-state closure."""
-        target[name] = self.scalar()
+        span = self.scalar()
+        if name != "time" and self.raw[span[0]] not in b'"-0123456789':
+            raise AdapterUnavailable()
+        target[name] = span
 
     def rows(self, callback: Callable[[dict[str, tuple[int, int]]], None]) -> None:
         self.consume(91)
@@ -313,6 +316,10 @@ def project_boundary_parent(
         if (left >= right or (right - left) % timedelta(minutes=1)
                 or (binding.chunk_end - binding.chunk_start) % timedelta(minutes=1)):
             raise AdapterUnavailable()
+        parent_count = (binding.chunk_end - binding.chunk_start) // timedelta(minutes=1)
+        is_count = (right - left) // timedelta(minutes=1)
+        if not 0 < is_count <= parent_count <= max_records:
+            raise AdapterUnavailable()
         seen: set[int] = set()
         selected_fields: dict[int, dict[str, tuple[int, int]]] = {}
         scanner = _Scanner(raw, max_token=max_token_bytes, max_records=max_records)
@@ -349,10 +356,8 @@ def project_boundary_parent(
         scanner.whitespace()
         if scanner.at != len(raw) or fields_seen != {"success", "result"}:
             raise AdapterUnavailable()
-        parent_minutes = set(range(int(binding.chunk_start.timestamp()),
-                                   int(binding.chunk_end.timestamp()), 60))
-        is_minutes = set(range(int(left.timestamp()), int(right.timestamp()), 60))
-        if seen != parent_minutes or set(selected_fields) != is_minutes:
+        # Unique aligned timestamps within the interval plus cardinality prove completeness.
+        if len(seen) != parent_count or len(selected_fields) != is_count:
             raise AdapterUnavailable()
         # No selected economic fields are decoded before all structural and
         # timestamp-completeness checks have succeeded.
