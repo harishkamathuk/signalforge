@@ -7,12 +7,12 @@ closed binding. This module cannot authorise original research source access.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import resource
 import signal
 import threading
 import time
-import json
-import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
