@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mmap
 import re
 import resource
 import signal
@@ -23,7 +24,7 @@ from typing import Literal
 
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, Candle
 from signalforge.explorer.diagnostics import AdmissionAbort, Category, OperationalFailure
-from signalforge.explorer.private_io import ReadBudget
+from signalforge.explorer.private_io import ReadBudget, TrustedLocalReadMeter
 
 _SCHEMA = "sf367-boundary-is-source-admission-v1"
 _VERSION = "sf367-selective-json-v1"
@@ -123,7 +124,7 @@ def _advance_utf8(raw: bytes, offset: int) -> int:
 class _Scanner:
     """Finite JSON scalar scanner; excludes all economic object deserialisation."""
 
-    def __init__(self, raw: bytes, *, max_token: int, max_records: int) -> None:
+    def __init__(self, raw: bytes | mmap.mmap, *, max_token: int, max_records: int) -> None:
         self.raw = raw
         self.at = 0
         self.max_token = max_token
@@ -184,7 +185,7 @@ class _Scanner:
             self.at = match.end()
         else:
             length = next((len(v) for v in (b"true", b"false", b"null")
-                           if self.raw.startswith(v, start)), None)
+                           if self.raw[start:start + len(v)] == v), None)
             if length is None:
                 raise AdapterUnavailable()
             self.at += length
@@ -290,7 +291,7 @@ def _decode_is(raw: bytes, span: tuple[int, int], *, volume: bool) -> tuple[Deci
 
 
 def project_boundary_parent(
-    raw: bytes, binding: BoundaryBinding, *,
+    raw: bytes | mmap.mmap, binding: BoundaryBinding, *,
     observed_resource_bytes: int,
     allow_volume: bool,
     authority_check: Callable[[], None],
@@ -309,9 +310,10 @@ def project_boundary_parent(
     """
     try:
         binding.validate()
-        if (type(raw) is not bytes or type(observed_resource_bytes) is not int
+        if (type(raw) not in (bytes, mmap.mmap) or type(observed_resource_bytes) is not int
                 or observed_resource_bytes != len(raw)
-                or not 0 < len(raw) <= 512 * 1024**2
+                or not 0 < len(raw)
+                or (type(raw) is bytes and len(raw) > 512 * 1024**2)
                 or not 1 <= max_token_bytes <= 1024
                 or not 1 <= max_records <= 200_000
                 or type(allow_volume) is not bool):
@@ -418,12 +420,15 @@ def project_boundary_parent(
         })
         authority_check()
         return BoundaryProjection(candles, semantic, lineage, observed_resource_bytes)
+    except OperationalFailure:
+        raise
+    except MemoryError:
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
     except Exception:
         raise AdapterUnavailable() from None
 
 
-
-_active_budget: ReadBudget | None = None
+_active_budget: ReadBudget | TrustedLocalReadMeter | None = None
 
 
 @contextmanager
@@ -488,6 +493,37 @@ def boundary_resources(
         for sig, handler in old_handlers.items():
             signal.signal(sig, handler)
 
+@contextmanager
+def trusted_local_resources(
+    meter: TrustedLocalReadMeter,
+) -> Iterator[Callable[[], None]]:
+    """Owner-approved SF367 only: OS-governed resource use, Ctrl-C cancellation.
+
+    Legacy RLIMIT, signal timers and ReadBudget are unchanged. No concurrent
+    admission is permitted in the trusted LOCAL process.
+    """
+    global _active_budget
+    if (type(meter) is not TrustedLocalReadMeter
+            or _active_budget is not None
+            or threading.current_thread() is not threading.main_thread()
+            or threading.active_count() != 1
+            or signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0)):
+        raise AdapterUnavailable()
+
+    def check() -> None:
+        # Python signal dispatch interrupts the parser at its existing checkpoints.
+        return None
+
+    _active_budget = meter
+    try:
+        yield check
+    except KeyboardInterrupt:
+        raise OperationalFailure(Category.INTERRUPTED) from None
+    except MemoryError:
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
+    finally:
+        _active_budget = None
+
 
 def admit_boundary_parent(
     reader: object, relative_path: str, binding: BoundaryBinding, *,
@@ -523,10 +559,21 @@ def admit_boundary_parent(
             observed_ref = reader._observed_refs.get(relative_path)
             if observed_ref is None or observed_ref.sha256 != binding.parent_raw_sha256:
                 raise AdapterUnavailable()
+            if type(reader._budget) is TrustedLocalReadMeter:
+                with reader.mapped_observed(relative_path) as (raw, observed):
+                    return project_boundary_parent(
+                        raw, binding, observed_resource_bytes=observed,
+                        allow_volume=allow_volume, authority_check=authority_check,
+                        resource_check=resource_check,
+                        on_economic_decode=on_economic_decode)
             raw, observed = reader.read_observed(relative_path)
         return project_boundary_parent(
             raw, binding, observed_resource_bytes=observed,
             allow_volume=allow_volume, authority_check=authority_check,
             resource_check=resource_check, on_economic_decode=on_economic_decode)
+    except OperationalFailure:
+        raise
+    except MemoryError:
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
     except Exception:
         raise AdapterUnavailable() from None
