@@ -1,9 +1,12 @@
 """Fictional branch-B descriptor checks and unchanged v1 approved-reader tests."""
 
+import errno
 import hashlib
 import json
 import os
 import resource
+import subprocess
+import sys
 import time
 from dataclasses import replace
 from datetime import timedelta
@@ -420,3 +423,65 @@ def test_more_than_44_actual_saved_evidence_reads_then_boundary_admission(tmp_pa
     assert decoded == ["open", "high", "low", "close", "volume"]
     assert meter.reads == 46
     assert meter.bytes_read == 45 * len(b"fictional-saved") + len(raw)
+
+
+def test_sealed_snapshot_survives_truncation_in_isolated_process(tmp_path):
+    """A regression to source-backed mmap must fail in a child, never kill pytest."""
+    script = r"""
+import hashlib
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from signalforge.explorer.boundary_private_io import ApprovedObservedReader, ObservedSizeRef
+from signalforge.explorer.private_io import TrustedLocalReadMeter
+with TemporaryDirectory() as temp:
+    root = Path(temp)
+    root.chmod(0o700)
+    source = root / 'parent'
+    payload = b'PRIVATE_FICTIONAL_ONLY' * 16384
+    source.write_bytes(payload)
+    source.chmod(0o600)
+    digest = hashlib.sha256(payload).hexdigest()
+    meter = TrustedLocalReadMeter()
+    reader = ApprovedObservedReader(root, (ObservedSizeRef('parent', digest),),
+                                    meter, check=lambda: None)
+    with reader.mapped_observed('parent') as (frozen, observed):
+        os.truncate(source, 0)
+        assert observed == len(payload)
+        assert hashlib.sha256(frozen).hexdigest() == digest
+print('SEALED_SNAPSHOT_OK')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path, text=True, capture_output=True, check=False,
+    )
+    assert result.returncode == 0, "isolated snapshot regression"
+    assert result.stdout.strip() == "SEALED_SNAPSHOT_OK"
+
+
+def test_snapshot_allocation_failure_is_operational_not_scientific(tmp_path):
+    from unittest.mock import patch
+
+    from signalforge.explorer.diagnostics import Category
+
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    source = root / "parent"
+    source.write_bytes(b"fictional")
+    source.chmod(0o600)
+    raw_sha = hashlib.sha256(b"fictional").hexdigest()
+    meter = TrustedLocalReadMeter()
+    reader = ApprovedObservedReader(
+        root, (ObservedSizeRef("parent", raw_sha),), meter, check=lambda: None,
+    )
+    with patch(
+        "signalforge.explorer.boundary_private_io.os.memfd_create",
+        side_effect=OSError(errno.ENOSPC, "fictional pressure"),
+    ):
+        with trusted_local_resources(meter):
+            with pytest.raises(OperationalFailure) as failure:
+                with reader.mapped_observed("parent"):
+                    pytest.fail("resource failure admitted")
+    assert failure.value.category == Category.RESOURCE_EXHAUSTED
+    assert meter.reads == 1
+    assert meter.parent_bytes_read == 0
