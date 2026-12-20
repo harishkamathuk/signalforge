@@ -38,6 +38,24 @@ class ReadBudget:
         self.remaining_reads -= 1
 
 
+@dataclass
+class TrustedLocalReadMeter:
+    """Measure authorised owner-private LOCAL reads without legacy quotas.
+
+    This is not source or scientific authority. Only SF367 representative
+    admission may select it; ordinary ReadBudget callers remain unchanged.
+    """
+
+    bytes_read: int = 0
+    reads: int = 0
+
+    def debit(self, size: int) -> None:
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.bytes_read += size
+        self.reads += 1
+
+
 class ApprovedReader:
     """Read only pinned resources; exact membership/marker checks are separate.
 
