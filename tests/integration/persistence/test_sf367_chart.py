@@ -1174,7 +1174,7 @@ def test_sf367_representative_boundary_to_database_and_api(
         # Lose real database qualification at each critical admission boundary.
         # Roll back the fictional invalidation; no economic decode or registration
         # may occur after either loss (including after structural classification).
-        read_observed = representative.ApprovedObservedReader.read_observed
+        mapped_observed = representative.ApprovedObservedReader.mapped_observed
         scan_rows = boundary_source._Scanner.rows
 
         def assert_authority_loss(checkpoint):
@@ -1187,10 +1187,11 @@ def test_sf367_representative_boundary_to_database_and_api(
                             qualifications.c.qualification_id == qid,
                         ).values(valid=False))
 
+                    @contextmanager
                     def lose_after_read(reader, path):
-                        result = read_observed(reader, path)
-                        revoke()
-                        return result
+                        with mapped_observed(reader, path) as result:
+                            revoke()
+                            yield result
 
                     def lose_after_structure(scanner, callback):
                         scan_rows(scanner, callback)
@@ -1202,7 +1203,7 @@ def test_sf367_representative_boundary_to_database_and_api(
                     patch.setattr(boundary_source, "_decode_is", unexpected_decode)
                     if checkpoint == "after_read":
                         patch.setattr(representative.ApprovedObservedReader,
-                                      "read_observed", lose_after_read)
+                                      "mapped_observed", lose_after_read)
                     else:
                         patch.setattr(boundary_source._Scanner, "rows", lose_after_structure)
                     representative.create_representative(conn, store, "case", **args)
