@@ -60,6 +60,16 @@ class TrustedLocalReadMeter:
         self.bytes_read += size
         self.reads += 1
 
+    def begin_saved(self) -> None:
+        """Count one pinned saved-evidence read attempt."""
+        self.reads += 1
+
+    def saved_chunk(self, size: int) -> None:
+        """Count only bytes consumed from the accepted saved-evidence file."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.bytes_read += size
+
     def begin_parent(self) -> None:
         """Count one physical parent open, including failed attempts."""
         self.reads += 1
@@ -194,7 +204,11 @@ class ApprovedReader:
         if ref is None:
             raise AdapterUnavailable()
         parts = self._parts(relative_path)
-        self._budget.debit(ref.size_bytes)
+        meter = self._budget
+        if isinstance(meter, TrustedLocalReadMeter):
+            meter.begin_saved()
+        else:
+            meter.debit(ref.size_bytes)
         try:
             fd = self._open_dir(parts[:-1])
             try:
@@ -215,6 +229,8 @@ class ApprovedReader:
                         block = stream.read(min(remaining, 1024**2))
                         if not block:
                             raise AdapterUnavailable()
+                        if isinstance(meter, TrustedLocalReadMeter):
+                            meter.saved_chunk(len(block))
                         buffer.extend(block)
                         remaining -= len(block)
                     self._check()
