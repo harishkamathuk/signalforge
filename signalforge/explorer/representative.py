@@ -1,5 +1,6 @@
 """One additional SF367 decision under the retained study and frozen source proof."""
 
+import sys
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from signalforge.explorer.boundary_private_io import ApprovedObservedReader, Obs
 from signalforge.explorer.boundary_source import (
     BoundaryBinding,
     admit_boundary_parent,
-    boundary_resources,
+    trusted_local_resources,
 )
 from signalforge.explorer.chart_import import (
     admitted_chart,
@@ -25,7 +26,7 @@ from signalforge.explorer.chart_import import (
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, AuthenticView
 from signalforge.explorer.create_artifact import QUALIFICATION, retained_selection
 from signalforge.explorer.inspection_scope import BoundaryLineage, RepresentativeSelection
-from signalforge.explorer.private_io import ReadBudget
+from signalforge.explorer.private_io import ReadBudget, TrustedLocalReadMeter
 from signalforge.explorer.projection import project_approved_decision
 from signalforge.explorer.runtime_identity import require_disjoint
 from signalforge.explorer.saved_evidence import check_anchors
@@ -47,20 +48,24 @@ from signalforge.research.delta_historical_dataset_acquisition import (
 AUTHORITY = "APPROVE_SF367_REPRESENTATIVE_CHART_INTEGRATION_V1"
 
 
-def _metadata(path: Path, budget: ReadBudget, *, original: bool = False,
+def _metadata(path: Path, budget: ReadBudget | TrustedLocalReadMeter, *, original: bool = False,
               modes: frozenset[int] = frozenset({0o600})) -> dict[str, Any]:
     """Read only bounded metadata, charging its bytes to the common budget.
 
     Retained control reports are not original source payloads. The sidecar
     consumes one original file slot. No metadata claims historical byte size.
     """
-    maximum = min(4 * 1024**2, budget.max_component_bytes, budget.remaining_bytes - 1)
-    raw = read_private(path, maximum, modes=modes)
-    if original:
+    if type(budget) is TrustedLocalReadMeter:
+        raw = read_private(path, 4 * 1024**2, modes=modes)
         budget.debit(len(raw))
     else:
-        budget.remaining_bytes -= len(raw)
-    budget.remaining_bytes -= 1
+        maximum = min(4 * 1024**2, budget.max_component_bytes, budget.remaining_bytes - 1)
+        raw = read_private(path, maximum, modes=modes)
+        if original:
+            budget.debit(len(raw))
+        else:
+            budget.remaining_bytes -= len(raw)
+        budget.remaining_bytes -= 1
     value = strict_json(raw)
     if not isinstance(value, dict):
         raise AdapterUnavailable()
@@ -144,8 +149,13 @@ def create_representative(
         raise AdapterUnavailable()
     root_stat = root.stat()
     limits = original.limits
-    budget = ReadBudget(limits.max_total_read_bytes, limits.max_original_file_count,
-                        limits.max_component_bytes)
+    budget = TrustedLocalReadMeter()
+
+    def progress(stage: str) -> None:
+        # Only the owner's interactive LOCAL TTY receives measured input counts.
+        if sys.stderr.isatty():
+            print(f"SF367_LOCAL_{stage} reads={budget.reads} bytes={budget.bytes_read}",
+                  file=sys.stderr, flush=True)
 
     def guard() -> None:
         resource_check()
@@ -155,9 +165,7 @@ def create_representative(
         if (current.st_dev, current.st_ino) != (root_stat.st_dev, root_stat.st_ino):
             raise AdapterUnavailable()
 
-    with boundary_resources(budget, wall_seconds=min(600, limits.wall_seconds),
-                            cpu_seconds=min(600, limits.cpu_seconds),
-                            address_bytes=min(4 * 1024**3, limits.memory_bytes)) as resource_check:
+    with trusted_local_resources(budget) as resource_check:
         guard()
         manifest_sha, parent_sha, semantic_sha = manifest_pin(
             _metadata(diagnostic_report, budget), _metadata(evidence_report, budget),
@@ -190,6 +198,7 @@ def create_representative(
             params={"resolution": "1m", "symbol": SF088_SYMBOL,
                     "start": chunk.provider_start, "end": chunk.provider_end},
         )
+        progress("SOURCE_METADATA")
         provenance: dict[str, object] = {}
         lanes, causes = read_saved_cohort(selection, custody, budget, resource_check, provenance)
         originals = {(v.path, v.profile): v for v in identity.lanes}
@@ -203,6 +212,7 @@ def create_representative(
                     or any(proof.get(k) != v for k, v in prior.items())
                     or proof.get("scenario_run_id") != originals[lane.policy, lane.profile].run_id):
                 raise AdapterUnavailable()
+        progress("SAVED_EVIDENCE")
         binding = BoundaryBinding(
             schema="sf367-boundary-is-source-admission-v1",
             study_identity_sha256=digest(identity.canonical().encode()),
@@ -224,6 +234,7 @@ def create_representative(
             allow_volume=(selection.disclosure.allow_context_volume
                           and selection.candle_binding.volume_unit == "CONTRACT_COUNT"),
         )
+        progress("SOURCE_PROJECTED")
         guard()
         candles = [c for c in projected.candles if begin <= utc(c.bucket_start) < end]
         if len(candles) != (end - begin) // timedelta(minutes=1):
