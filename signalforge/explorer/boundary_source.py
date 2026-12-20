@@ -131,8 +131,11 @@ class _Scanner:
         self.max_records = max_records
 
     def whitespace(self) -> None:
+        start = self.at
         while self.at < len(self.raw) and self.raw[self.at] in _WHITESPACE:
             self.at += 1
+            if self.at - start > self.max_token:
+                raise AdapterUnavailable()
 
     def consume(self, expected: int) -> None:
         self.whitespace()
@@ -179,7 +182,8 @@ class _Scanner:
             else:
                 raise AdapterUnavailable()
         elif token in b"-0123456789":
-            match = _NUMBER.match(self.raw, start)
+            # A malformed giant numeric token must never scan an unbounded map.
+            match = _NUMBER.match(self.raw, start, min(len(self.raw), start + self.max_token + 1))
             if match is None:
                 raise AdapterUnavailable()
             self.at = match.end()
