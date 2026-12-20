@@ -121,11 +121,14 @@ class ApprovedObservedReader(ApprovedReader):
                             or before.st_nlink != 1):
                         raise AdapterUnavailable()
                     size = before.st_size
-                    # This observed length is a budget input, never a historical pin.
-                    self._budget.debit(size)
-                    if self._budget.remaining_bytes < 1:
+                    # Existing bounded branch-B semantics are unchanged.
+                    legacy_budget = self._budget
+                    if not isinstance(legacy_budget, ReadBudget):
+                        raise AdapterUnavailable()
+                    legacy_budget.debit(size)
+                    if legacy_budget.remaining_bytes < 1:
                         raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
-                    self._budget.remaining_bytes -= 1
+                    legacy_budget.remaining_bytes -= 1
                     self._check()
                     payload = bytearray()
                     digest = hashlib.sha256()
