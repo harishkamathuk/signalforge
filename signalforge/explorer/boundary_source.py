@@ -514,7 +514,8 @@ def boundary_resources(
 
 @contextmanager
 def trusted_local_resources(
-    meter: TrustedLocalReadMeter,
+    meter: TrustedLocalReadMeter, *,
+    on_exit: Callable[[], None] | None = None,
 ) -> Iterator[Callable[[], None]]:
     """Owner-approved SF367 only: OS-governed resource use, Ctrl-C cancellation.
 
@@ -542,6 +543,11 @@ def trusted_local_resources(
         raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
     finally:
         _active_budget = None
+        if on_exit is not None:
+            try:
+                on_exit()
+            except (OSError, ValueError):
+                pass  # Never mask the primary fail-closed admission outcome.
 
 
 def admit_boundary_parent(
