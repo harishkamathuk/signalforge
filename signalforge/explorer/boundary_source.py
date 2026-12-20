@@ -294,6 +294,7 @@ def project_boundary_parent(
     observed_resource_bytes: int,
     allow_volume: bool,
     authority_check: Callable[[], None],
+    resource_check: Callable[[], None] | None = None,
     on_economic_decode: Callable[[str], None] | None = None,
     max_token_bytes: int = 1024,
     max_records: int = 200_000,
@@ -302,6 +303,9 @@ def project_boundary_parent(
 
     Trusted LOCAL caller enforces its own CPU, wall, AS and aggregate-read limits.
     No caller may use this function as scientific source/qualification authority.
+    The authority callback runs at admission checkpoints; an optional separate
+    resource callback handles per-record work. Without it, retain the existing
+    callback at every record.
     """
     try:
         binding.validate()
@@ -313,6 +317,7 @@ def project_boundary_parent(
                 or type(allow_volume) is not bool):
             raise AdapterUnavailable()
         authority_check()
+        check_work = authority_check if resource_check is None else resource_check
         if hashlib.sha256(raw).hexdigest() != binding.parent_raw_sha256:
             raise AdapterUnavailable()
         if (binding.size_policy == "PINNED_HISTORICAL"
@@ -332,7 +337,7 @@ def project_boundary_parent(
         scanner = _Scanner(raw, max_token=max_token_bytes, max_records=max_records)
 
         def candle(fields: dict[str, tuple[int, int]]) -> None:
-            authority_check()
+            check_work()
             a, b = fields["time"]
             token = raw[a:b]
             if (not token.isascii() or not token.isdigit()
@@ -368,9 +373,12 @@ def project_boundary_parent(
             raise AdapterUnavailable()
         # No selected economic fields are decoded before all structural and
         # timestamp-completeness checks have succeeded.
+        # Recheck scientific authority after structural classification and before
+        # any economic conversion; per-record resource checks remain inexpensive.
+        authority_check()
         selected: dict[int, Candle] = {}
         for at, fields in sorted(selected_fields.items()):
-            authority_check()
+            check_work()
             values: dict[str, Decimal] = {}
             lexemes: dict[str, str] = {}
             for field in ("open", "high", "low", "close", "volume"):
@@ -484,6 +492,7 @@ def boundary_resources(
 def admit_boundary_parent(
     reader: object, relative_path: str, binding: BoundaryBinding, *,
     allow_volume: bool, authority_check: Callable[[], None],
+    resource_check: Callable[[], None] | None = None,
     on_economic_decode: Callable[[str], None] | None = None,
 ) -> BoundaryProjection:
     """Internal two-policy reader bridge; does not change existing v1 selection."""
@@ -518,6 +527,6 @@ def admit_boundary_parent(
         return project_boundary_parent(
             raw, binding, observed_resource_bytes=observed,
             allow_volume=allow_volume, authority_check=authority_check,
-            on_economic_decode=on_economic_decode)
+            resource_check=resource_check, on_economic_decode=on_economic_decode)
     except Exception:
         raise AdapterUnavailable() from None

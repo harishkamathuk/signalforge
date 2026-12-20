@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, model_validator
 
 from signalforge.explorer.contracts import AdapterUnavailable, AuthenticView, StrictModel
 
@@ -61,8 +61,11 @@ def private_dir(path: Path, *, create: bool = False) -> Path:
     return path
 
 
-def read_private(path: Path, maximum: int) -> bytes:
+def read_private(path: Path, maximum: int, *,
+                 modes: frozenset[int] = frozenset({0o600})) -> bytes:
     """Read bounded private local metadata without aliases, devices or hardlinks."""
+    if not modes or not modes <= {0o600, 0o644}:
+        raise AdapterUnavailable()
     private_dir(path.parent)
     if path.resolve(strict=True) != path:
         raise AdapterUnavailable()
@@ -70,7 +73,7 @@ def read_private(path: Path, maximum: int) -> bytes:
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
-                or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1
+                or stat.S_IMODE(before.st_mode) not in modes or before.st_nlink != 1
                 or not 0 < before.st_size <= maximum):
             raise AdapterUnavailable()
         raw = stream.read(maximum + 1)
@@ -103,7 +106,9 @@ def write_new(path: Path, raw: bytes) -> None:
 class Receipt(StrictModel):
     """Private provenance; inspection-visible data contains none of this metadata."""
 
-    schema_id: Literal["sf335-private-publication-v1"] = Field(alias="schema")
+    schema_id: Literal[
+        "sf335-private-publication-v1", "sf367-representative-publication-v1",
+    ] = Field(alias="schema")
     payload_sha256: Hex
     qualification_sha256: Hex
     selection_sha256: Hex
@@ -111,9 +116,20 @@ class Receipt(StrictModel):
     qualification_reference: Literal[
         "https://github.com/harishkamathuk/signalforge/issues/308#issuecomment-7497171995"
     ]
-    authority: Literal["APPROVE_STANDING_LOCAL_IS_RESEARCH_AND_DEVELOPMENT_AUTHORITY_V1"]
+    authority: Literal[
+        "APPROVE_STANDING_LOCAL_IS_RESEARCH_AND_DEVELOPMENT_AUTHORITY_V1",
+        "APPROVE_SF367_REPRESENTATIVE_CHART_INTEGRATION_V1",
+    ]
     # Closed projection selection and identity are validated by the creator.
     provenance: dict[str, object]
+
+    @model_validator(mode="after")
+    def compatible_authority(self) -> "Receipt":
+        if ((self.schema_id == "sf335-private-publication-v1")
+                != (self.authority ==
+                    "APPROVE_STANDING_LOCAL_IS_RESEARCH_AND_DEVELOPMENT_AUTHORITY_V1")):
+            raise AdapterUnavailable()
+        return self
 
 
 class Registration(StrictModel):

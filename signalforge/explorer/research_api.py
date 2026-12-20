@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlsplit
 from sqlalchemy.engine import Engine
 
 from signalforge.explorer.artifact import ArtifactStore
-from signalforge.explorer.chart_import import current_qualification, registered_projection
+from signalforge.explorer.chart_import import current_qualification, projection_for_key
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
 from signalforge.explorer.inventory_import import read_admitted_projection, reconcile_inventory
 from signalforge.explorer.inventory_projection import CATEGORIES
@@ -133,7 +133,7 @@ class ResearchAPI:
                 if identity is not None:
                     if self.store is None or self.case is None:
                         raise AdapterUnavailable()
-                    expected = registered_projection(self.store, self.case, identity)
+                    expected = projection_for_key(self.store, self.case, identity, key)
                 if key is None:
                     result.update(ready=True, chart_supported=True, cache_ttl_ms=0)
                 else:
@@ -147,7 +147,7 @@ class ResearchAPI:
             if identity is not None:
                 if self.store is None or self.case is None:
                     raise AdapterUnavailable()
-                if registered_projection(self.store, self.case, identity) != expected:
+                if projection_for_key(self.store, self.case, identity, key) != expected:
                     raise AdapterUnavailable()
         payload = wire(result)
         if len(payload) > 256 * 1024:

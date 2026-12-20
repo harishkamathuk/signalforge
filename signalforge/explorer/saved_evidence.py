@@ -17,7 +17,7 @@ from scripts.sf308_is_private_disclosure import (
 )
 from signalforge.config.identity import config_hash
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
-from signalforge.explorer.inspection_scope import InspectionSelection
+from signalforge.explorer.inspection_scope import InspectionSelection, ProjectionSelection
 from signalforge.explorer.private_io import ApprovedReader
 from signalforge.explorer.scope import ApprovedScope, LaneKey, SavedSet, strict_json, utc
 from signalforge.research.btc_raw_diagnostic_input import (
@@ -61,7 +61,7 @@ def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def check_anchors(scope: ApprovedScope | InspectionSelection) -> None:
+def check_anchors(scope: ApprovedScope | ProjectionSelection) -> None:
     """Check independent accepted original identities before any original IO."""
     s = scope.source_binding
     _require(
@@ -92,7 +92,7 @@ def _check_consumed(raw: bytes, kind: str, permit: str, nonce: str) -> None:
 
 
 def _read_lane(
-    scope: ApprovedScope | InspectionSelection, lane: SavedSet, reader: ApprovedReader,
+    scope: ApprovedScope | ProjectionSelection, lane: SavedSet, reader: ApprovedReader,
     used: tuple[set[str], set[str], set[str]],
     provenance: dict[str, object] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -188,7 +188,7 @@ def _read_lane(
 
 
 def _common_identity(
-    scope: ApprovedScope | InspectionSelection, lane: SavedSet,
+    scope: ApprovedScope | ProjectionSelection, lane: SavedSet,
     manifest: dict[str, Any], oracle: dict[str, Any],
 ) -> tuple[dict[str, Any], set[str]]:
     s = scope.source_binding
@@ -277,7 +277,7 @@ def _retain_is(result: dict[str, Any], selected: str | None) -> dict[str, object
 
 
 def _admit_cohort(
-    scope: ApprovedScope | InspectionSelection, reader: ApprovedReader,
+    scope: ApprovedScope | ProjectionSelection, reader: ApprovedReader,
     *, provenance: dict[str, object] | None, include_selected_economics: bool,
 ) -> tuple[dict[LaneKey, dict[str, object]], set[str]]:
     check_anchors(scope)
@@ -314,7 +314,7 @@ def _admit_cohort(
 
 
 def admit_saved_lanes(
-    scope: ApprovedScope | InspectionSelection, reader: ApprovedReader,
+    scope: ApprovedScope | ProjectionSelection, reader: ApprovedReader,
     *, provenance: dict[str, object] | None = None,
 ) -> tuple[dict[LaneKey, dict[str, object]], dict[LaneKey, tuple[str, str | None]]]:
     """Authenticate complete saved cohorts before selecting the approved exact key."""

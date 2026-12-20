@@ -18,8 +18,12 @@ from signalforge.explorer.artifact import (
     private_dir,
     read_private,
 )
-from signalforge.explorer.contracts import AdapterUnavailable, AuthenticView
-from signalforge.explorer.inspection_scope import InspectionSelection
+from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, AuthenticView
+from signalforge.explorer.inspection_scope import (
+    BoundaryLineage,
+    InspectionSelection,
+    RepresentativeSelection,
+)
 from signalforge.explorer.inventory_import import (
     authority_identity,
     reconcile_inventory,
@@ -30,39 +34,135 @@ from signalforge.persistence.research_chart import WITHHELD_R, projection, publi
 from signalforge.persistence.research_inventory import _load
 from signalforge.persistence.research_models import qualifications, studies
 from signalforge.persistence.research_provenance import OriginalLane, StudyProvenance
+from signalforge.research.delta_historical_dataset_acquisition import (
+    _sha256_json,
+    build_sf088_chunk_plan,
+)
 from signalforge.research.scenario_execution import ScenarioAssumptionSet
 
 
+def representative_case(store: ArtifactStore, case: str) -> str:
+    """Exactly one additional slot per original registered case."""
+    return "sf367-representative-" + digest(store._key(case).encode())[:40]
+
+
+def registered_receipt(store: ArtifactStore, case: str) -> tuple[Registration, Receipt, bytes]:
+    reg_raw = read_private(store.root / "registrations" / (store._key(case) + ".json"), 4096)
+    reg = Registration.model_validate(metadata(reg_raw))
+    obj = private_dir(store.root / "objects" / reg.object_key)
+    receipt_raw = read_private(obj / "receipt.json", MAX_RECEIPT)
+    receipt = Receipt.model_validate(metadata(receipt_raw))
+    if (digest(receipt_raw) != reg.receipt_sha256
+            or receipt.payload_sha256 != reg.payload_sha256
+            or receipt.selection_sha256 != reg.selection_sha256
+            or receipt.qualification_sha256 != reg.qualification_sha256):
+        raise AdapterUnavailable()
+    return reg, receipt, reg_raw
+
+
+def verify_representative_selection(
+    original: InspectionSelection, selection: RepresentativeSelection,
+) -> None:
+    """Only the selected window and explicit boundary parent may differ."""
+    changed = {"schema_id", "selected_decision_end", "context_start", "context_end"}
+    if (selection.model_dump(include=set(InspectionSelection.model_fields) - changed)
+            != original.model_dump(exclude=changed)
+            or selection.selected_decision_end == original.selected_decision_end):
+        raise AdapterUnavailable()
+
+
+def verify_boundary_lineage(selection: RepresentativeSelection, identity: StudyProvenance,
+                            lineage: BoundaryLineage) -> None:
+    plan = build_sf088_chunk_plan()
+    chunk = plan[selection.parent_index]
+    left, right = max(chunk.start, IS_START), min(chunk.end, IS_END)
+    if (not (chunk.start < IS_START or chunk.end > IS_END)
+            or not left <= utc(selection.context_start) < utc(selection.context_end) <= right
+            or lineage.chunk_identity != chunk.identity
+            or lineage.intersection_start != left.isoformat()
+            or lineage.intersection_end != right.isoformat()
+            or lineage.observed_resource_bytes > selection.limits.max_component_bytes):
+        raise AdapterUnavailable()
+    expected = _sha256_json({
+        "schema": "sf367-boundary-is-source-admission-v1", "projector": lineage.projector,
+        "study": digest(identity.canonical().encode()), "qualification": identity.qualification_id,
+        "authority": identity.status_authority_sha256, "manifest": selection.manifest_sha256,
+        "audit": identity.original_audit_sha256, "diagnostic": identity.source_diagnostic_id,
+        "parent": selection.parent_raw_sha256, "chunk": chunk.identity,
+        "chunk_start": chunk.start.isoformat(), "chunk_end": chunk.end.isoformat(),
+        "left": left.isoformat(), "right": right.isoformat(),
+        "size_policy": selection.size_policy, "historical_size": None,
+        "is_semantic": lineage.is_semantic_sha256, "complete": True,
+    })
+    if lineage.private_lineage_sha256 != expected:
+        raise AdapterUnavailable()
+
+
+def projection_for_key(
+    store: ArtifactStore, case: str, identity: StudyProvenance, key: str | None,
+) -> dict[str, Any] | None:
+    original = registered_projection(store, case, identity)
+    if key is None or key == original["decision_end"]:
+        return original
+    extra = representative_case(store, case)
+    if not os.path.lexists(store.root / "registrations" / (extra + ".json")):
+        return None
+    _, receipt, _ = registered_receipt(store, extra)
+    if receipt.schema_id != "sf367-representative-publication-v1":
+        raise AdapterUnavailable()
+    selection = RepresentativeSelection.model_validate(receipt.provenance["selection"])
+    return (registered_projection(store, case, identity, representative=True)
+            if key == selection.selected_decision_end else None)
+
+
 def registered_projection(
-    store: ArtifactStore, case: str, identity: StudyProvenance,
+    store: ArtifactStore, case: str, identity: StudyProvenance, *,
+    representative: bool = False,
 ) -> dict[str, Any]:
-    """Bind exact accepted artifact bytes to the admitted study, not a new selection."""
+    """Bind exact accepted artifact bytes to the admitted study."""
     try:
-        return _registered_projection(store, case, identity)
+        return _registered_projection(store, case, identity, representative=representative)
     except Exception:
         raise AdapterUnavailable() from None
 
 
 def _registered_projection(
-    store: ArtifactStore, case: str, identity: StudyProvenance,
+    store: ArtifactStore, case: str, identity: StudyProvenance, *,
+    representative: bool = False,
 ) -> dict[str, Any]:
-    reg_raw = read_private(store.root / "registrations" / (store._key(case) + ".json"), 4096)
-    reg = Registration.model_validate(metadata(reg_raw))
-    require_current_qualification(store, case, identity.qualification_id)
     authority = authority_identity(store, case)
-    if (authority != identity.status_authority_sha256
-            or reg.qualification_sha256 != identity.qualification_id):
+    require_current_qualification(store, case, identity.qualification_id)
+    if authority != identity.status_authority_sha256:
         raise AdapterUnavailable()
-    obj = private_dir(store.root / "objects" / reg.object_key)
-    receipt_raw = read_private(obj / "receipt.json", MAX_RECEIPT)
-    receipt = Receipt.model_validate(metadata(receipt_raw))
+    anchor_case = case
+    if representative:
+        anchor = registered_projection(store, case, identity)
+        case = representative_case(store, case)
+    reg, receipt, reg_raw = registered_receipt(store, case)
+    require_current_qualification(store, case, identity.qualification_id)
     raw = store.load(case)
-    if (digest(receipt_raw) != reg.receipt_sha256 or digest(raw) != reg.payload_sha256
-            or receipt.payload_sha256 != reg.payload_sha256
-            or receipt.selection_sha256 != reg.selection_sha256
-            or receipt.qualification_sha256 != reg.qualification_sha256):
+    if digest(raw) != reg.payload_sha256:
         raise AdapterUnavailable()
-    selection = InspectionSelection.model_validate(receipt.provenance["selection"])
+    selection: InspectionSelection | RepresentativeSelection
+    if representative:
+        if receipt.schema_id != "sf367-representative-publication-v1":
+            raise AdapterUnavailable()
+        selection = RepresentativeSelection.model_validate(receipt.provenance["selection"])
+        _, original_receipt, _ = registered_receipt(store, anchor_case)
+        original_selection = InspectionSelection.model_validate(
+            original_receipt.provenance["selection"]
+        )
+        verify_representative_selection(original_selection, selection)
+        verify_boundary_lineage(
+            selection, identity, BoundaryLineage.model_validate(receipt.provenance["boundary"]),
+        )
+        if (receipt.provenance.get("anchor_authority_sha256") != authority
+                or selection.selected_decision_end == anchor["decision_end"]):
+            raise AdapterUnavailable()
+    else:
+        if receipt.schema_id != "sf335-private-publication-v1":
+            raise AdapterUnavailable()
+        selection = InspectionSelection.model_validate(receipt.provenance["selection"])
     if (digest(encoded(selection.model_dump(by_alias=True))) != reg.selection_sha256
             or selection.candle_binding.audit_binding.qualification_record_sha256
                 != reg.qualification_sha256):
@@ -116,8 +216,8 @@ def _registered_projection(
                 or accepted.result_sha256 != lane.components.scenario_result.sha256
                 or accepted.oracle_sha256 != lane.components.actionable_decisions.sha256
                 or accepted.custody_sha256 != custody_sha256
-                or ("scenario_run_id" in proof
-                    and proof["scenario_run_id"] != accepted.run_id)):
+                or ((representative or "scenario_run_id" in proof)
+                    and proof.get("scenario_run_id") != accepted.run_id)):
             raise AdapterUnavailable()
         original.append(OriginalLane.model_validate({
             "path": lane.policy, "profile": lane.profile, "run_id": accepted.run_id,
@@ -187,27 +287,30 @@ def _registered_projection(
         "original_audit_sha256": identity.original_audit_sha256,
     }))
     require_current_qualification(store, case, identity.qualification_id)
-    if (authority_identity(store, case) != authority or store.load(case) != raw
+    require_current_qualification(store, anchor_case, identity.qualification_id)
+    if (authority_identity(store, anchor_case) != authority or store.load(case) != raw
             or os.path.lexists(store.root / "projection.revoked")):
         raise AdapterUnavailable()
     return projection(identity.study_id(), "AUTHENTIC", key, binding, view)
 
 
 def admitted_chart(connection: Connection, store: ArtifactStore, case: str,
-                   *, publish: bool = False) -> tuple[str, str, bool]:
+                   *, publish: bool = False, representative: bool = False) -> tuple[str, str, bool]:
     """One registered chart only; caller owns commit and fresh reconciliation."""
     sid = reconcile_inventory(connection, store, case)
     rows, _, _, raw = _load(connection, sid)
     if raw is None:
         raise AdapterUnavailable()
     identity = StudyProvenance.model_validate_json(raw)
-    expected = registered_projection(store, case, identity)
+    expected = registered_projection(store, case, identity, representative=representative)
     key = expected["decision_end"]
     created = publish_chart(connection, sid, expected) if publish else False
     if read_chart(connection, sid, key, rows, "AUTHENTIC", expected)["status"] != "AVAILABLE":
         raise AdapterUnavailable()
     require_current_qualification(store, case, identity.qualification_id)
-    if authority_identity(store, case) != identity.status_authority_sha256:
+    if (authority_identity(store, case) != identity.status_authority_sha256
+            or registered_projection(store, case, identity, representative=representative)
+            != expected):
         raise AdapterUnavailable()
     return sid, key, created
 
