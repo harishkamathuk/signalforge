@@ -308,8 +308,9 @@ def project_boundary_parent(
 ) -> BoundaryProjection:
     """Validate pinned bytes and project only the complete original IS intersection.
 
-    Trusted LOCAL caller enforces its own CPU, wall, AS and aggregate-read limits.
-    No caller may use this function as scientific source/qualification authority.
+    The caller supplies the approved resource policy: legacy admission retains
+    fixed budgets; the authorised representative LOCAL route uses OS-managed
+    mapped-parent admission. Neither policy confers source/qualification authority.
     The authority callback runs at admission checkpoints; an optional separate
     resource callback handles per-record work. Without it, retain the existing
     callback at every record.
