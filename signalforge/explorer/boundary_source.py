@@ -575,14 +575,15 @@ def admit_boundary_parent(
             observed_ref = reader._observed_refs.get(relative_path)
             if observed_ref is None or observed_ref.sha256 != binding.parent_raw_sha256:
                 raise AdapterUnavailable()
-            if type(reader._budget) is TrustedLocalReadMeter:
+            local_meter = reader._budget
+            if isinstance(local_meter, TrustedLocalReadMeter):
                 with reader.mapped_observed(relative_path) as (mapped_raw, observed):
                     projected = project_boundary_parent(
                         mapped_raw, binding, observed_resource_bytes=observed,
                         allow_volume=allow_volume, authority_check=authority_check,
                         resource_check=resource_check,
                         on_economic_decode=on_economic_decode)
-                    reader._budget.parent_projected(observed)
+                    local_meter.parent_projected(observed)
                     return projected
             raw, observed = reader.read_observed(relative_path)
         return project_boundary_parent(
