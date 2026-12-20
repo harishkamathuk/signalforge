@@ -267,14 +267,18 @@ def test_sf367_candle_storage_conflict_and_corrupt_value_denied(fictional):
 
 
 def _registered_case(tmp_path, monkeypatch, *, wrong_calculation=False,
-                     dataset_id=None, lexeme_conflict=False, legacy_receipt=False):
+                     dataset_id=None, lexeme_conflict=False, legacy_receipt=False,
+                     qualification_raw=None, diagnostic_sha=None):
     # Invented authority records exercise the real private-store and provenance
     # join. They are not generated or admitted authentic research evidence.
     monkeypatch.syspath_prepend(str(ROOT / "tests/unit/explorer"))
     from explorer_fixtures import scope_dict, view_bytes
 
-    qid = secrets.token_hex(32)
+    qid = (digest(qualification_raw) if qualification_raw is not None else secrets.token_hex(32))
     raw_scope = scope_dict()
+    if diagnostic_sha is not None:
+        raw_scope["source_binding"]["diagnostic_id"] = diagnostic_sha
+        raw_scope["candle_binding"]["source_diagnostic_id"] = diagnostic_sha
     dataset = dataset_id or "sf367-fictional-" + qid
     raw_scope["source_binding"]["dataset_id"] = dataset
     raw_scope["candle_binding"]["source_dataset_id"] = dataset
@@ -1024,3 +1028,164 @@ def test_sf367_shared_authentic_source_conflict_across_qualifications(
     finally:
         for _, _, sid, qid, _, _, _, source in prepared:
             _cleanup(engine, sid, qid, source)
+
+
+def test_sf367_representative_boundary_to_database_and_api(engine, tmp_path, monkeypatch):
+    """Actual mixed parser, immutable artifact, PostgreSQL and unchanged chart API."""
+    from signalforge.explorer import representative
+    from signalforge.explorer.chart_import import registered_receipt, representative_case
+    from signalforge.explorer.contracts import IS_START
+    from signalforge.explorer.create_artifact import publication_lock
+    from signalforge.research.delta_historical_dataset_acquisition import (
+        SF088_ACQUISITION_VERSION,
+        SF088_END,
+        SF088_START,
+        SF088_SYMBOL,
+        _sha256_json,
+        build_sf088_chunk_plan,
+    )
+    plan = build_sf088_chunk_plan()
+    chunk = plan[0]
+    root = tmp_path / "generation-0001"
+    root.mkdir(mode=0o700)
+    folder = root / "pass-1"
+    folder.mkdir(mode=0o700)
+    raw = json.dumps({"success": True, "result": [
+        {"open": value, "high": value, "low": value, "close": value, "volume": 7, "time": t}
+        for t in range(int(chunk.start.timestamp()), int(chunk.end.timestamp()), 60)
+        for value in ["100.000" if t >= int(IS_START.timestamp()) else "OPAQUE_EXCLUDED"]
+    ]}).encode()
+    raw_sha = digest(raw)
+    manifest = {
+        "generation_namespace": "generation-0001", "mode": "EVIDENCE_ONLY",
+        "source_product_id": 27, "source_symbol": SF088_SYMBOL,
+        "acquisition_version": SF088_ACQUISITION_VERSION,
+        "frozen_start": SF088_START.isoformat(), "frozen_end": SF088_END.isoformat(),
+        "chunk_identities": [c.identity for c in plan], "chunk_count_per_pass": len(plan),
+        "first_pass_raw_sha256": [raw_sha] + ["a" * 64] * (len(plan) - 1),
+        "first_pass_semantic_sha256": ["b" * 64] * len(plan),
+    }
+    manifest["report_sha256"] = _sha256_json(manifest)
+    diagnostic = {
+        "source_generation": "generation-0001",
+        "independent_audit_sha256": "d" * 64,
+        "independent_audit_status": "PASS_WITH_UNQUALIFIED_METADATA",
+        "evidence_report_sha256": manifest["report_sha256"],
+    }
+    diagnostic["report_sha256"] = _sha256_json(diagnostic)
+    qualification_raw = b"fictional retained qualification"
+    store, identity, original_view = _registered_case(
+        tmp_path, monkeypatch, qualification_raw=qualification_raw,
+        diagnostic_sha=diagnostic["report_sha256"],
+    )
+    from explorer_fixtures import DECISION, lanes
+
+    _, original_receipt, _ = registered_receipt(store, "case")
+    retained = InspectionSelection.model_validate(original_receipt.provenance["selection"])
+    custody = tmp_path / "custody"
+    custody.mkdir(mode=0o700)
+    metadata_dir = tmp_path / "control"
+    metadata_dir.mkdir(mode=0o700)
+
+    def private_file(path, value):
+        path.write_bytes(value)
+        path.chmod(0o600)
+        return path
+
+    diagnostic_path = private_file(metadata_dir / "diagnostic.json", encoded(diagnostic))
+    manifest_path = private_file(metadata_dir / "manifest.json", encoded(manifest))
+    candidate = private_file(folder / "chunk-000000.json", raw)
+    private_file(folder / "chunk-000000.meta.json", encoded({
+        "acquisition_version": SF088_ACQUISITION_VERSION,
+        "canonical_start": chunk.start.isoformat(), "canonical_end": chunk.end.isoformat(),
+        "provider_start": chunk.provider_start, "provider_end": chunk.provider_end,
+        "chunk_identity": chunk.identity, "raw_sha256": raw_sha, "semantic_sha256": "b" * 64,
+        "row_count": chunk.expected_minutes, "duplicate_count": 0, "missing_count": 0,
+        "request_url": ("https://api.india.delta.exchange/v2/history/candles?"
+                        f"resolution=1m&symbol=BTCUSD&start={chunk.provider_start}"
+                        f"&end={chunk.provider_end}"),
+    }))
+    # Only the already independently tested saved-cohort admission and the
+    # private retained-qualification fixture are replaced. The new manifest,
+    # boundary byte reader, projector, publication and API are real.
+    monkeypatch.setattr(representative, "check_anchors", lambda _: None)
+    monkeypatch.setattr(representative, "retained_selection",
+                        lambda *_: (retained, custody, root, qualification_raw))
+    new_key = (IS_START + timedelta(minutes=10)).isoformat()
+    delta = datetime.fromisoformat(new_key) - DECISION
+    cohort = lanes()
+    causes = {}
+    for lane, data in cohort.items():
+        for group in data.values():
+            for row in group:
+                for k, v in row.items():
+                    if isinstance(v, str) and v.endswith("+00:00"):
+                        row[k] = (datetime.fromisoformat(v) + delta).isoformat()
+        if lane == ("BTC_OLHC_PATH_V1", "ADVERSE_RAW"):
+            causes[lane] = ("BLOCKED", "private-earlier")
+        else:
+            causes[lane] = ("CREATED", "private-selected")
+
+    def saved(scope, custody_root, budget, check, proofs):
+        check()
+        proofs.update(original_receipt.provenance["validated_identities"])
+        return cohort, causes
+
+    monkeypatch.setattr(representative, "read_saved_cohort", saved)
+    old_key = original_view["decision"]["signal_interval_end"]
+    categories = [
+        ("BTC_OHLC_PATH_V1", "REFERENCE_RAW", "TARGET"),
+        ("BTC_OLHC_PATH_V1", "REFERENCE_RAW", "EXPIRED"),
+        ("BTC_OHLC_PATH_V1", "ADVERSE_RAW", "TARGET"),
+        ("BTC_OLHC_PATH_V1", "ADVERSE_RAW", "BLOCKED"),
+    ]
+    rows = tuple(sorted((key, *v) for key in (old_key, new_key) for v in categories))
+    sid, qid = identity.study_id(), identity.qualification_id
+    source = registered_projection(store, "case", identity)["source_key"]
+    args = dict(config=metadata_dir / "config.json", qualification=metadata_dir / "qual.json",
+                diagnostic_report=diagnostic_path, evidence_report=manifest_path,
+                decision=new_key, context_start=(IS_START + timedelta(minutes=5)).isoformat(),
+                context_end=(IS_START + timedelta(minutes=17)).isoformat(), revision="e" * 40)
+    try:
+        with engine.begin() as conn:
+            assert _publish_projection(conn, sid, qid, rows, identity)
+            assert admitted_chart(conn, store, "case", publish=True) == (sid, old_key, True)
+        api = research_api.ResearchAPI(engine, "test-study", store=store, case="case")
+        route = "/v2/studies/test-study/decisions/" + new_key + "/chart"
+        old_route = "/v2/studies/test-study/decisions/" + old_key + "/chart"
+        assert json.loads(api.request(route)[1])["chart"]["status"] == "UNAVAILABLE"
+        original = api.request(old_route)
+        # Candidate cannot authenticate its own bytes; fail with no new registration.
+        private_file(candidate, raw.replace(b"100.000", b"101.000"))
+        with publication_lock(store.root), engine.begin() as conn:
+            with pytest.raises(AdapterUnavailable):
+                representative.create_representative(conn, store, "case", **args)
+        assert not (store.root / "registrations" / (
+            representative_case(store, "case") + ".json"
+        )).exists()
+        assert api.request(old_route) == original
+        private_file(candidate, raw)
+        with publication_lock(store.root), engine.begin() as conn:
+            representative.create_representative(conn, store, "case", **args)
+            assert admitted_chart(conn, store, "case", publish=True, representative=True) == (
+                sid, new_key, True,
+            )
+        candidate.unlink()
+        # Reconciliation and serving must not reopen the mixed parent.
+        with engine.begin() as conn:
+            assert admitted_chart(conn, store, "case", publish=True, representative=True) == (
+                sid, new_key, False,
+            )
+        status, packet = api.request(route)
+        assert status == 200
+        assert json.loads(packet)["chart"]["status"] == "AVAILABLE"
+        assert b"OPAQUE_EXCLUDED" not in packet and raw_sha.encode() not in packet
+        assert api.request(old_route) == original
+        with engine.connect() as conn:
+            assert _counts(conn, sid, source) == (24, 2, 8)
+        store.set_status(representative_case(store, "case"),
+                         permission="REVOKED", qualification="VALID")
+        assert api.request(route)[0] == 503
+        assert api.request(old_route) == original
+    finally:
+        _cleanup(engine, sid, qid, source)

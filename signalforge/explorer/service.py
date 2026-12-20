@@ -11,11 +11,11 @@ from signalforge.explorer.authority import AdmissionGuard, LiveAuthority
 from signalforge.explorer.candles import read_candle_window
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.diagnostics import OperationalFailure, Stage, StartupDiagnostics
-from signalforge.explorer.inspection_scope import InspectionSelection
+from signalforge.explorer.inspection_scope import InspectionSelection, ProjectionSelection
 from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
 from signalforge.explorer.projection import project_approved_decision
 from signalforge.explorer.saved_evidence import admit_saved_lanes, check_anchors
-from signalforge.explorer.scope import ApprovedScope, FileRef, utc
+from signalforge.explorer.scope import ApprovedScope, FileRef, LaneKey, utc
 
 
 def _pin(ref: FileRef) -> PinnedFileRef:
@@ -75,6 +75,28 @@ def build_approved_view(
     return ApprovedViewService(authority, payload)
 
 
+def read_saved_cohort(
+    scope: ApprovedScope | ProjectionSelection, custody_root: Path, budget: ReadBudget,
+    check: Callable[[], None], provenance: dict[str, object] | None,
+) -> tuple[dict[LaneKey, dict[str, object]], dict[LaneKey, tuple[str, str | None]]]:
+    """Share exact custody membership and authentication with boundary admission."""
+    membership = {}
+    markers = {".sf308-protected-active.json", ".sf308-verifier-active.json"}
+    for lane in scope.sets:
+        membership[lane.name] = frozenset({
+            "source-quality.json", "strict-reference.json", "scenario-result.json",
+            "actionable-decisions.json", "science-worker-receipt.json",
+        })
+        membership[lane.name + ".verified"] = frozenset({"source-replay-attestation.json"})
+        markers.add(lane.name + ".staging")
+    custody = ApprovedReader(
+        custody_root,
+        tuple(_pin(ref) for lane in scope.sets for ref in lane.refs()), budget,
+        membership=membership, absent=frozenset(markers), check=check,
+    )
+    return admit_saved_lanes(scope, custody, provenance=provenance)
+
+
 def extract_pinned_view(
     scope: ApprovedScope | InspectionSelection, custody_root: Path, candle_root: Path,
     check: Callable[[], None], *, diagnostics: StartupDiagnostics | None = None,
@@ -94,22 +116,8 @@ def extract_pinned_view(
             limits.max_total_read_bytes, limits.max_original_file_count,
             limits.max_component_bytes,
         )
-        membership = {}
-        markers = {".sf308-protected-active.json", ".sf308-verifier-active.json"}
-        for lane in scope.sets:
-            membership[lane.name] = frozenset({
-                "source-quality.json", "strict-reference.json", "scenario-result.json",
-                "actionable-decisions.json", "science-worker-receipt.json",
-            })
-            membership[lane.name + ".verified"] = frozenset({"source-replay-attestation.json"})
-            markers.add(lane.name + ".staging")
-        custody = ApprovedReader(
-            custody_root,
-            tuple(_pin(ref) for lane in scope.sets for ref in lane.refs()), budget,
-            membership=membership, absent=frozenset(markers), check=check,
-        )
         with diagnostics.stage(Stage.EVIDENCE) if diagnostics else nullcontext():
-            lanes, causes = admit_saved_lanes(scope, custody, provenance=provenance)
+            lanes, causes = read_saved_cohort(scope, custody_root, budget, check, provenance)
         if diagnostics:
             diagnostics.record(
                 "READ_BUDGET", Stage.EVIDENCE,

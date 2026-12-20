@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any
 
 from signalforge.explorer.contracts import AdapterUnavailable, AuthenticView, Candle, minute
-from signalforge.explorer.inspection_scope import InspectionSelection
+from signalforge.explorer.inspection_scope import ProjectionSelection
 from signalforge.explorer.scope import ApprovedScope, LaneKey, utc
 
 
@@ -30,7 +30,7 @@ def _economics(row: dict[str, Any], key: str, fields: set[str]) -> dict[str, obj
 def project_approved_decision(
     lanes: dict[LaneKey, dict[str, object]],
     causes: dict[LaneKey, tuple[str, str | None]],
-    candles: list[Candle], scope: ApprovedScope | InspectionSelection,
+    candles: list[Candle], scope: ApprovedScope | ProjectionSelection,
 ) -> AuthenticView:
     """Select only after full causal admission; withhold unapproved economics."""
     end = minute(scope.selected_decision_end)
