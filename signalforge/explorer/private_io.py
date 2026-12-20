@@ -48,12 +48,36 @@ class TrustedLocalReadMeter:
 
     bytes_read: int = 0
     reads: int = 0
+    parent_bytes_read: int = 0
+    parent_hash_bytes: int = 0
+    verified_snapshot_bytes: int = 0
+    completed_structural_bytes: int = 0
 
     def debit(self, size: int) -> None:
+        """One completed bounded metadata or saved-evidence read."""
         if type(size) is not int or size <= 0:
             raise AdapterUnavailable()
         self.bytes_read += size
         self.reads += 1
+
+    def begin_parent(self) -> None:
+        """Count one physical parent open, including failed attempts."""
+        self.reads += 1
+
+    def parent_chunk(self, size: int) -> None:
+        """Account exact parent bytes actually copied and hashed in one pass."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.bytes_read += size
+        self.parent_bytes_read += size
+        self.parent_hash_bytes += size
+
+    def parent_projected(self, size: int) -> None:
+        """Only completed snapshot verification and full structural scan."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.verified_snapshot_bytes += size
+        self.completed_structural_bytes += size
 
 
 class ApprovedReader:
