@@ -219,7 +219,8 @@ def create_representative(
             accepted_modes=modes, check=resource_check,
         )
         projected = admit_boundary_parent(
-            reader, stem + ".json", binding, authority_check=resource_check,
+            reader, stem + ".json", binding, authority_check=guard,
+            resource_check=resource_check,
             allow_volume=(selection.disclosure.allow_context_volume
                           and selection.candle_binding.volume_unit == "CONTRACT_COUNT"),
         )

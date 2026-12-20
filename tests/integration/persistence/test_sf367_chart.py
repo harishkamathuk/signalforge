@@ -1030,9 +1030,11 @@ def test_sf367_shared_authentic_source_conflict_across_qualifications(
             _cleanup(engine, sid, qid, source)
 
 
-def test_sf367_representative_boundary_to_database_and_api(engine, tmp_path, monkeypatch):
+def test_sf367_representative_boundary_to_database_and_api(
+    engine, tmp_path, monkeypatch, capsys,
+):
     """Actual mixed parser, immutable artifact, PostgreSQL and unchanged chart API."""
-    from signalforge.explorer import representative
+    from signalforge.explorer import boundary_source, representative
     from signalforge.explorer.chart_import import registered_receipt, representative_case
     from signalforge.explorer.contracts import IS_START
     from signalforge.explorer.create_artifact import publication_lock
@@ -1165,17 +1167,117 @@ def test_sf367_representative_boundary_to_database_and_api(engine, tmp_path, mon
         )).exists()
         assert api.request(old_route) == original
         private_file(candidate, raw)
-        with publication_lock(store.root), engine.begin() as conn:
-            representative.create_representative(conn, store, "case", **args)
-            assert admitted_chart(conn, store, "case", publish=True, representative=True) == (
-                sid, new_key, True,
-            )
+        slot = representative_case(store, "case")
+        registration = store.root / "registrations" / (slot + ".json")
+        with engine.connect() as conn:
+            original_counts = _counts(conn, sid, source)
+        # Lose real database qualification at each critical admission boundary.
+        # Roll back the fictional invalidation; no economic decode or registration
+        # may occur after either loss (including after structural classification).
+        read_observed = representative.ApprovedObservedReader.read_observed
+        scan_rows = boundary_source._Scanner.rows
+
+        def assert_authority_loss(checkpoint):
+            losses = []
+            with monkeypatch.context() as patch, pytest.raises(AdapterUnavailable):
+                with publication_lock(store.root), engine.begin() as conn:
+                    def revoke():
+                        losses.append(checkpoint)
+                        conn.execute(qualifications.update().where(
+                            qualifications.c.qualification_id == qid,
+                        ).values(valid=False))
+
+                    def lose_after_read(reader, path):
+                        result = read_observed(reader, path)
+                        revoke()
+                        return result
+
+                    def lose_after_structure(scanner, callback):
+                        scan_rows(scanner, callback)
+                        revoke()
+
+                    def unexpected_decode(*args, **kwargs):
+                        pytest.fail("economic conversion after authority loss")
+
+                    patch.setattr(boundary_source, "_decode_is", unexpected_decode)
+                    if checkpoint == "after_read":
+                        patch.setattr(representative.ApprovedObservedReader,
+                                      "read_observed", lose_after_read)
+                    else:
+                        patch.setattr(boundary_source._Scanner, "rows", lose_after_structure)
+                    representative.create_representative(conn, store, "case", **args)
+            assert losses == [checkpoint]
+            assert not registration.exists()
+            assert api.request(old_route) == original
+            with engine.connect() as conn:
+                assert _counts(conn, sid, source) == original_counts
+
+        assert_authority_loss("after_read")
+        assert_authority_loss("after_structure")
+
+        # Exercise the real CLI prepare/publish transaction with a lost commit
+        # acknowledgement and proven rollback, after private registration.
+        monkeypatch.setenv("SF367_DATABASE_URL", os.environ["DATABASE_URL"])
+        cli = ["sf367_chart", "--store", str(store.root), "--case", "case",
+               "--confirm-local-readiness", "--representative"]
+        prepare = cli + ["--prepare-representative"]
+        for name, value in args.items():
+            if name != "revision":
+                flag = "retained-config" if name == "config" else name.replace("_", "-")
+                prepare.extend(["--" + flag, str(value)])
+        authority_checks = []
+        check_qualification = representative.current_qualification
+        create_engine = sa.create_engine
+        rolled_back = []
+
+        def count_authority(*args):
+            authority_checks.append(None)
+            check_qualification(*args)
+
+        def fail_commit_engine(*args, **kwargs):
+            importer = create_engine(*args, **kwargs)
+
+            def fail_commit(dbapi_connection):
+                assert registration.exists()
+                importer.dialect.do_rollback(dbapi_connection)
+                rolled_back.append(True)
+                raise RuntimeError("fictional commit acknowledgement unavailable")
+
+            importer.dialect.do_commit = fail_commit
+            return importer
+
+        with monkeypatch.context() as patch:
+            patch.setattr(representative, "current_qualification", count_authority)
+            patch.setattr(sa, "create_engine", fail_commit_engine)
+            patch.setattr(sys, "argv", prepare)
+            assert sf367_chart.main() == 2
+        assert rolled_back == [True]
+        assert "SF367_COMMIT_UNCERTAIN" in capsys.readouterr().out
+        # Authority checks stay bounded independently of parent candle count.
+        assert 3 <= len(authority_checks) <= 10
+        assert registration.exists()
+        retained_registration = registered_receipt(store, slot)
+        with engine.connect() as conn:
+            assert _counts(conn, sid, source) == original_counts
+        assert json.loads(api.request(route)[1])["chart"]["status"] == "UNAVAILABLE"
+        assert api.request(old_route) == original
         candidate.unlink()
-        # Reconciliation and serving must not reopen the mixed parent.
-        with engine.begin() as conn:
-            assert admitted_chart(conn, store, "case", publish=True, representative=True) == (
-                sid, new_key, False,
-            )
+
+        # Prove absence through the existing reconciliation route before retry.
+        # The retry uses only the retained registration, not original source.
+        monkeypatch.setattr(sys, "argv", cli + ["--reconcile"])
+        assert sf367_chart.main() == 1
+        assert "SF367_UNAVAILABLE" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", cli)
+        assert sf367_chart.main() == 0
+        assert "SF367_PUBLISHED" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", cli + ["--reconcile"])
+        assert sf367_chart.main() == 0
+        assert "SF367_RECONCILED" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", cli)
+        assert sf367_chart.main() == 0
+        assert "SF367_ALREADY_PUBLISHED" in capsys.readouterr().out
+        assert registered_receipt(store, slot) == retained_registration
         status, packet = api.request(route)
         assert status == 200
         assert json.loads(packet)["chart"]["status"] == "AVAILABLE"
