@@ -384,9 +384,39 @@ def test_more_than_44_actual_saved_evidence_reads_then_boundary_admission(tmp_pa
             len(b"fictional-saved"),
         ),), meter,
     )
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    raw = json.dumps({"success": True, "result": [
+        {"time": int(at.timestamp()),
+         "open": "100.000" if at < IS_END else "OOS_NOT_PRICE",
+         "high": "100.000" if at < IS_END else "OOS_NOT_PRICE",
+         "low": "100.000" if at < IS_END else "OOS_NOT_PRICE",
+         "close": "100.000" if at < IS_END else "OOS_NOT_PRICE",
+         "volume": "5"} for at in (start, IS_END)
+    ]}).encode()
+    parent = root / "parent"
+    parent.write_bytes(raw)
+    parent.chmod(0o600)
+    digest = hashlib.sha256(raw).hexdigest()
+    boundary = BoundaryBinding(
+        schema="sf367-boundary-is-source-admission-v1",
+        study_identity_sha256="1" * 64, qualification_sha256="2" * 64,
+        authority_sha256="3" * 64, evidence_manifest_sha256="4" * 64,
+        independent_audit_sha256="5" * 64, diagnostic_sha256="6" * 64,
+        parent_raw_sha256=digest, chunk_identity="fictional-chunk",
+        chunk_start=start, chunk_end=end, size_policy="OBSERVED_RESOURCE_ONLY",
+    )
+    observed = ApprovedObservedReader(
+        root, (ObservedSizeRef("parent", digest),), meter, check=lambda: None,
+    )
+    decoded = []
     with trusted_local_resources(meter) as check:
         for _ in range(45):
             assert reader.read("saved") == b"fictional-saved"
-        check()
-    assert meter.reads == 45
-    assert meter.bytes_read == 45 * len(b"fictional-saved")
+        result = admit_boundary_parent(
+            observed, "parent", boundary, allow_volume=True,
+            authority_check=check, on_economic_decode=decoded.append,
+        )
+    assert len(result.candles) == 1
+    assert decoded == ["open", "high", "low", "close", "volume"]
+    assert meter.reads == 46
+    assert meter.bytes_read == 45 * len(b"fictional-saved") + len(raw)
