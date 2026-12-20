@@ -267,10 +267,12 @@ def test_trusted_local_mapping_avoids_old_aggregate_limit_and_oos_decoding(tmp_p
                 authority_check=check,
             )
 
+    terminal = []
     with pytest.raises(OperationalFailure) as caught:
-        with trusted_local_resources(meter):
+        with trusted_local_resources(meter, on_exit=lambda: terminal.append(meter.reads)):
             raise KeyboardInterrupt()
     assert caught.value.category == Category.INTERRUPTED
+    assert terminal == [meter.reads]
     with trusted_local_resources(meter) as check:
         check()
 
