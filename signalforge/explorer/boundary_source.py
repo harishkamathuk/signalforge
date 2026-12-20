@@ -550,13 +550,16 @@ def admit_boundary_parent(
         if binding.size_policy == "PINNED_HISTORICAL":
             if type(reader) is not ApprovedReader:
                 raise AdapterUnavailable()
+            legacy_budget = reader._budget
+            if not isinstance(legacy_budget, ReadBudget):
+                raise AdapterUnavailable()
             ref = reader._refs.get(relative_path)
             if (ref is None or ref.sha256 != binding.parent_raw_sha256
                     or ref.size_bytes != binding.parent_historical_size):
                 raise AdapterUnavailable()
-            if reader._budget.remaining_bytes <= ref.size_bytes:
+            if legacy_budget.remaining_bytes <= ref.size_bytes:
                 raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
-            reader._budget.remaining_bytes -= 1
+            legacy_budget.remaining_bytes -= 1
             raw = reader.read(relative_path)
             observed = len(raw)
         else:
@@ -566,9 +569,9 @@ def admit_boundary_parent(
             if observed_ref is None or observed_ref.sha256 != binding.parent_raw_sha256:
                 raise AdapterUnavailable()
             if type(reader._budget) is TrustedLocalReadMeter:
-                with reader.mapped_observed(relative_path) as (raw, observed):
+                with reader.mapped_observed(relative_path) as (mapped_raw, observed):
                     return project_boundary_parent(
-                        raw, binding, observed_resource_bytes=observed,
+                        mapped_raw, binding, observed_resource_bytes=observed,
                         allow_volume=allow_volume, authority_check=authority_check,
                         resource_check=resource_check,
                         on_economic_decode=on_economic_decode)
