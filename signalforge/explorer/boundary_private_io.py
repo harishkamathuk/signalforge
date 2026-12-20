@@ -28,7 +28,8 @@ class ApprovedObservedReader(ApprovedReader):
     """Explicit branch B for exact preauthorised mixed-parent files only."""
 
     def __init__(
-        self, root: Path, refs: tuple[ObservedSizeRef, ...], budget: ReadBudget | TrustedLocalReadMeter,
+        self, root: Path, refs: tuple[ObservedSizeRef, ...],
+        budget: ReadBudget | TrustedLocalReadMeter,
         *, accepted_modes: frozenset[int] = frozenset({0o600}),
         check: Callable[[], None],
     ) -> None:
