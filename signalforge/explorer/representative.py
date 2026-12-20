@@ -171,7 +171,7 @@ def create_representative(
         if (current.st_dev, current.st_ino) != (root_stat.st_dev, root_stat.st_ino):
             raise AdapterUnavailable()
 
-    with trusted_local_resources(budget) as resource_check:
+    with trusted_local_resources(budget, on_exit=lambda: progress("FINISHED")) as resource_check:
         guard()
         manifest_sha, parent_sha, semantic_sha = manifest_pin(
             _metadata(diagnostic_report, budget), _metadata(evidence_report, budget),
