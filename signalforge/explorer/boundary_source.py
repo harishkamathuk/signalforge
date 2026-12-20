@@ -134,7 +134,7 @@ class _Scanner:
         start = self.at
         while self.at < len(self.raw) and self.raw[self.at] in _WHITESPACE:
             self.at += 1
-            if self.at - start > self.max_token:
+            if isinstance(self.raw, mmap.mmap) and self.at - start > self.max_token:
                 raise AdapterUnavailable()
 
     def consume(self, expected: int) -> None:
@@ -182,8 +182,14 @@ class _Scanner:
             else:
                 raise AdapterUnavailable()
         elif token in b"-0123456789":
-            # A malformed giant numeric token must never scan an unbounded map.
-            match = _NUMBER.match(self.raw, start, min(len(self.raw), start + self.max_token + 1))
+            # Preserve the legacy byte-parser path; the new finite scan is
+            # confined to the trusted LOCAL sealed-parent mapping.
+            if isinstance(self.raw, mmap.mmap):
+                match = _NUMBER.match(
+                    self.raw, start, min(len(self.raw), start + self.max_token + 1),
+                )
+            else:
+                match = _NUMBER.match(self.raw, start)
             if match is None:
                 raise AdapterUnavailable()
             self.at = match.end()
@@ -571,11 +577,13 @@ def admit_boundary_parent(
                 raise AdapterUnavailable()
             if type(reader._budget) is TrustedLocalReadMeter:
                 with reader.mapped_observed(relative_path) as (mapped_raw, observed):
-                    return project_boundary_parent(
+                    projected = project_boundary_parent(
                         mapped_raw, binding, observed_resource_bytes=observed,
                         allow_volume=allow_volume, authority_check=authority_check,
                         resource_check=resource_check,
                         on_economic_decode=on_economic_decode)
+                    reader._budget.parent_projected(observed)
+                    return projected
             raw, observed = reader.read_observed(relative_path)
         return project_boundary_parent(
             raw, binding, observed_resource_bytes=observed,
