@@ -1,16 +1,19 @@
 """Conditional SF367 descriptor-observed size reader; original v1 reader unchanged."""
 
+import errno
 import hashlib
+import mmap
 import os
 import re
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.diagnostics import Category, OperationalFailure
-from signalforge.explorer.private_io import ApprovedReader, ReadBudget
+from signalforge.explorer.private_io import ApprovedReader, ReadBudget, TrustedLocalReadMeter
 
 
 @dataclass(frozen=True)
@@ -25,7 +28,7 @@ class ApprovedObservedReader(ApprovedReader):
     """Explicit branch B for exact preauthorised mixed-parent files only."""
 
     def __init__(
-        self, root: Path, refs: tuple[ObservedSizeRef, ...], budget: ReadBudget,
+        self, root: Path, refs: tuple[ObservedSizeRef, ...], budget: ReadBudget | TrustedLocalReadMeter,
         *, accepted_modes: frozenset[int] = frozenset({0o600}),
         check: Callable[[], None],
     ) -> None:
@@ -39,6 +42,61 @@ class ApprovedObservedReader(ApprovedReader):
             for ref in refs
         ):
             raise AdapterUnavailable()
+
+    @contextmanager
+    def mapped_observed(self, relative_path: str) -> Iterator[tuple[mmap.mmap, int]]:
+        """Read-only OS-backed admission; no copied whole-parent Python payload.
+
+        Applicable solely to the explicitly selected SF367 trusted LOCAL meter.
+        Observed descriptor size remains an operational fact, not historical proof.
+        """
+        if not isinstance(self._budget, TrustedLocalReadMeter):
+            raise AdapterUnavailable()
+        ref = self._observed_refs.get(relative_path)
+        if ref is None:
+            raise AdapterUnavailable()
+        try:
+            parts = self._parts(relative_path)
+            directory_fd = self._open_dir(parts[:-1])
+            try:
+                self._check()
+                file_fd = os.open(
+                    parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=directory_fd,
+                )
+                with os.fdopen(file_fd, "rb", buffering=0) as stream:
+                    before = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(before.st_mode)
+                            or before.st_uid != os.getuid()
+                            or stat.S_IMODE(before.st_mode) not in self._modes
+                            or before.st_nlink != 1 or before.st_size <= 0):
+                        raise AdapterUnavailable()
+                    size = before.st_size
+                    self._budget.debit(size)
+                    self._check()
+                    with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+                        if hashlib.sha256(raw).hexdigest() != ref.sha256:
+                            raise AdapterUnavailable()
+                        self._check()
+                        yield raw, size
+                        self._check()
+                        after = os.fstat(stream.fileno())
+                        if (before.st_dev != after.st_dev
+                                or before.st_ino != after.st_ino
+                                or before.st_uid != after.st_uid
+                                or before.st_mode != after.st_mode
+                                or before.st_nlink != after.st_nlink
+                                or before.st_size != after.st_size
+                                or before.st_mtime_ns != after.st_mtime_ns
+                                or before.st_ctime_ns != after.st_ctime_ns
+                                or hashlib.sha256(raw).hexdigest() != ref.sha256):
+                            raise AdapterUnavailable()
+            finally:
+                os.close(directory_fd)
+        except OSError as exc:
+            if exc.errno == errno.ENOMEM:
+                raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
+            raise AdapterUnavailable() from None
 
     def read_observed(self, relative_path: str) -> tuple[bytes, int]:
         """Return SHA-authenticated bytes and descriptor-observed resource length."""
