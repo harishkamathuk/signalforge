@@ -18,7 +18,12 @@ from signalforge.explorer.boundary_source import (
 )
 from signalforge.explorer.contracts import IS_END, AdapterUnavailable
 from signalforge.explorer.diagnostics import OperationalFailure
-from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget, TrustedLocalReadMeter
+from signalforge.explorer.private_io import (
+    ApprovedReader,
+    PinnedFileRef,
+    ReadBudget,
+    TrustedLocalReadMeter,
+)
 
 
 def _budget(length: int) -> ReadBudget:
