@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import os
 import resource
 import time
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 
@@ -246,6 +248,10 @@ def test_trusted_local_mapping_avoids_old_aggregate_limit_and_oos_decoding(tmp_p
     assert calls == ["open", "high", "low", "close", "volume"]
     assert meter.bytes_read == 2 * 1024**3 + 1 + len(raw)
     assert meter.reads == 2
+    assert meter.parent_bytes_read == len(raw)
+    assert meter.parent_hash_bytes == len(raw)
+    assert meter.verified_snapshot_bytes == len(raw)
+    assert meter.completed_structural_bytes == len(raw)
 
     changed = ApprovedObservedReader(
         root, (ObservedSizeRef("chunk.json", "0" * 64),), meter,
@@ -264,3 +270,123 @@ def test_trusted_local_mapping_avoids_old_aggregate_limit_and_oos_decoding(tmp_p
     assert caught.value.category == Category.INTERRUPTED
     with trusted_local_resources(meter) as check:
         check()
+
+
+@pytest.mark.parametrize("action", ["same_length_rewrite", "truncate"])
+def test_authenticated_snapshot_survives_original_mutation_before_decoding(
+    tmp_path, action,
+):
+    """Deterministic adversarial replacement AFTER immutable snapshot creation."""
+    from signalforge.explorer import boundary_source
+
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    rows = [
+        {"open": "100.000" if at < IS_END else "OOS_INVALID",
+         "high": "100.000" if at < IS_END else "OOS_INVALID",
+         "low": "100.000" if at < IS_END else "OOS_INVALID",
+         "close": "100.000" if at < IS_END else "OOS_INVALID",
+         "volume": "5", "time": int(at.timestamp())}
+        for at in (start, IS_END)
+    ]
+    raw = json.dumps({"success": True, "result": rows}).encode()
+    source = root / "chunk.json"
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    digest = hashlib.sha256(raw).hexdigest()
+    binding = BoundaryBinding(
+        schema="sf367-boundary-is-source-admission-v1",
+        study_identity_sha256="1" * 64, qualification_sha256="2" * 64,
+        authority_sha256="3" * 64, evidence_manifest_sha256="4" * 64,
+        independent_audit_sha256="5" * 64, diagnostic_sha256="6" * 64,
+        parent_raw_sha256=digest, chunk_identity="fictional-chunk",
+        chunk_start=start, chunk_end=end, size_policy="OBSERVED_RESOURCE_ONLY",
+    )
+    meter = TrustedLocalReadMeter()
+    reader = ApprovedObservedReader(
+        root, (ObservedSizeRef("chunk.json", digest),), meter, check=lambda: None,
+    )
+    original = boundary_source.project_boundary_parent
+    observed = []
+
+    def disturb(original_snapshot, *args, **kwargs):
+        # Simulates another actor rewriting the original after authentication.
+        if action == "truncate":
+            os.truncate(source, 0)
+        else:
+            altered = raw.replace(
+                str(int(IS_END.timestamp())).encode(),
+                str(int(start.timestamp())).encode(), 1,
+            )
+            assert len(altered) == len(raw) and altered != raw
+            source.write_bytes(altered)
+        return original(original_snapshot, *args, **kwargs)
+
+    with patch.object(boundary_source, "project_boundary_parent", disturb):
+        with trusted_local_resources(meter) as check:
+            result = admit_boundary_parent(
+                reader, "chunk.json", binding, allow_volume=True,
+                authority_check=check, on_economic_decode=observed.append,
+            )
+    assert len(result.candles) == 1
+    assert result.candles[0].open == "100.000"
+    assert observed == ["open", "high", "low", "close", "volume"]
+
+
+@pytest.mark.parametrize("action", ["same_length_rewrite", "truncate"])
+def test_source_changed_during_snapshot_copy_fails_without_decoding(tmp_path, action):
+    """Adversarial change after first bounded chunk, before digest completion."""
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    source = root / "chunk.json"
+    raw = b"A" * (2 * 1024**2)
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    digest = hashlib.sha256(raw).hexdigest()
+    meter = TrustedLocalReadMeter()
+    disturbed = [False]
+
+    def check():
+        if meter.parent_bytes_read > 0 and not disturbed[0]:
+            disturbed[0] = True
+            if action == "truncate":
+                os.truncate(source, 0)
+            else:
+                with source.open("r+b") as stream:
+                    stream.seek(1024**2 + 100)
+                    stream.write(b"B")
+                    stream.flush()
+
+    reader = ApprovedObservedReader(
+        root, (ObservedSizeRef("chunk.json", digest),), meter, check=check,
+    )
+    with trusted_local_resources(meter):
+        with pytest.raises(AdapterUnavailable):
+            with reader.mapped_observed("chunk.json"):
+                pytest.fail("changed source reached economic decoding")
+    assert disturbed == [True]
+    assert meter.reads == 1
+    assert meter.parent_bytes_read >= 1024**2
+
+
+def test_more_than_44_actual_saved_evidence_reads_then_boundary_admission(tmp_path):
+    """Combined real pinned-file and boundary readers, not synthetic read counts."""
+    root = tmp_path / "root"
+    root.mkdir(mode=0o700)
+    evidence = root / "saved"
+    evidence.write_bytes(b"fictional-saved")
+    evidence.chmod(0o600)
+    meter = TrustedLocalReadMeter()
+    reader = ApprovedReader(
+        root, (PinnedFileRef(
+            "saved", hashlib.sha256(b"fictional-saved").hexdigest(),
+            len(b"fictional-saved"),
+        ),), meter,
+    )
+    with trusted_local_resources(meter) as check:
+        for _ in range(45):
+            assert reader.read("saved") == b"fictional-saved"
+        check()
+    assert meter.reads == 45
+    assert meter.bytes_read == 45 * len(b"fictional-saved")
