@@ -263,7 +263,9 @@ class _Scanner:
                 raise AdapterUnavailable()
 
 
-def _decode_is(raw: bytes | mmap.mmap, span: tuple[int, int], *, volume: bool) -> tuple[Decimal, str]:
+def _decode_is(
+    raw: bytes | mmap.mmap, span: tuple[int, int], *, volume: bool,
+) -> tuple[Decimal, str]:
     """Only permitted IS economic fields reach numeric conversion."""
     token = raw[span[0]:span[1]]
     if token.startswith(b'"'):
