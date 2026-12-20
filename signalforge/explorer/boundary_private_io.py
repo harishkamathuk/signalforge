@@ -55,7 +55,7 @@ class ApprovedObservedReader(ApprovedReader):
         Only the accepted owner-private LOCAL representative uses this route.
         """
         meter = self._budget
-        if type(meter) is not TrustedLocalReadMeter:
+        if not isinstance(meter, TrustedLocalReadMeter):
             raise AdapterUnavailable()
         ref = self._observed_refs.get(relative_path)
         if ref is None:
