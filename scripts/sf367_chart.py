@@ -16,6 +16,7 @@ from signalforge.explorer.artifact import ArtifactStore  # noqa: E402
 from signalforge.explorer.chart_import import admitted_chart  # noqa: E402
 from signalforge.explorer.contracts import AdapterUnavailable  # noqa: E402
 from signalforge.explorer.create_artifact import publication_lock  # noqa: E402
+from signalforge.explorer.diagnostics import Category, OperationalFailure  # noqa: E402
 
 
 def main() -> int:
@@ -86,6 +87,16 @@ def main() -> int:
                     raise AdapterUnavailable()
         print("SF367_PUBLISHED" if created else "SF367_ALREADY_PUBLISHED")
         return 0
+    except OperationalFailure as exc:
+        if phase != "PRECOMMIT":
+            print("SF367_" + phase + " — reconcile same registration")
+            return 2
+        # Fixed, non-economic operational reason; raw errors and paths stay local.
+        if exc.category in (Category.RESOURCE_EXHAUSTED, Category.INTERRUPTED):
+            print("SF367_" + exc.category.value)
+        else:
+            print("SF367_UNAVAILABLE")
+        return 1
     except BaseException:
         if phase != "PRECOMMIT":
             print("SF367_" + phase + " — reconcile same registration")
