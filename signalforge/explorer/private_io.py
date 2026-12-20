@@ -72,11 +72,16 @@ class TrustedLocalReadMeter:
         self.parent_bytes_read += size
         self.parent_hash_bytes += size
 
-    def parent_projected(self, size: int) -> None:
-        """Only completed snapshot verification and full structural scan."""
+    def snapshot_verified(self, size: int) -> None:
+        """Measure completed immutable-snapshot SHA verification."""
         if type(size) is not int or size <= 0:
             raise AdapterUnavailable()
         self.verified_snapshot_bytes += size
+
+    def structure_completed(self, size: int) -> None:
+        """Measure completed timestamp/structural scan, even if projection later fails."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
         self.completed_structural_bytes += size
 
 
