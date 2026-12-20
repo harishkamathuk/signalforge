@@ -219,3 +219,17 @@ def test_excluded_invalid_token_type_denied_before_economic_conversion(token):
     with pytest.raises(AdapterUnavailable):
         _project(raw, start, end, on_economic_decode=calls.append)
     assert calls == []
+
+
+def test_mapped_parent_scanner_rejects_oversized_whitespace_or_numeric_scalar():
+    """Finite structural work, including outside the economic decoding path."""
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    valid = _raw(start, end)
+    for invalid in (
+        valid.replace(b'{"success"', b'{' + b' ' * 2048 + b'"success"'),
+        valid.replace(b'"time":', b'"time":' + b'9' * 2048 + b', "unused":', 1),
+    ):
+        conversions = []
+        with pytest.raises(AdapterUnavailable):
+            _project(invalid, start, end, on_economic_decode=conversions.append)
+        assert conversions == []
