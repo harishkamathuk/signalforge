@@ -55,7 +55,7 @@ def _metadata(path: Path, budget: ReadBudget | TrustedLocalReadMeter, *, origina
     Retained control reports are not original source payloads. The sidecar
     consumes one original file slot. No metadata claims historical byte size.
     """
-    if type(budget) is TrustedLocalReadMeter:
+    if isinstance(budget, TrustedLocalReadMeter):
         raw = read_private(path, 4 * 1024**2, modes=modes)
         budget.debit(len(raw))
     else:
