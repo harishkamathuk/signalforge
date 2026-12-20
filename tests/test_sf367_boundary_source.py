@@ -250,6 +250,10 @@ def test_legacy_whitespace_retained_and_mapped_work_is_bounded(tmp_path):
                 on_economic_decode=conversions.append,
             )
     assert conversions == []
+    assert meter.parent_bytes_read == len(padded)
+    assert meter.parent_hash_bytes == len(padded)
+    assert meter.verified_snapshot_bytes == len(padded)
+    assert meter.completed_structural_bytes == 0
 
     giant_numeric = valid.replace(b'"time":', b'"time":' + b'9' * 2048, 1)
     with pytest.raises(AdapterUnavailable):
