@@ -75,11 +75,11 @@ def build_approved_view(
     return ApprovedViewService(authority, payload)
 
 
-def read_saved_cohort(
+def _saved_cohort_reader(
     scope: ApprovedScope | ProjectionSelection, custody_root: Path, budget: ReadBudget,
-    check: Callable[[], None], provenance: dict[str, object] | None,
-) -> tuple[dict[LaneKey, dict[str, object]], dict[LaneKey, tuple[str, str | None]]]:
-    """Share exact custody membership and authentication with boundary admission."""
+    check: Callable[[], None],
+) -> ApprovedReader:
+    """Share exact custody membership with boundary admission."""
     membership = {}
     markers = {".sf308-protected-active.json", ".sf308-verifier-active.json"}
     for lane in scope.sets:
@@ -89,11 +89,19 @@ def read_saved_cohort(
         })
         membership[lane.name + ".verified"] = frozenset({"source-replay-attestation.json"})
         markers.add(lane.name + ".staging")
-    custody = ApprovedReader(
+    return ApprovedReader(
         custody_root,
         tuple(_pin(ref) for lane in scope.sets for ref in lane.refs()), budget,
         membership=membership, absent=frozenset(markers), check=check,
     )
+
+
+def read_saved_cohort(
+    scope: ApprovedScope | ProjectionSelection, custody_root: Path, budget: ReadBudget,
+    check: Callable[[], None], provenance: dict[str, object] | None,
+) -> tuple[dict[LaneKey, dict[str, object]], dict[LaneKey, tuple[str, str | None]]]:
+    """Share saved-lane authentication with boundary admission."""
+    custody = _saved_cohort_reader(scope, custody_root, budget, check)
     return admit_saved_lanes(scope, custody, provenance=provenance)
 
 
@@ -116,8 +124,9 @@ def extract_pinned_view(
             limits.max_total_read_bytes, limits.max_original_file_count,
             limits.max_component_bytes,
         )
+        custody = _saved_cohort_reader(scope, custody_root, budget, check)
         with diagnostics.stage(Stage.EVIDENCE) if diagnostics else nullcontext():
-            lanes, causes = read_saved_cohort(scope, custody_root, budget, check, provenance)
+            lanes, causes = admit_saved_lanes(scope, custody, provenance=provenance)
         if diagnostics:
             diagnostics.record(
                 "READ_BUDGET", Stage.EVIDENCE,

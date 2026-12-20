@@ -149,8 +149,10 @@ def _registered_projection(
             raise AdapterUnavailable()
         selection = RepresentativeSelection.model_validate(receipt.provenance["selection"])
         _, original_receipt, _ = registered_receipt(store, anchor_case)
-        original = InspectionSelection.model_validate(original_receipt.provenance["selection"])
-        verify_representative_selection(original, selection)
+        original_selection = InspectionSelection.model_validate(
+            original_receipt.provenance["selection"]
+        )
+        verify_representative_selection(original_selection, selection)
         verify_boundary_lineage(
             selection, identity, BoundaryLineage.model_validate(receipt.provenance["boundary"]),
         )
