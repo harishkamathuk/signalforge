@@ -1,6 +1,7 @@
 """Conditional SF367 descriptor-observed size reader; original v1 reader unchanged."""
 
 import errno
+import fcntl
 import hashlib
 import mmap
 import os
@@ -46,12 +47,15 @@ class ApprovedObservedReader(ApprovedReader):
 
     @contextmanager
     def mapped_observed(self, relative_path: str) -> Iterator[tuple[mmap.mmap, int]]:
-        """Read-only OS-backed admission; no copied whole-parent Python payload.
+        """Authenticate into sealed anonymous storage before structural parsing.
 
-        Applicable solely to the explicitly selected SF367 trusted LOCAL meter.
-        Observed descriptor size remains an operational fact, not historical proof.
+        Never map the mutable original: an in-place rewrite could change the
+        classified timestamp before economic decoding; truncation can SIGBUS.
+        The kernel-sealed memfd is an immutable byte snapshot, not a new source.
+        Only the accepted owner-private LOCAL representative uses this route.
         """
-        if not isinstance(self._budget, TrustedLocalReadMeter):
+        meter = self._budget
+        if type(meter) is not TrustedLocalReadMeter:
             raise AdapterUnavailable()
         ref = self._observed_refs.get(relative_path)
         if ref is None:
@@ -73,14 +77,34 @@ class ApprovedObservedReader(ApprovedReader):
                             or before.st_nlink != 1 or before.st_size <= 0):
                         raise AdapterUnavailable()
                     size = before.st_size
-                    self._budget.debit(size)
-                    self._check()
-                    with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as raw:
-                        if hashlib.sha256(raw).hexdigest() != ref.sha256:
+                    meter.begin_parent()
+                    # Linux-only trusted LOCAL path. Sealing is compulsory:
+                    # unsupported kernels fail closed; there is no mutable fallback.
+                    snapshot_fd = os.memfd_create(
+                        "sf367-private-snapshot",
+                        os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING,
+                    )
+                    with os.fdopen(snapshot_fd, "wb", buffering=0) as snapshot:
+                        digest = hashlib.sha256()
+                        remaining = size
+                        while remaining:
+                            self._check()
+                            chunk = stream.read(min(remaining, 1024**2))
+                            if not chunk:
+                                raise AdapterUnavailable()
+                            digest.update(chunk)
+                            meter.parent_chunk(len(chunk))
+                            written = 0
+                            while written < len(chunk):
+                                self._check()
+                                count = os.write(snapshot.fileno(), chunk[written:])
+                                if count <= 0:
+                                    raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
+                                written += count
+                            remaining -= len(chunk)
+                        self._check()
+                        if stream.read(1):
                             raise AdapterUnavailable()
-                        self._check()
-                        yield raw, size
-                        self._check()
                         after = os.fstat(stream.fileno())
                         if (before.st_dev != after.st_dev
                                 or before.st_ino != after.st_ino
@@ -90,12 +114,23 @@ class ApprovedObservedReader(ApprovedReader):
                                 or before.st_size != after.st_size
                                 or before.st_mtime_ns != after.st_mtime_ns
                                 or before.st_ctime_ns != after.st_ctime_ns
-                                or hashlib.sha256(raw).hexdigest() != ref.sha256):
+                                or digest.hexdigest() != ref.sha256):
                             raise AdapterUnavailable()
+                        seals = (fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW
+                                 | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+                        fcntl.fcntl(snapshot.fileno(), fcntl.F_ADD_SEALS, seals)
+                        if fcntl.fcntl(snapshot.fileno(), fcntl.F_GET_SEALS) & seals != seals:
+                            raise AdapterUnavailable()
+                        self._check()
+                        with mmap.mmap(
+                            snapshot.fileno(), size, access=mmap.ACCESS_READ,
+                        ) as authenticated:
+                            yield authenticated, size
+                            self._check()
             finally:
                 os.close(directory_fd)
         except OSError as exc:
-            if exc.errno == errno.ENOMEM:
+            if exc.errno in (errno.ENOMEM, errno.ENOSPC, errno.EDQUOT):
                 raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
             raise AdapterUnavailable() from None
 
