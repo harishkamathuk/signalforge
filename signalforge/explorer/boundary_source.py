@@ -309,6 +309,8 @@ def project_boundary_parent(
     authority_check: Callable[[], None],
     resource_check: Callable[[], None] | None = None,
     on_economic_decode: Callable[[str], None] | None = None,
+    on_snapshot_verified: Callable[[int], None] | None = None,
+    on_structure_complete: Callable[[int], None] | None = None,
     max_token_bytes: int = 1024,
     max_records: int = 200_000,
 ) -> BoundaryProjection:
@@ -335,6 +337,8 @@ def project_boundary_parent(
         check_work = authority_check if resource_check is None else resource_check
         if hashlib.sha256(raw).hexdigest() != binding.parent_raw_sha256:
             raise AdapterUnavailable()
+        if on_snapshot_verified is not None:
+            on_snapshot_verified(len(raw))
         if (binding.size_policy == "PINNED_HISTORICAL"
                 and len(raw) != binding.parent_historical_size):
             raise AdapterUnavailable()
@@ -386,6 +390,8 @@ def project_boundary_parent(
         # Unique aligned timestamps within the interval plus cardinality prove completeness.
         if len(seen) != parent_count or len(selected_fields) != is_count:
             raise AdapterUnavailable()
+        if on_structure_complete is not None:
+            on_structure_complete(len(raw))
         # No selected economic fields are decoded before all structural and
         # timestamp-completeness checks have succeeded.
         # Recheck scientific authority after structural classification and before
@@ -582,8 +588,9 @@ def admit_boundary_parent(
                         mapped_raw, binding, observed_resource_bytes=observed,
                         allow_volume=allow_volume, authority_check=authority_check,
                         resource_check=resource_check,
-                        on_economic_decode=on_economic_decode)
-                    local_meter.parent_projected(observed)
+                        on_economic_decode=on_economic_decode,
+                        on_snapshot_verified=local_meter.snapshot_verified,
+                        on_structure_complete=local_meter.structure_completed)
                     return projected
             raw, observed = reader.read_observed(relative_path)
         return project_boundary_parent(
