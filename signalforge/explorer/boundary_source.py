@@ -95,7 +95,7 @@ class BoundaryProjection:
 
 
 
-def _advance_utf8(raw: bytes, offset: int) -> int:
+def _advance_utf8(raw: bytes | mmap.mmap, offset: int) -> int:
     """Validate UTF-8 bytes without decoding OOS economic text."""
     lead = raw[offset]
     bounds: tuple[tuple[int, int], ...]
@@ -263,7 +263,7 @@ class _Scanner:
                 raise AdapterUnavailable()
 
 
-def _decode_is(raw: bytes, span: tuple[int, int], *, volume: bool) -> tuple[Decimal, str]:
+def _decode_is(raw: bytes | mmap.mmap, span: tuple[int, int], *, volume: bool) -> tuple[Decimal, str]:
     """Only permitted IS economic fields reach numeric conversion."""
     token = raw[span[0]:span[1]]
     if token.startswith(b'"'):
