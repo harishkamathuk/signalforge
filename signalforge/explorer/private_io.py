@@ -64,7 +64,8 @@ class ApprovedReader:
     """
 
     def __init__(
-        self, root: Path, refs: tuple[PinnedFileRef, ...], budget: ReadBudget | TrustedLocalReadMeter,
+        self, root: Path, refs: tuple[PinnedFileRef, ...],
+        budget: ReadBudget | TrustedLocalReadMeter,
         *, accepted_modes: frozenset[int] = frozenset({0o600}),
         membership: dict[str, frozenset[str]] | None = None,
         absent: frozenset[str] = frozenset(),
