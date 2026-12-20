@@ -14,10 +14,11 @@ from signalforge.explorer.boundary_source import (
     BoundaryBinding,
     admit_boundary_parent,
     boundary_resources,
+    trusted_local_resources,
 )
 from signalforge.explorer.contracts import IS_END, AdapterUnavailable
 from signalforge.explorer.diagnostics import OperationalFailure
-from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
+from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget, TrustedLocalReadMeter
 
 
 def _budget(length: int) -> ReadBudget:
@@ -179,3 +180,82 @@ def test_cpu_timeout_interrupts_operation():
         with boundary_resources(ReadBudget(100, 2, 100), cpu_seconds=1) as check:
             while True:
                 check()
+
+
+def test_trusted_local_meter_measures_without_legacy_quota():
+    meter = TrustedLocalReadMeter()
+    meter.debit(2 * 1024**3)
+    meter.debit(512 * 1024**2)
+    assert meter.bytes_read == 5 * 1024**3 // 2
+    assert meter.reads == 2
+    original = ReadBudget(2, 1, 2)
+    original.debit(2)
+    with pytest.raises(OperationalFailure):
+        original.debit(1)
+    with pytest.raises(AdapterUnavailable):
+        meter.debit(0)
+
+
+def test_trusted_local_mapping_avoids_old_aggregate_limit_and_oos_decoding(tmp_path):
+    from signalforge.explorer.diagnostics import Category
+
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    rows = [
+        {"time": int(at.timestamp()),
+         "open": "100.000" if at < IS_END else "UNPARSEABLE_OOS",
+         "high": "100.000" if at < IS_END else "UNPARSEABLE_OOS",
+         "low": "100.000" if at < IS_END else "UNPARSEABLE_OOS",
+         "close": "100.000" if at < IS_END else "UNPARSEABLE_OOS",
+         "volume": "5"}
+        for at in (start, IS_END)
+    ]
+    raw = json.dumps({"success": True, "result": rows}).encode()
+    source = root / "chunk.json"
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    digest = hashlib.sha256(raw).hexdigest()
+    binding = BoundaryBinding(
+        schema="sf367-boundary-is-source-admission-v1",
+        study_identity_sha256="1" * 64, qualification_sha256="2" * 64,
+        authority_sha256="3" * 64, evidence_manifest_sha256="4" * 64,
+        independent_audit_sha256="5" * 64, diagnostic_sha256="6" * 64,
+        parent_raw_sha256=digest, chunk_identity="fictional-chunk",
+        chunk_start=start, chunk_end=end, size_policy="OBSERVED_RESOURCE_ONLY",
+    )
+    meter = TrustedLocalReadMeter()
+    meter.debit(2 * 1024**3 + 1)  # synthetic prior reads; no large fixture
+    observed = ApprovedObservedReader(
+        root, (ObservedSizeRef("chunk.json", digest),), meter,
+        check=lambda: None,
+    )
+    calls = []
+    with trusted_local_resources(meter) as check:
+        result = admit_boundary_parent(
+            observed, "chunk.json", binding, allow_volume=True,
+            authority_check=check, on_economic_decode=calls.append,
+        )
+    assert len(result.candles) == 1
+    assert result.candles[0].open == "100.000"
+    assert calls == ["open", "high", "low", "close", "volume"]
+    assert meter.bytes_read == 2 * 1024**3 + 1 + len(raw)
+    assert meter.reads == 2
+
+    changed = ApprovedObservedReader(
+        root, (ObservedSizeRef("chunk.json", "0" * 64),), meter,
+        check=lambda: None,
+    )
+    with trusted_local_resources(meter) as check:
+        with pytest.raises(AdapterUnavailable):
+            admit_boundary_parent(
+                changed, "chunk.json", binding, allow_volume=True,
+                authority_check=check,
+            )
+
+    with pytest.raises(OperationalFailure) as caught:
+        with trusted_local_resources(meter):
+            raise KeyboardInterrupt()
+    assert caught.value.category == Category.INTERRUPTED
+    with trusted_local_resources(meter) as check:
+        check()
