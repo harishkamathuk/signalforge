@@ -124,7 +124,10 @@ class ApprovedObservedReader(ApprovedReader):
                             raise AdapterUnavailable()
                         self._check()
                         with mmap.mmap(
-                            snapshot.fileno(), size, access=mmap.ACCESS_READ,
+                            snapshot.fileno(),
+                            size,
+                            flags=mmap.MAP_PRIVATE,
+                            prot=mmap.PROT_READ,
                         ) as authenticated:
                             yield authenticated, size
                             self._check()
