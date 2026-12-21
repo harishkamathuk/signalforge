@@ -101,6 +101,7 @@ class ApprovedObservedReader(ApprovedReader):
                                 if count <= 0:
                                     raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
                                 written += count
+                                meter.parent_written(count)
                             remaining -= len(chunk)
                         self._check()
                         if stream.read(1):

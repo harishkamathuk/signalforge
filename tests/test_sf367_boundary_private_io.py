@@ -22,7 +22,7 @@ from signalforge.explorer.boundary_source import (
     trusted_local_resources,
 )
 from signalforge.explorer.contracts import IS_END, AdapterUnavailable
-from signalforge.explorer.diagnostics import OperationalFailure
+from signalforge.explorer.diagnostics import Category, OperationalFailure
 from signalforge.explorer.private_io import (
     ApprovedReader,
     PinnedFileRef,
@@ -490,3 +490,75 @@ def test_snapshot_allocation_failure_is_operational_not_scientific(tmp_path):
     assert failure.value.category == Category.RESOURCE_EXHAUSTED
     assert meter.reads == 1
     assert meter.parent_bytes_read == 0
+
+
+@pytest.mark.parametrize("fault", [errno.ENOMEM, errno.EIO])
+def test_trusted_saved_evidence_os_failure_category(tmp_path, fault):
+    """Only trusted LOCAL capacity failure is resource exhaustion; legacy fails closed."""
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    raw = b"fictional-saved"
+    path = root / "saved"
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    ref = PinnedFileRef("saved", hashlib.sha256(raw).hexdigest(), len(raw))
+    meter = TrustedLocalReadMeter()
+    reader = ApprovedReader(root, (ref,), meter)
+    original = os.fdopen
+
+    def deny_saved_stream(fd, mode, *args, **kwargs):
+        if mode == "rb":
+            os.close(fd)
+            raise OSError(fault, "fictional read fault")
+        return original(fd, mode, *args, **kwargs)
+
+    with patch("signalforge.explorer.private_io.os.fdopen", deny_saved_stream):
+        with pytest.raises(OperationalFailure if fault == errno.ENOMEM
+                           else AdapterUnavailable) as raised:
+            reader.read("saved")
+    if fault == errno.ENOMEM:
+        assert raised.value.category == Category.RESOURCE_EXHAUSTED
+    assert meter.reads == 1
+    assert meter.bytes_read == 0
+    legacy = ApprovedReader(root, (ref,), _budget(len(raw)))
+    with patch("signalforge.explorer.private_io.os.fdopen", deny_saved_stream):
+        with pytest.raises(AdapterUnavailable):
+            legacy.read("saved")
+
+
+@pytest.mark.parametrize("successful_write", [0, 19])
+def test_snapshot_write_failure_reports_only_completed_bytes(tmp_path, successful_write):
+    """A read/hash is not a copy; partial OS writes are reported precisely."""
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    raw = b"S" * 197
+    source = root / "parent"
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    meter = TrustedLocalReadMeter()
+    reader = ApprovedObservedReader(
+        root, (ObservedSizeRef("parent", hashlib.sha256(raw).hexdigest()),),
+        meter, check=lambda: None,
+    )
+    original_write = os.write
+    attempts = [0]
+
+    def fail_after_optional_short_write(fd, payload):
+        attempts[0] += 1
+        if attempts[0] == 1 and successful_write:
+            return original_write(fd, payload[:successful_write])
+        raise OSError(errno.ENOSPC, "fictional snapshot capacity failure")
+
+    with patch("signalforge.explorer.boundary_private_io.os.write",
+               fail_after_optional_short_write):
+        with pytest.raises(OperationalFailure) as raised:
+            with reader.mapped_observed("parent"):
+                pytest.fail("unverified snapshot became available")
+    assert raised.value.category == Category.RESOURCE_EXHAUSTED
+    assert meter.reads == 1
+    assert meter.bytes_read == len(raw)
+    assert meter.parent_bytes_read == len(raw)
+    assert meter.parent_hash_bytes == len(raw)
+    assert meter.parent_copy_bytes == successful_write
+    assert meter.verified_snapshot_bytes == 0
+    assert meter.completed_structural_bytes == 0

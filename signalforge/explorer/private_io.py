@@ -1,5 +1,6 @@
 """Descriptor-relative, pinned reads under the approved owner-UID T2 model."""
 
+import errno
 import hashlib
 import os
 import stat
@@ -50,6 +51,7 @@ class TrustedLocalReadMeter:
     reads: int = 0
     parent_bytes_read: int = 0
     parent_hash_bytes: int = 0
+    parent_copy_bytes: int = 0
     verified_snapshot_bytes: int = 0
     completed_structural_bytes: int = 0
 
@@ -81,6 +83,12 @@ class TrustedLocalReadMeter:
         self.bytes_read += size
         self.parent_bytes_read += size
         self.parent_hash_bytes += size
+
+    def parent_written(self, size: int) -> None:
+        """Count only bytes successfully written to the immutable parent snapshot."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.parent_copy_bytes += size
 
     def snapshot_verified(self, size: int) -> None:
         """Measure completed immutable-snapshot SHA verification."""
@@ -250,7 +258,10 @@ class ApprovedReader:
                     return data
             finally:
                 os.close(fd)
-        except OSError:
+        except OSError as exc:
+            if (isinstance(meter, TrustedLocalReadMeter)
+                    and exc.errno in (errno.ENOMEM, errno.ENOSPC, errno.EDQUOT)):
+                raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
             raise AdapterUnavailable() from None
 
     @staticmethod

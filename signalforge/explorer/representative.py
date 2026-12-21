@@ -156,7 +156,7 @@ def create_representative(
         if sys.stderr.isatty():
             print(
                 f"SF367_LOCAL_{stage} reads={budget.reads} bytes={budget.bytes_read}"
-                f" parent_copy_bytes={budget.parent_bytes_read}"
+                f" parent_copy_bytes={budget.parent_copy_bytes}"
                 f" parent_copy_sha_bytes={budget.parent_hash_bytes}"
                 f" verified_snapshot_sha_bytes={budget.verified_snapshot_bytes}"
                 f" completed_structure_bytes={budget.completed_structural_bytes}",
