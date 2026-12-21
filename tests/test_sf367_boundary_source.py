@@ -219,3 +219,42 @@ def test_excluded_invalid_token_type_denied_before_economic_conversion(token):
     with pytest.raises(AdapterUnavailable):
         _project(raw, start, end, on_economic_decode=calls.append)
     assert calls == []
+
+
+def test_legacy_whitespace_retained_and_mapped_work_is_bounded(tmp_path):
+    """The new structural whitespace limit only applies to sealed LOCAL sources."""
+    from signalforge.explorer.boundary_private_io import ApprovedObservedReader, ObservedSizeRef
+    from signalforge.explorer.boundary_source import admit_boundary_parent, trusted_local_resources
+    from signalforge.explorer.private_io import TrustedLocalReadMeter
+
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    valid = _raw(start, end)
+    padded = valid.replace(b'{"success"', b'{' + b' ' * 2048 + b'"success"')
+    assert len(_project(padded, start, end).candles) == 1
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    source = root / "chunk.json"
+    source.write_bytes(padded)
+    source.chmod(0o600)
+    meter = TrustedLocalReadMeter()
+    reader = ApprovedObservedReader(
+        root, (ObservedSizeRef("chunk.json", hashlib.sha256(padded).hexdigest()),),
+        meter, check=lambda: None,
+    )
+    conversions = []
+    with trusted_local_resources(meter) as check:
+        with pytest.raises(AdapterUnavailable):
+            admit_boundary_parent(
+                reader, "chunk.json", _binding(padded, start, end),
+                authority_check=check, allow_volume=True,
+                on_economic_decode=conversions.append,
+            )
+    assert conversions == []
+    assert meter.parent_bytes_read == len(padded)
+    assert meter.parent_hash_bytes == len(padded)
+    assert meter.verified_snapshot_bytes == len(padded)
+    assert meter.completed_structural_bytes == 0
+
+    giant_numeric = valid.replace(b'"time":', b'"time":' + b'9' * 2048, 1)
+    with pytest.raises(AdapterUnavailable):
+        _project(giant_numeric, start, end)

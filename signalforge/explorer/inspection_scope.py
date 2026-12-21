@@ -118,5 +118,5 @@ class BoundaryLineage(StrictModel):
     intersection_end: str
     is_semantic_sha256: Hex64
     private_lineage_sha256: Hex64
-    observed_resource_bytes: Annotated[int, Field(gt=0, le=512 * 1024**2)]
+    observed_resource_bytes: Annotated[int, Field(gt=0)]
     complete: Literal[True]

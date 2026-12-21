@@ -12,7 +12,12 @@ from signalforge.explorer.candles import read_candle_window
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.diagnostics import OperationalFailure, Stage, StartupDiagnostics
 from signalforge.explorer.inspection_scope import InspectionSelection, ProjectionSelection
-from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
+from signalforge.explorer.private_io import (
+    ApprovedReader,
+    PinnedFileRef,
+    ReadBudget,
+    TrustedLocalReadMeter,
+)
 from signalforge.explorer.projection import project_approved_decision
 from signalforge.explorer.saved_evidence import admit_saved_lanes, check_anchors
 from signalforge.explorer.scope import ApprovedScope, FileRef, LaneKey, utc
@@ -76,7 +81,8 @@ def build_approved_view(
 
 
 def _saved_cohort_reader(
-    scope: ApprovedScope | ProjectionSelection, custody_root: Path, budget: ReadBudget,
+    scope: ApprovedScope | ProjectionSelection, custody_root: Path,
+    budget: ReadBudget | TrustedLocalReadMeter,
     check: Callable[[], None],
 ) -> ApprovedReader:
     """Share exact custody membership with boundary admission."""
@@ -97,7 +103,8 @@ def _saved_cohort_reader(
 
 
 def read_saved_cohort(
-    scope: ApprovedScope | ProjectionSelection, custody_root: Path, budget: ReadBudget,
+    scope: ApprovedScope | ProjectionSelection, custody_root: Path,
+    budget: ReadBudget | TrustedLocalReadMeter,
     check: Callable[[], None], provenance: dict[str, object] | None,
 ) -> tuple[dict[LaneKey, dict[str, object]], dict[LaneKey, tuple[str, str | None]]]:
     """Share saved-lane authentication with boundary admission."""

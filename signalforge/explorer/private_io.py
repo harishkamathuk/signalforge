@@ -1,5 +1,6 @@
 """Descriptor-relative, pinned reads under the approved owner-UID T2 model."""
 
+import errno
 import hashlib
 import os
 import stat
@@ -38,6 +39,70 @@ class ReadBudget:
         self.remaining_reads -= 1
 
 
+@dataclass
+class TrustedLocalReadMeter:
+    """Measure authorised owner-private LOCAL reads without legacy quotas.
+
+    This is not source or scientific authority. Only SF367 representative
+    admission may select it; ordinary ReadBudget callers remain unchanged.
+    """
+
+    bytes_read: int = 0
+    reads: int = 0
+    parent_bytes_read: int = 0
+    parent_hash_bytes: int = 0
+    parent_copy_bytes: int = 0
+    verified_snapshot_bytes: int = 0
+    completed_structural_bytes: int = 0
+
+    def debit(self, size: int) -> None:
+        """One completed bounded metadata or saved-evidence read."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.bytes_read += size
+        self.reads += 1
+
+    def begin_saved(self) -> None:
+        """Count one pinned saved-evidence read attempt."""
+        self.reads += 1
+
+    def saved_chunk(self, size: int) -> None:
+        """Count only bytes consumed from the accepted saved-evidence file."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.bytes_read += size
+
+    def begin_parent(self) -> None:
+        """Count one physical parent open, including failed attempts."""
+        self.reads += 1
+
+    def parent_chunk(self, size: int) -> None:
+        """Account exact parent bytes actually copied and hashed in one pass."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.bytes_read += size
+        self.parent_bytes_read += size
+        self.parent_hash_bytes += size
+
+    def parent_written(self, size: int) -> None:
+        """Count only bytes successfully written to the immutable parent snapshot."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.parent_copy_bytes += size
+
+    def snapshot_verified(self, size: int) -> None:
+        """Measure completed immutable-snapshot SHA verification."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.verified_snapshot_bytes += size
+
+    def structure_completed(self, size: int) -> None:
+        """Measure completed timestamp/structural scan, even if projection later fails."""
+        if type(size) is not int or size <= 0:
+            raise AdapterUnavailable()
+        self.completed_structural_bytes += size
+
+
 class ApprovedReader:
     """Read only pinned resources; exact membership/marker checks are separate.
 
@@ -46,7 +111,8 @@ class ApprovedReader:
     """
 
     def __init__(
-        self, root: Path, refs: tuple[PinnedFileRef, ...], budget: ReadBudget,
+        self, root: Path, refs: tuple[PinnedFileRef, ...],
+        budget: ReadBudget | TrustedLocalReadMeter,
         *, accepted_modes: frozenset[int] = frozenset({0o600}),
         membership: dict[str, frozenset[str]] | None = None,
         absent: frozenset[str] = frozenset(),
@@ -146,7 +212,11 @@ class ApprovedReader:
         if ref is None:
             raise AdapterUnavailable()
         parts = self._parts(relative_path)
-        self._budget.debit(ref.size_bytes)
+        meter = self._budget
+        if isinstance(meter, TrustedLocalReadMeter):
+            meter.begin_saved()
+        else:
+            meter.debit(ref.size_bytes)
         try:
             fd = self._open_dir(parts[:-1])
             try:
@@ -167,6 +237,8 @@ class ApprovedReader:
                         block = stream.read(min(remaining, 1024**2))
                         if not block:
                             raise AdapterUnavailable()
+                        if isinstance(meter, TrustedLocalReadMeter):
+                            meter.saved_chunk(len(block))
                         buffer.extend(block)
                         remaining -= len(block)
                     self._check()
@@ -186,7 +258,10 @@ class ApprovedReader:
                     return data
             finally:
                 os.close(fd)
-        except OSError:
+        except OSError as exc:
+            if (isinstance(meter, TrustedLocalReadMeter)
+                    and exc.errno in (errno.ENOMEM, errno.ENOSPC, errno.EDQUOT)):
+                raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
             raise AdapterUnavailable() from None
 
     @staticmethod
