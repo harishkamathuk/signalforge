@@ -3,6 +3,7 @@
 import hashlib
 import json
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -258,3 +259,108 @@ def test_legacy_whitespace_retained_and_mapped_work_is_bounded(tmp_path):
     giant_numeric = valid.replace(b'"time":', b'"time":' + b'9' * 2048, 1)
     with pytest.raises(AdapterUnavailable):
         _project(giant_numeric, start, end)
+
+
+def test_decode_is_scientific_notation_exact_normalisation():
+    from signalforge.explorer import boundary_source as module
+
+    decimal, lexeme = module._decode_is(b"1.23e2", (0, 6), volume=False)
+    assert decimal == Decimal("1.23e2") == Decimal("123")
+    assert lexeme == "123"
+
+    decimal, lexeme = module._decode_is(b'"1.5E-2"', (0, 8), volume=False)
+    assert decimal == Decimal("0.015")
+    assert lexeme == "0.015"
+
+    decimal, lexeme = module._decode_is(b"0e85", (0, 4), volume=False)
+    assert decimal == Decimal("0")
+    assert lexeme == "0"
+
+
+def test_decode_is_fixed_point_representations_unchanged():
+    from signalforge.explorer import boundary_source as module
+
+    for token in (b"100.000", b"0.015", b"4"):
+        decimal, lexeme = module._decode_is(
+            token, (0, len(token)), volume=(token == b"4"),
+        )
+        assert lexeme == token.decode("ascii")
+        assert decimal == Decimal(token.decode("ascii"))
+
+
+def test_decode_is_malformed_and_excessive_scientific_notation_rejected():
+    from signalforge.explorer import boundary_source as module
+
+    for token in (b"1e", b"e3", b"1.2.3e4", b"1E", b"01e3", b"NaN", b"Infinity"):
+        with pytest.raises(AdapterUnavailable):
+            module._decode_is(token, (0, len(token)), volume=False)
+    for token in (b"1e999999", b"1e-999999", b"1e84"):
+        with pytest.raises(AdapterUnavailable):
+            module._decode_is(token, (0, len(token)), volume=False)
+
+
+def test_decode_is_fixed_point_output_length_boundary():
+    from signalforge.explorer import boundary_source as module
+
+    token = b"1" + b"0" * 83
+    decimal, lexeme = module._decode_is(token, (0, len(token)), volume=False)
+    assert len(lexeme) == 84
+    assert decimal == Decimal(token.decode("ascii"))
+
+
+def test_boundary_projection_with_scientific_high_normalises():
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+    rows = []
+    for at in range(int(start.timestamp()), int(end.timestamp()), 60):
+        inside = int(IS_START.timestamp()) <= at < int(IS_END.timestamp())
+        if inside:
+            row = {
+                "time": at, "open": "100.000", "high": "1.23e2",
+                "low": "100.000", "close": "100.000", "volume": "4",
+            }
+        else:
+            row = {
+                "time": at, "open": "OOS", "high": "OOS",
+                "low": "OOS", "close": "OOS", "volume": "4",
+            }
+        rows.append(row)
+    raw = json.dumps({"success": True, "result": rows}, separators=(",", ":")).encode()
+    result = _project(raw, start, end)
+    assert len(result.candles) == 1
+    assert result.candles[0].high == "123"
+
+
+def test_scientific_normalisation_matches_fixed_point_digest():
+    start, end = IS_END - timedelta(minutes=1), IS_END + timedelta(minutes=1)
+
+    def _make(high: str) -> bytes:
+        rows = []
+        for at in range(int(start.timestamp()), int(end.timestamp()), 60):
+            inside = int(IS_START.timestamp()) <= at < int(IS_END.timestamp())
+            if inside:
+                row = {
+                    "time": at, "open": "100.000", "high": high,
+                    "low": "100.000", "close": "100.000", "volume": "4",
+                }
+            else:
+                row = {
+                    "time": at, "open": "OOS", "high": "OOS",
+                    "low": "OOS", "close": "OOS", "volume": "4",
+                }
+            rows.append(row)
+        return json.dumps({"success": True, "result": rows}, separators=(",", ":")).encode()
+
+    scientific = _project(_make("1.23e2"), start, end)
+    fixed = _project(_make("123"), start, end)
+    assert scientific.candles == fixed.candles
+    assert scientific.is_semantic_sha256 == fixed.is_semantic_sha256
+
+
+def test_scientific_is_values_do_not_decode_excluded_oos():
+    start, end = IS_END - timedelta(minutes=2), IS_END + timedelta(minutes=1)
+    raw = _raw(start, end, oos="NON_NUMERIC_OOS").replace(b"100.000", b"1e3")
+    calls = []
+    result = _project(raw, start, end, on_economic_decode=calls.append)
+    assert len(result.candles) == 2
+    assert calls == ["open", "high", "low", "close", "volume"] * 2
+    assert all(c.open == "1000" for c in result.candles)
