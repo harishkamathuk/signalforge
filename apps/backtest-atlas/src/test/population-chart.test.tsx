@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import fixture from '../../../../tests/fixtures/sf367/chart-v1.json';
 import { agrees, chartPacket } from '@/research/chart-contract';
+import type { Decision } from '@/research/connected-contract';
 import { ConnectedChart } from '@/components/workstation/ConnectedChart';
 
 vi.mock('lightweight-charts', () => ({ createChart: () => { throw new Error('no canvas in fixture'); } }));
@@ -13,9 +14,11 @@ const assurance = {
   oos: 'SEALED', execution_valid: false,
 };
 function packet() {
-  const data = structuredClone(fixture);
-  data.chart.view.candles.pop(); // expiry is an exclusive boundary at 00:10
-  return { ...data, schema: 'sf-research-chart-population-v1', assurance };
+  const data = chartPacket.parse(structuredClone(fixture));
+  const chart = data.chart;
+  if (chart.status !== 'AVAILABLE') throw new Error('Expected an available fictional chart fixture');
+  chart.view.candles.pop(); // expiry is an exclusive boundary at 00:10
+  return { ...data, chart, schema: 'sf-research-chart-population-v1', assurance };
 }
 
 describe('fictional population assurance and context', () => {
@@ -29,7 +32,7 @@ describe('fictional population assurance and context', () => {
   it('keeps early terminal candles without covering future metadata', () => {
     const data = packet();
     const blocked = data.chart.view.lanes.ADVERSE_RAW.BTC_OLHC_PATH_V1;
-    data.chart.view.lanes.ADVERSE_RAW.BTC_OHLC_PATH_V1 = blocked as never;
+    data.chart.view.lanes.ADVERSE_RAW.BTC_OHLC_PATH_V1 = blocked;
     data.chart.view.candles = data.chart.view.candles.slice(0, 8);
     expect(chartPacket.safeParse(data).success).toBe(true);
     data.chart.view.candles.pop(); // omit terminal opening bucket
@@ -53,7 +56,9 @@ describe('fictional population assurance and context', () => {
     if (parsed.chart.status === 'AVAILABLE') expect(screen.getByText('Saved decision context')).toBeDefined();
   });
   it('permits registered context-unsupported dispositions without changing legacy agreement', () => {
-    const decision = { decision_id: fixture.decision_id, scenarios: [] } as never;
+    const decision: Decision = {
+      decision_id: fixture.decision_id, decision_end_utc: fixture.decision_id, scenarios: [],
+    };
     const unavailable = { status: 'UNAVAILABLE', reason_code: 'UNSUPPORTED' } as const;
     expect(agrees(unavailable, decision, true)).toBe(true);
     expect(agrees(unavailable, decision)).toBe(false);
