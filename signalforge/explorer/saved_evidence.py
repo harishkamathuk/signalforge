@@ -91,11 +91,11 @@ def _check_consumed(raw: bytes, kind: str, permit: str, nonce: str) -> None:
     )
 
 
-def _read_lane(
+def authenticate_lane(
     scope: ApprovedScope | ProjectionSelection, lane: SavedSet, reader: ApprovedReader,
     used: tuple[set[str], set[str], set[str]],
-    provenance: dict[str, object] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+) -> dict[str, bytes]:
+    """Authenticate complete pinned components and custody without economic decoding."""
     s, c, r, name = scope.source_binding, lane.components, lane.records, lane.name
     reader.require_absent(name + ".staging")
     reader.check_membership(name)
@@ -161,6 +161,16 @@ def _read_lane(
         policy=lane.policy, profile=lane.profile, worker_bytes=worker_raw,
         ack_bytes=ack_raw, blobs=blobs,
     ))
+    return blobs
+
+
+def _read_lane(
+    scope: ApprovedScope | ProjectionSelection, lane: SavedSet, reader: ApprovedReader,
+    used: tuple[set[str], set[str], set[str]],
+    provenance: dict[str, object] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    s, name = scope.source_binding, lane.name
+    blobs = authenticate_lane(scope, lane, reader, used)
     _require(verify_scenario_v2_saved_structure(
         blobs["scenario-result.json"], blobs["source-quality.json"],
         blobs["strict-reference.json"], historical_audit_sha256=s.independent_audit_sha256,

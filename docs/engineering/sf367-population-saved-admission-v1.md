@@ -7,6 +7,8 @@ within the [consolidated increment](https://github.com/harishkamathuk/signalforg
 Targeted independent scientific review: **04.66**, then explicit 00 acceptance.
 This document grants no authentic admission, source access or publication authority.
 
+**Integration update:** [00 conditional integration direction](https://github.com/harishkamathuk/signalforge/issues/367#issuecomment-7919480818) accepts the normative direction for fictional integration after the exact-revision 04.65 T1 review. The [integrated delta](sf367-population-integration-v1.md) now specifies that implementation; scientific adoption remains PROPOSED and requires integrated 04.66 review.
+
 ## Exact proposed normative delta
 
 Append the following population-only exception to SF367 minimum chart §1's
@@ -105,9 +107,9 @@ SF308 scientific qualification contract, G1–G4, or historical source qualifica
   verification. The experimental branch returns a separate internal token,
   never COMPLETE; legacy wrappers reject that token.
 
-**Not yet proven/integrated:** complete four-lane custody/ACK/consumption and
+**Historical T1 boundary at `56a66f8`:** complete four-lane custody/ACK/consumption and
 oracle admission through this new parser, authentic producer applicability,
-population persistence/recovery or presentation. Existing custody checks are
+population persistence/recovery or presentation were not demonstrated by the T1 checkpoint. The integrated fictional delta and its own tests address these separately. Existing custody checks are
 unchanged, not replaced by caller-supplied hashes. The all-window structural core
 is reused; this does not establish independent scientific acceptance of scoped
 economic verification. No G1–G4 preservation claim may be inferred from these T1

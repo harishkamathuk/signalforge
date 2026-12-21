@@ -30,6 +30,7 @@ export interface ConnectedSnapshot {
   inventory: Inventory['inventory'];
   page: Page;
   chart: Chart | null;
+  populationReview?: boolean;
   detail: Detail | null;
 }
 async function readTarget(targetString: string, signal: AbortSignal, mode: Mode) {
@@ -108,10 +109,11 @@ export async function loadConnected(request: ConnectedRequest, signal: AbortSign
       if (listed && !sameDecision(listed, selected.value.decision)) throw new ConnectedFailure('INVALID_RESPONSE');
       detail = selected.value;
       const result = await read('/v2/studies/' + study.study_id + '/decisions/' + request.decision + '/chart', signal);
-      if (result.kind !== 'chart' || !agrees(result.value.chart, detail.decision)) throw new ConnectedFailure('INVALID_RESPONSE');
+      if (result.kind !== 'chart' || !agrees(result.value.chart, detail.decision, result.value.schema === 'sf-research-chart-population-v1')) throw new ConnectedFailure('INVALID_RESPONSE');
       chart = result.value.chart;
     }
-    return { study, inventory: inventory.value.inventory, page: page.value, detail, chart };
+    return { study, inventory: inventory.value.inventory, page: page.value, detail, chart,
+      ...(support.value.schema === 'sf-research-chart-population-v1' ? { populationReview: true } : {}) };
   } catch (error) {
     const code = error instanceof ConnectedFailure ? error.code : 'DISCONNECTED';
     throw new ConnectedFailure(code, true);

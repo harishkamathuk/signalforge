@@ -22,7 +22,16 @@ from decimal import Decimal, InvalidOperation
 from functools import partial
 from typing import Literal
 
-from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, Candle
+from signalforge.explorer.contracts import (
+    IS_END as IS_END,
+)
+from signalforge.explorer.contracts import (
+    IS_START as IS_START,
+)
+from signalforge.explorer.contracts import (
+    AdapterUnavailable,
+    Candle,
+)
 from signalforge.explorer.diagnostics import AdmissionAbort, Category, OperationalFailure
 from signalforge.explorer.private_io import ReadBudget, TrustedLocalReadMeter
 
@@ -289,7 +298,11 @@ def _decode_is(
     else:
         source = token
         value = source.decode("ascii", errors="strict")
-    if len(source) > 84 or _NUMBER.fullmatch(source) is None:
+    # The original source parser accepts quoted fixed-point Decimal strings,
+    # including leading zeros. JSON numeric grammar applies to bare numbers;
+    # preserve already accepted fixed-point source lexemes exactly.
+    quoted_fixed = token.startswith(b'"') and _DECIMAL.fullmatch(source) is not None
+    if len(source) > 84 or (not quoted_fixed and _NUMBER.fullmatch(source) is None):
         raise AdapterUnavailable()
     try:
         decimal = Decimal(value)
@@ -305,12 +318,12 @@ def _decode_is(
     if decimal.is_zero():
         if decimal.is_signed():
             raise AdapterUnavailable()
-        fixed = "0"
+        fixed = value if quoted_fixed else "0"
     elif abs(exponent) > 84:
         raise AdapterUnavailable()
     else:
         try:
-            fixed = format(decimal, "f")
+            fixed = value if quoted_fixed else format(decimal, "f")
         except (ValueError, InvalidOperation, OverflowError):
             raise AdapterUnavailable() from None
     if (len(fixed) > 84

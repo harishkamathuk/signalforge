@@ -254,36 +254,7 @@ def verify_fictional_saved_bytes(
         scope.start, scope.split, scope.finish = (
             _utc(window[k]) for k in ("is_start", "oos_start", "measured_end")
         )
-        outcomes = envelope["result"]["outcomes"]
-        _require(set(envelope["result"]) == {
-            "mode", "schema_version", "scenario_run_id", "execution_valid", "certainty",
-            "replay_verified", "is_observed", "oos_observed", "unsupported", "failure",
-            "failure_bucket", "event_count", "terminal_active_state", "attempted_outcome_count",
-            "attempted_trace_count", "blocked_actionable_count", "failure_opportunity_id",
-            "failure_signal_interval_start", "last_complete_bucket", "method_status", "outcomes",
-            "trace", "blocked_decisions", "report_contract", "companion_sha256",
-        }, "UNKNOWN_RESULT_FIELDS")
-        for blocked in envelope["result"]["blocked_decisions"]:
-            _require(set(blocked) == {"interval_start", "interval_end",
-                                     "blocking_opportunity_id", "blocking_state"},
-                     "UNKNOWN_BLOCKED_FIELDS")
-        outcome_fields = {
-            "opportunity_id", "certainty", "state", "reason", "entry_bucket", "exit_bucket",
-            "entry_price", "exit_price", "r", "holding_span_1m_buckets",
-            "signal_interval_start", "signal_interval_end", "valid_until_boundary",
-            "strategy_cutoff_boundary", "terminal_event_bucket", "attempted_entry_bucket",
-            "modeled_stop_price", "modeled_target_price",
-        }
-        for row in outcomes:
-            _require(set(row) == outcome_fields, "UNKNOWN_OUTCOME_FIELDS")
-            if row["state"] == "CLOSED":
-                _require(all(isinstance(row[k], (OpaqueNumber, OpaqueText)) for k in (
-                    "entry_price", "exit_price", "r", "modeled_stop_price",
-                    "modeled_target_price")), "INVALID_CLOSED_ECONOMIC_SHAPE")
-            if row["state"] == "EXPIRED":
-                _require(all(row[k] is None for k in (
-                    "entry_price", "exit_price", "r", "modeled_target_price")),
-                    "NONFILL_ECONOMIC_SHAPE")
+        validate_shapes(envelope)
         # Finish the entire structural/causal pass before any economic check.
         # Reuse immutable bytes in a second pass; no original inputs are reopened.
         for economic_phase in (False, True):
@@ -297,9 +268,43 @@ def verify_fictional_saved_bytes(
             "CONTAINED_IS_CANDIDATE" if scope.eligible(row) else
             "OUTSIDE_IS" if _utc(row["signal_interval_end"]) >= scope.split else
             "BOUNDARY_CENSORED" if _utc(row["terminal_event_bucket"]) >= scope.split else
-            "UNSUPPORTED" for row in outcomes
+            "UNSUPPORTED" for row in envelope["result"]["outcomes"]
         )
         return PrototypeVerdict(lifecycle_dispositions=dispositions)
     except (EvidenceBlocked, ValueError, TypeError, KeyError, AttributeError,
             ArithmeticError, RecursionError, MemoryError):
         raise AdapterUnavailable() from None
+
+
+def validate_shapes(envelope: dict[str, Any]) -> None:
+    """Validate closed outcome shapes without evaluating any economic token."""
+    outcomes = envelope["result"]["outcomes"]
+    _require(set(envelope["result"]) == {
+        "mode", "schema_version", "scenario_run_id", "execution_valid", "certainty",
+        "replay_verified", "is_observed", "oos_observed", "unsupported", "failure",
+        "failure_bucket", "event_count", "terminal_active_state", "attempted_outcome_count",
+        "attempted_trace_count", "blocked_actionable_count", "failure_opportunity_id",
+        "failure_signal_interval_start", "last_complete_bucket", "method_status", "outcomes",
+        "trace", "blocked_decisions", "report_contract", "companion_sha256",
+    }, "UNKNOWN_RESULT_FIELDS")
+    for blocked in envelope["result"]["blocked_decisions"]:
+        _require(set(blocked) == {"interval_start", "interval_end",
+                                 "blocking_opportunity_id", "blocking_state"},
+                 "UNKNOWN_BLOCKED_FIELDS")
+    outcome_fields = {
+        "opportunity_id", "certainty", "state", "reason", "entry_bucket", "exit_bucket",
+        "entry_price", "exit_price", "r", "holding_span_1m_buckets",
+        "signal_interval_start", "signal_interval_end", "valid_until_boundary",
+        "strategy_cutoff_boundary", "terminal_event_bucket", "attempted_entry_bucket",
+        "modeled_stop_price", "modeled_target_price",
+    }
+    for row in outcomes:
+        _require(set(row) == outcome_fields, "UNKNOWN_OUTCOME_FIELDS")
+        if row["state"] == "CLOSED":
+            _require(all(isinstance(row[k], (OpaqueNumber, OpaqueText)) for k in (
+                "entry_price", "exit_price", "r", "modeled_stop_price",
+                "modeled_target_price")), "INVALID_CLOSED_ECONOMIC_SHAPE")
+        if row["state"] == "EXPIRED":
+            _require(all(row[k] is None for k in (
+                "entry_price", "exit_price", "r", "modeled_target_price")),
+                "NONFILL_ECONOMIC_SHAPE")

@@ -5,6 +5,8 @@ module. Owner/OS are trusted (T2); hashes protect registered bytes, not a hostil
 owner rewriting every trust record. Only view.json is ever served to a browser.
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -13,11 +15,14 @@ import secrets
 import stat
 import threading
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field, StringConstraints, model_validator
 
 from signalforge.explorer.contracts import AdapterUnavailable, AuthenticView, StrictModel
+
+if TYPE_CHECKING:
+    from signalforge.explorer.population import PopulationArtifact
 
 Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Key = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,80}$")]
@@ -108,6 +113,7 @@ class Receipt(StrictModel):
 
     schema_id: Literal[
         "sf335-private-publication-v1", "sf367-representative-publication-v1",
+        "sf367-population-fictional-publication-v1",
     ] = Field(alias="schema")
     payload_sha256: Hex
     qualification_sha256: Hex
@@ -119,12 +125,16 @@ class Receipt(StrictModel):
     authority: Literal[
         "APPROVE_STANDING_LOCAL_IS_RESEARCH_AND_DEVELOPMENT_AUTHORITY_V1",
         "APPROVE_SF367_REPRESENTATIVE_CHART_INTEGRATION_V1",
+        "FICTIONAL_SF367_POPULATION_REVIEW_V1",
     ]
     # Closed projection selection and identity are validated by the creator.
     provenance: dict[str, object]
 
     @model_validator(mode="after")
-    def compatible_authority(self) -> "Receipt":
+    def compatible_authority(self) -> Receipt:
+        if ((self.schema_id == "sf367-population-fictional-publication-v1")
+                != (self.authority == "FICTIONAL_SF367_POPULATION_REVIEW_V1")):
+            raise AdapterUnavailable()
         if ((self.schema_id == "sf335-private-publication-v1")
                 != (self.authority ==
                     "APPROVE_STANDING_LOCAL_IS_RESEARCH_AND_DEVELOPMENT_AUTHORITY_V1")):
@@ -214,7 +224,12 @@ class ArtifactStore:
         raw = read_private(obj / "view.json", 256 * 1024)
         if digest(raw) != reg.payload_sha256:
             raise AdapterUnavailable()
-        view = AuthenticView.model_validate_json(raw)
+        if receipt.schema_id == "sf367-population-fictional-publication-v1":
+            from signalforge.explorer.population import PopulationArtifact
+
+            view: AuthenticView | PopulationArtifact = PopulationArtifact.model_validate_json(raw)
+        else:
+            view = AuthenticView.model_validate_json(raw)
         if view.wire_bytes() != raw:
             raise AdapterUnavailable()
         return raw
@@ -231,7 +246,8 @@ class ArtifactStore:
             if state.qualification_sha256 != qualification_sha256 or state.state != "VALID":
                 raise AdapterUnavailable()
 
-    def publish(self, case: str, view: AuthenticView, receipt: Receipt) -> None:
+    def publish(self, case: str, view: AuthenticView | PopulationArtifact,
+                receipt: Receipt) -> None:
         """Publish all-or-none by committing registration last, with no overwrite.
 
         A crash may leave an unregistered object/status. It is never viewable;
