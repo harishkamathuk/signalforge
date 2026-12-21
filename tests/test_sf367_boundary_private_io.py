@@ -1,8 +1,10 @@
 """Fictional branch-B descriptor checks and unchanged v1 approved-reader tests."""
 
 import errno
+import fcntl
 import hashlib
 import json
+import mmap
 import os
 import resource
 import subprocess
@@ -562,3 +564,40 @@ def test_snapshot_write_failure_reports_only_completed_bytes(tmp_path, successfu
     assert meter.parent_copy_bytes == successful_write
     assert meter.verified_snapshot_bytes == 0
     assert meter.completed_structural_bytes == 0
+
+
+def test_mapped_observed_requests_private_read_only_mapping_after_sealing(tmp_path):
+    """Regression: sealed immutable snapshot must be mapped MAP_PRIVATE/PROT_READ."""
+    root = tmp_path / "source"
+    root.mkdir(mode=0o700)
+    raw = b"fictional-private-mapping"
+    source = root / "parent"
+    source.write_bytes(raw)
+    source.chmod(0o600)
+    digest = hashlib.sha256(raw).hexdigest()
+    meter = TrustedLocalReadMeter()
+    reader = ApprovedObservedReader(
+        root, (ObservedSizeRef("parent", digest),), meter, check=lambda: None,
+    )
+
+    captured = {}
+    original_mmap = mmap.mmap
+
+    def spy(fd, size, *args, **kwargs):
+        seals = fcntl.fcntl(fd, fcntl.F_GET_SEALS)
+        required = (fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW
+                    | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        assert seals & required == required, "mapping requested before sealing"
+        captured["args"] = (fd, size) + args
+        captured["kwargs"] = dict(kwargs)
+        return original_mmap(fd, size, *args, **kwargs)
+
+    with patch("signalforge.explorer.boundary_private_io.mmap.mmap", spy):
+        with reader.mapped_observed("parent") as (frozen, observed_size):
+            assert observed_size == len(raw)
+            assert bytes(frozen) == raw
+
+    assert captured["kwargs"].get("flags") == mmap.MAP_PRIVATE
+    assert captured["kwargs"].get("prot") == mmap.PROT_READ
+    assert "access" not in captured["kwargs"]
+    assert captured["kwargs"].get("access") is None
