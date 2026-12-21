@@ -427,7 +427,7 @@ def test_more_than_44_actual_saved_evidence_reads_then_boundary_admission(tmp_pa
     assert meter.bytes_read == 45 * len(b"fictional-saved") + len(raw)
 
 
-def test_sealed_snapshot_survives_truncation_in_isolated_process(tmp_path):
+def test_sealed_snapshot_survives_truncation_in_isolated_process():
     """A regression to source-backed mmap must fail in a child, never kill pytest."""
     script = r"""
 import hashlib
@@ -453,9 +453,12 @@ with TemporaryDirectory() as temp:
         assert hashlib.sha256(frozen).hexdigest() == digest
 print('SEALED_SNAPSHOT_OK')
 """
+    # Keep the repository cwd so pytest-cov's inherited subprocess startup
+    # resolves the same branch-coverage configuration as the parent. The
+    # child already creates its own temporary directory for all source I/O.
     result = subprocess.run(
         [sys.executable, "-c", script],
-        cwd=tmp_path, text=True, capture_output=True, check=False,
+        text=True, capture_output=True, check=False,
     )
     assert result.returncode == 0, "isolated snapshot regression"
     assert result.stdout.strip() == "SEALED_SNAPSHOT_OK"
