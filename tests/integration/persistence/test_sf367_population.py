@@ -10,7 +10,11 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+
+# Import the fixture explicitly: collecting its test module first gives a
+# pytest_plugins registration module-local visibility, not population visibility.
 from test_sf367_chart import _cleanup
+from test_sf367_chart import engine as engine
 
 from signalforge.explorer import boundary_source, saved_evidence
 from signalforge.explorer.artifact import ArtifactStore, digest, encoded
@@ -36,8 +40,6 @@ from signalforge.persistence.research_models import chart_lanes, charts, qualifi
 from signalforge.persistence.research_provenance import OriginalLane
 from signalforge.research.scenario_reportability import _decode_canonical
 from signalforge.research.sf308_science_v2 import cross_lane_decision_causes
-
-pytest_plugins = ["test_sf367_chart"]
 
 
 @pytest.fixture
