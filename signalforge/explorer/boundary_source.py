@@ -289,17 +289,37 @@ def _decode_is(
     else:
         source = token
         value = source.decode("ascii", errors="strict")
-    if len(source) > 84 or _DECIMAL.fullmatch(source) is None:
+    if len(source) > 84 or _NUMBER.fullmatch(source) is None:
         raise AdapterUnavailable()
     try:
         decimal = Decimal(value)
     except (ValueError, InvalidOperation):
         raise AdapterUnavailable() from None
-    if (not decimal.is_finite()
-            or (volume and (decimal != decimal.to_integral_value()
-                            or decimal > 9007199254740991))):
+    if not decimal.is_finite():
         raise AdapterUnavailable()
-    return decimal, value
+    # Scientific notation is admitted only after an exact Decimal conversion and
+    # a bounded fixed-point normalisation; never construct an oversized string.
+    exponent = decimal.as_tuple().exponent
+    if not isinstance(exponent, int):
+        raise AdapterUnavailable()
+    if decimal.is_zero():
+        if decimal.is_signed():
+            raise AdapterUnavailable()
+        fixed = "0"
+    elif abs(exponent) > 84:
+        raise AdapterUnavailable()
+    else:
+        try:
+            fixed = format(decimal, "f")
+        except (ValueError, InvalidOperation, OverflowError):
+            raise AdapterUnavailable() from None
+    if (len(fixed) > 84
+            or _DECIMAL.fullmatch(fixed.encode("ascii", errors="strict")) is None):
+        raise AdapterUnavailable()
+    if (volume and (decimal != decimal.to_integral_value()
+                    or decimal > 9007199254740991)):
+        raise AdapterUnavailable()
+    return decimal, fixed
 
 
 def project_boundary_parent(
