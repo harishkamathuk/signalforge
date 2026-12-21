@@ -168,6 +168,12 @@ def _check_parent_projection(
         raise AdapterUnavailable()
 
 
+def check_population_revocation(store: ArtifactStore) -> None:
+    """Deny population use when either existing authority marker is present."""
+    if any(os.path.lexists(store.root / name) for name in ("view.revoked", "projection.revoked")):
+        raise AdapterUnavailable()
+
+
 def _guard(connection: Connection, store: ArtifactStore, pins: PopulationPins) -> Projection:
     rows, _, qid, raw = _load(connection, pins.study_id)
     # Never reinterpret an authentic inventory or admit an alternate study.
@@ -181,8 +187,7 @@ def _guard(connection: Connection, store: ArtifactStore, pins: PopulationPins) -
         state = QualificationStatus.model_validate(metadata(read_private(path, 4096)))
         if state.qualification_sha256 != qid or state.state != "VALID":
             raise AdapterUnavailable()
-    if any(os.path.lexists(store.root / name) for name in ("view.revoked", "projection.revoked")):
-        raise AdapterUnavailable()
+    check_population_revocation(store)
     return rows
 
 
@@ -487,6 +492,7 @@ def registered_population(
         if os.path.lexists(store.root / "status" / (root + ".json")):
             raise AdapterUnavailable()
         return None, None
+    check_population_revocation(store)
     root_raw = store.load(root)
     manifest = PopulationArtifact.model_validate_json(root_raw)
     _, receipt, _ = registered_receipt(store, root)
@@ -532,6 +538,7 @@ def registered_population(
             selected, selected_reg = child, (reg, child_receipt, reg_raw)
     if digest(encoded(entries)) != manifest.entries_sha256 or store.load(root) != root_raw:
         raise AdapterUnavailable()
+    check_population_revocation(store)
     if decision is None:
         return None, manifest
     if selected is None or selected_reg is None:
@@ -553,7 +560,9 @@ def registered_population(
             {"domain": "sf367-chart-source-v1", "classification": "FICTIONAL", "study_id": study_id}
         )
     )
-    return projection(study_id, "FICTIONAL", source_key, binding, _view(selected.view)), selected
+    expected = projection(study_id, "FICTIONAL", source_key, binding, _view(selected.view))
+    check_population_revocation(store)
+    return expected, selected
 
 
 class PopulationRecoveryRequired(AdapterUnavailable):
@@ -673,6 +682,9 @@ def publish_population(
                     if expected is not None and not reconcile_only:
                         _pending(store, study_id, key, expected)
                     checkpoint(phase)
+                    # A revocation during the final checkpoint must roll back
+                    # publication rather than commit under stale authority.
+                    check_population_revocation(store)
                 phase = "COMMITTED_UNVERIFIED"
                 checkpoint(phase)
                 with engine.connect() as connection:
@@ -685,6 +697,7 @@ def publish_population(
                 check()
                 _reconcile_pending(engine, store, study_id)
                 checkpoint("RECONCILED")
+                check_population_revocation(store)
             except BaseException:
                 if phase != "PRECOMMIT":
                     raise PopulationRecoveryRequired(phase) from None

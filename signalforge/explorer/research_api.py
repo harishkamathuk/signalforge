@@ -132,7 +132,10 @@ class ResearchAPI:
                 expected = None
                 population_record = None
                 if self.mode == "FICTIONAL" and self.store is not None:
-                    from signalforge.explorer.population import registered_population
+                    from signalforge.explorer.population import (
+                        check_population_revocation,
+                        registered_population,
+                    )
                     from signalforge.explorer.population_context import ASSURANCE, WIRE_SCHEMA
 
                     expected, population_record = registered_population(
@@ -176,6 +179,10 @@ class ResearchAPI:
         payload = wire(result)
         if len(payload) > 256 * 1024:
             raise AdapterUnavailable()
+        # Encoding follows the fresh artifact read; authority must still be
+        # current at the final response boundary, including status responses.
+        if population_record is not None and self.store is not None:
+            check_population_revocation(self.store)
         return payload
 
     def _request(self, target: str) -> bytes:

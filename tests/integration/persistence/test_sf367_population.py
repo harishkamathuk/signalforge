@@ -19,6 +19,7 @@ from test_sf367_chart import engine as engine
 from signalforge.explorer import boundary_source, saved_evidence
 from signalforge.explorer.artifact import ArtifactStore, digest, encoded
 from signalforge.explorer.boundary_source import BoundaryBinding
+from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.inspection_scope import (
     CreationLimits,
     InspectionSelection,
@@ -352,6 +353,111 @@ def test_invalidation_and_partial_conflict_deny(population):
     assert api.request("/v2/chart/status")[0] == 503
     with pytest.raises(ValueError):
         publish_population(engine, store, pins.study_id)
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_revoked_projection_denies_population_use(population, published):
+    engine, store, _, pins, _, _, _, rows = population
+    prepare(population)
+    if published:
+        publish_population(engine, store, pins.study_id)
+    api = ResearchAPI(engine, "population-fixture", store=store, fictional_id=pins.study_id)
+    routes = [
+        "/v2/chart/status",
+        f"/v2/studies/population-fixture/decisions/{rows[0][0]}/chart",
+    ]
+    assert all(api.request(route)[0] == 200 for route in routes)
+    with engine.connect() as connection:
+        before = connection.scalar(sa.select(sa.func.count()).select_from(charts))
+    # Only the projection marker changes: DB qualification and artifact status
+    # stay valid, so neither can mask a missing current-authority check.
+    (store.root / "projection.revoked").write_text("fictional revocation")
+    for route in routes:
+        status, body = api.request(route)
+        assert status == 503
+        assert json.loads(body) == {
+            "schema": "sf-research-chart-v1", "code": "EVIDENCE_UNAVAILABLE",
+        }
+    with pytest.raises(AdapterUnavailable):
+        registered_population(store, pins.study_id, rows, pins.qualification_id, None)
+    for reconcile_only in (False, True):
+        with pytest.raises(AdapterUnavailable):
+            publish_population(engine, store, pins.study_id, reconcile_only=reconcile_only)
+    with engine.connect() as connection:
+        assert connection.scalar(sa.select(sa.func.count()).select_from(charts)) == before
+
+
+def test_projection_revoked_during_population_read_denies(population, monkeypatch):
+    _, store, _, pins, _, _, _, rows = population
+    prepare(population)
+    original = store.load
+    case = population_case(pins.study_id, rows[0][0])
+
+    def revoke_after_read(key):
+        result = original(key)
+        if key == case:
+            (store.root / "projection.revoked").write_text("fictional mid-read revocation")
+        return result
+
+    monkeypatch.setattr(store, "load", revoke_after_read)
+    with pytest.raises(AdapterUnavailable):
+        registered_population(store, pins.study_id, rows, pins.qualification_id, rows[0][0])
+
+
+@pytest.mark.parametrize("phase", ["COMMIT_UNCERTAIN", "COMMITTED_UNVERIFIED"])
+def test_projection_revoked_at_population_commit_denies(population, phase):
+    engine, store, _, pins, _, _, _, rows = population
+    prepare(population)
+    expected, _ = registered_population(
+        store, pins.study_id, rows, pins.qualification_id, rows[0][0]
+    )
+    assert expected is not None
+
+    def revoke(actual):
+        if actual == phase:
+            (store.root / "projection.revoked").write_text("fictional commit revocation")
+
+    with pytest.raises(PopulationRecoveryRequired) as error:
+        publish_population(engine, store, pins.study_id, checkpoint=revoke)
+    assert error.value.phase == phase
+    with engine.connect() as connection:
+        assert connection.scalar(
+            sa.select(sa.func.count()).select_from(charts).where(charts.c.study_id == pins.study_id)
+        ) == (0 if phase == "COMMIT_UNCERTAIN" else 1)
+    # Uncertainty remains unresolved under revoked authority; a retry must not
+    # resume publication or mark the attempt reconciled.
+    assert not list((store.root / "logs").glob("sf367-*.resolved.json"))
+    with pytest.raises(AdapterUnavailable):
+        publish_population(engine, store, pins.study_id, reconcile_only=True)
+
+
+@pytest.mark.parametrize("status_route", [False, True])
+def test_projection_revoked_during_population_response_denies(
+    population, monkeypatch, status_route,
+):
+    from signalforge.explorer import research_api
+
+    engine, store, _, pins, _, _, _, rows = population
+    prepare(population)
+    publish_population(engine, store, pins.study_id)
+    api = ResearchAPI(engine, "population-fixture", store=store, fictional_id=pins.study_id)
+    original = research_api.wire
+
+    def revoke_after_encoding(value):
+        result = original(value)
+        if isinstance(value, dict) and "data_mode" in value:
+            (store.root / "projection.revoked").write_text("fictional response revocation")
+        return result
+
+    monkeypatch.setattr(research_api, "wire", revoke_after_encoding)
+    route = "/v2/chart/status" if status_route else (
+        f"/v2/studies/population-fixture/decisions/{rows[0][0]}/chart"
+    )
+    status, body = api.request(route)
+    assert status == 503
+    assert json.loads(body) == {
+        "schema": "sf-research-chart-v1", "code": "EVIDENCE_UNAVAILABLE",
+    }
 
 
 def test_partial_registration_resumes_without_replacing_children(population, monkeypatch):
