@@ -231,7 +231,10 @@ class ArtifactStore:
         raw = read_private(obj / "view.json", 256 * 1024)
         if digest(raw) != reg.payload_sha256:
             raise AdapterUnavailable()
-        if receipt.schema_id == "sf367-population-fictional-publication-v1":
+        if receipt.schema_id in (
+            "sf367-population-fictional-publication-v1",
+            "sf367-population-authentic-publication-v1",
+        ):
             from signalforge.explorer.population import PopulationArtifact
 
             view: AuthenticView | PopulationArtifact = PopulationArtifact.model_validate_json(raw)
