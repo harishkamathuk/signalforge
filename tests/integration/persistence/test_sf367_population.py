@@ -20,8 +20,8 @@ from test_sf367_chart import engine as engine
 from signalforge.explorer import boundary_source, saved_evidence
 from signalforge.explorer.artifact import ArtifactStore, digest, encoded
 from signalforge.explorer.boundary_source import BoundaryBinding
-from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.chart_import import registered_receipt
+from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.inspection_scope import (
     CreationLimits,
     InspectionSelection,
