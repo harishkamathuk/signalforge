@@ -875,7 +875,7 @@ def _pins_for_study(store: ArtifactStore, study_id: str) -> PopulationPins:
     """Load mode-bound immutable population pins without opening original evidence."""
     root = population_case(study_id)
     _, receipt, _ = registered_receipt(store, root)
-    pins = PopulationPins.model_validate(receipt.provenance["pins"])
+    pins = PopulationPins.model_validate_json(encoded(receipt.provenance["pins"]))
     if pins.study_id != study_id:
         raise AdapterUnavailable()
     return pins
