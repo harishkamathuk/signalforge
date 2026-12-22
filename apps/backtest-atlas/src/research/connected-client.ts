@@ -30,7 +30,7 @@ export interface ConnectedSnapshot {
   inventory: Inventory['inventory'];
   page: Page;
   chart: Chart | null;
-  populationReview?: boolean;
+  populationReview?: Mode;
   detail: Detail | null;
 }
 async function readTarget(targetString: string, signal: AbortSignal, mode: Mode) {
@@ -113,7 +113,7 @@ export async function loadConnected(request: ConnectedRequest, signal: AbortSign
       chart = result.value.chart;
     }
     return { study, inventory: inventory.value.inventory, page: page.value, detail, chart,
-      ...(support.value.schema === 'sf-research-chart-population-v1' ? { populationReview: true } : {}) };
+      ...(support.value.schema === 'sf-research-chart-population-v1' ? { populationReview: support.value.data_mode } : {}) };
   } catch (error) {
     const code = error instanceof ConnectedFailure ? error.code : 'DISCONNECTED';
     throw new ConnectedFailure(code, true);
