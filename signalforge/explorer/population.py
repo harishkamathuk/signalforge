@@ -561,6 +561,8 @@ def _prepare_population(
     if authentic and (authentic_bulk_gate is None
                       or diagnostic_report is None or evidence_report is None):
         raise AdapterUnavailable()
+    if not parents or parent_set_pin(parents) != pins.parent_bindings_sha256:
+        raise AdapterUnavailable()
     if authentic:
         from signalforge.explorer.runtime_identity import require_disjoint
 
@@ -569,8 +571,6 @@ def _prepare_population(
             custody_root, source_root, diagnostic_report.parent, evidence_report.parent,
         ):
             require_disjoint(store.root, (original_root,))
-    if not parents or parent_set_pin(parents) != pins.parent_bindings_sha256:
-        raise AdapterUnavailable()
     if authentic:
         # The original SF088 chunk plan establishes chronology and parent identity;
         # a caller-selected subset cannot invent or reorder plan membership.

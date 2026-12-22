@@ -3,6 +3,8 @@
 No original research data, database publication or protected execution is used.
 """
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -145,4 +147,6 @@ def test_authentic_entry_cannot_admit_without_source_parents_or_bulk_process():
         prepare_authentic_population(
             None, None, None, pins, None, None, (),
             revision="a" * 40, authentic_bulk_gate=lambda: None,
+            diagnostic_report=Path("/not-used-diagnostic"),
+            evidence_report=Path("/not-used-evidence"),
         )
