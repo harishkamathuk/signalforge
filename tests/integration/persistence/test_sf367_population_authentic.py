@@ -1,12 +1,10 @@
 """Synthetic authentic-study metadata tests, without original research bytes."""
 
-from dataclasses import replace
-
 import pytest
 
 from test_sf367_chart import registered as registered
 
-from signalforge.explorer.artifact import digest, encoded
+from signalforge.explorer.artifact import digest
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.population import _guard, source_key_for_authentic
 from signalforge.explorer.population_cohort import PopulationPins
