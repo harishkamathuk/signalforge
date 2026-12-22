@@ -720,14 +720,20 @@ def _reconcile_pending(engine: Engine, store: ArtifactStore, study_id: str) -> N
                 raise AdapterUnavailable()
         with engine.connect() as connection:
             rows, _, qid, raw = _load(connection, study_id)
-            if raw is not None or marker["study_id"] != study_id:
+            if marker["study_id"] != study_id:
                 raise AdapterUnavailable()
+            pins = _pins_for_study(store, study_id)
+            if (raw is not None) != (pins.classification == "AUTHENTIC"):
+                raise AdapterUnavailable()
+            _guard(connection, store, pins)
             key = str(marker["decision"])
             expected, _ = registered_population(store, study_id, rows, qid, key)
             if expected is None or digest(encoded(expected)) != marker["projection_sha256"]:
                 raise AdapterUnavailable()
-            result = read_chart(connection, study_id, key, rows, "FICTIONAL", expected)
-            current_qualification(connection, study_id, qid)
+            result = read_chart(
+                connection, study_id, key, rows, pins.classification, expected
+            )
+            _guard(connection, store, pins)
             registered_population(store, study_id, rows, qid, key)
         state = "COMMITTED" if result["status"] == "AVAILABLE" else "NOT_COMMITTED"
         if prior is not None:
@@ -738,6 +744,16 @@ def _reconcile_pending(engine: Engine, store: ArtifactStore, study_id: str) -> N
             sync_dir(resolved.parent)
 
 
+def _pins_for_study(store: ArtifactStore, study_id: str) -> PopulationPins:
+    """Load mode-bound immutable population pins without opening original evidence."""
+    root = population_case(study_id)
+    _, receipt, _ = registered_receipt(store, root)
+    pins = PopulationPins.model_validate(receipt.provenance["pins"])
+    if pins.study_id != study_id:
+        raise AdapterUnavailable()
+    return pins
+
+
 def publish_population(
     engine: Engine,
     store: ArtifactStore,
@@ -746,6 +762,7 @@ def publish_population(
     reconcile_only: bool = False,
     check: Callable[[], None] = lambda: None,
     checkpoint: Callable[[str], None] = lambda phase: None,
+    authentic_bulk_gate: Callable[[], None] | None = None,
 ) -> None:
     """Per-decision atomic publication and fresh reconciliation; no automatic retry.
 
@@ -754,12 +771,21 @@ def publish_population(
     """
     if re.fullmatch(r"[0-9a-f]{64}", study_id) is None:
         raise AdapterUnavailable()
+    pins = _pins_for_study(store, study_id)
+    if pins.classification == "AUTHENTIC":
+        # A trusted LOCAL caller must enforce the separately approved bulk
+        # publication authority. No gate: no authentic publication or resume.
+        if authentic_bulk_gate is None:
+            raise AdapterUnavailable()
+        authentic_bulk_gate()
     with publication_lock(store.root):
+        if pins.classification == "AUTHENTIC":
+            assert authentic_bulk_gate is not None
+            authentic_bulk_gate()
         _reconcile_pending(engine, store, study_id)
         with engine.connect() as connection:
             rows, _, qid, raw = _load(connection, study_id)
-            if raw is not None:
-                raise AdapterUnavailable()
+            _guard(connection, store, pins)
             _, manifest = registered_population(store, study_id, rows, qid, None)
             if manifest is None:
                 raise AdapterUnavailable()
@@ -767,14 +793,29 @@ def publish_population(
             phase = "PRECOMMIT"
             try:
                 check()
+                if pins.classification == "AUTHENTIC":
+                    assert authentic_bulk_gate is not None
+                    authentic_bulk_gate()
                 with engine.begin() as connection:
                     fresh, _, fresh_qid, raw = _load(connection, study_id)
-                    if raw is not None or fresh != rows or fresh_qid != qid:
+                    if fresh != rows or fresh_qid != qid:
                         raise AdapterUnavailable()
+                    _guard(connection, store, pins)
                     expected, record = registered_population(store, study_id, rows, qid, key)
                     if record is None:
                         raise AdapterUnavailable()
-                    prior = read_chart(connection, study_id, key, rows, "FICTIONAL", expected)
+                    authentic_prior = None
+                    if pins.classification == "AUTHENTIC" and pins.anchor_case is not None:
+                        if raw is None:
+                            raise AdapterUnavailable()
+                        authentic_prior = projection_for_key(
+                            store, pins.anchor_case,
+                            StudyProvenance.model_validate_json(raw), key,
+                        )
+                    prior = read_chart(
+                        connection, study_id, key, rows, pins.classification,
+                        expected if expected is not None else authentic_prior,
+                    )
                     if record.disposition == "PRESERVED":
                         if prior["status"] != "AVAILABLE":
                             raise AdapterUnavailable()
@@ -784,7 +825,7 @@ def publish_population(
                     elif prior["status"] == "AVAILABLE":
                         raise AdapterUnavailable()
                     check()
-                    current_qualification(connection, study_id, qid)
+                    _guard(connection, store, pins)
                     registered_population(store, study_id, rows, qid, key)
                     phase = "COMMIT_UNCERTAIN"
                     if expected is not None and not reconcile_only:
@@ -796,10 +837,20 @@ def publish_population(
                 phase = "COMMITTED_UNVERIFIED"
                 checkpoint(phase)
                 with engine.connect() as connection:
-                    current_qualification(connection, study_id, qid)
-                    fresh, _, _, _ = _load(connection, study_id)
+                    _guard(connection, store, pins)
+                    fresh, _, _, provenance = _load(connection, study_id)
                     expected, record = registered_population(store, study_id, fresh, qid, key)
-                    actual = read_chart(connection, study_id, key, fresh, "FICTIONAL", expected)
+                    authentic_prior = None
+                    if (pins.classification == "AUTHENTIC"
+                            and pins.anchor_case is not None and provenance is not None):
+                        authentic_prior = projection_for_key(
+                            store, pins.anchor_case,
+                            StudyProvenance.model_validate_json(provenance), key,
+                        )
+                    actual = read_chart(
+                        connection, study_id, key, fresh, pins.classification,
+                        expected if expected is not None else authentic_prior,
+                    )
                     if expected is not None and actual["status"] != "AVAILABLE":
                         raise AdapterUnavailable()
                 check()
