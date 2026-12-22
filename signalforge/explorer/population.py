@@ -313,6 +313,7 @@ def register_population(
     *,
     revision: str,
     check: Callable[[], None],
+    authentic_bulk_gate: Callable[[], None] | None = None,
 ) -> None:
     """Register every admitted decision, then commit the immutable manifest last.
 
@@ -321,6 +322,10 @@ def register_population(
     No chart becomes a registered population member until the manifest exists.
     """
     pins = cohort.pins
+    if pins.classification == "AUTHENTIC":
+        if authentic_bulk_gate is None:
+            raise AdapterUnavailable()
+        authentic_bulk_gate()
     try:
         with publication_lock(store.root):
             rows = _guard(connection, store, pins)
@@ -342,6 +347,9 @@ def register_population(
             entries = []
             for decision in sorted(cohort.causes):
                 check()
+                if pins.classification == "AUTHENTIC":
+                    assert authentic_bulk_gate is not None
+                    authentic_bulk_gate()
                 _guard(connection, store, pins)
                 previous, previous_record = registered_population(
                     store,
@@ -449,6 +457,9 @@ def register_population(
                 }
             )
             check()
+            if pins.classification == "AUTHENTIC":
+                assert authentic_bulk_gate is not None
+                authentic_bulk_gate()
             _guard(connection, store, pins)
             _register(store, population_case(pins.study_id), manifest, pins, revision, parent_proof)
     finally:
@@ -459,6 +470,176 @@ def _view(view: PopulationView) -> dict[str, Any]:
     return view.model_dump(
         exclude={"schema_id", "provenance", "view_id", "certainty", "execution_valid", "window"}
     )
+
+
+def _prepare_population(
+    engine: Engine,
+    store: ArtifactStore,
+    scope: ProjectionSelection,
+    pins: PopulationPins,
+    custody_root: Path,
+    source_root: Path,
+    parents: tuple[Parent, ...],
+    *,
+    revision: str,
+    check: Callable[[], None],
+    authentic_bulk_gate: Callable[[], None] | None,
+) -> None:
+    """Reuse the accepted four-lane admission and per-decision registration.
+
+    Authentic processing needs existing owner-private authority plus a separate
+    bulk gate. This function is never called by the hosted research API.
+    """
+    from signalforge.explorer.boundary_private_io import (
+        ApprovedObservedReader,
+        ObservedSizeRef,
+    )
+    from signalforge.explorer.boundary_source import (
+        boundary_resources,
+        trusted_local_resources,
+    )
+    from signalforge.explorer.population_cohort import prepare_cohort
+    from signalforge.explorer.population_source import parent_set_pin, prepare_parents
+    from signalforge.explorer.private_io import (
+        ApprovedReader,
+        PinnedFileRef,
+        ReadBudget,
+        TrustedLocalReadMeter,
+    )
+    from signalforge.explorer.service import _saved_cohort_reader
+
+    authentic = pins.classification == "AUTHENTIC"
+    if authentic and authentic_bulk_gate is None:
+        raise AdapterUnavailable()
+    if not parents or parent_set_pin(parents) != pins.parent_bindings_sha256:
+        raise AdapterUnavailable()
+    if authentic:
+        # The original SF088 chunk plan establishes chronology and parent identity;
+        # a caller-selected subset cannot invent or reorder plan membership.
+        from signalforge.research.delta_historical_dataset_acquisition import (
+            build_sf088_chunk_plan,
+        )
+
+        plan = {chunk.identity: chunk for chunk in build_sf088_chunk_plan()}
+        indices = []
+        for parent in parents:
+            chunk = plan.get(parent.binding.chunk_identity)
+            if (chunk is None or chunk.start != parent.binding.chunk_start
+                    or chunk.end != parent.binding.chunk_end):
+                raise AdapterUnavailable()
+            indices.append(chunk.index)
+        if indices != sorted(set(indices)):
+            raise AdapterUnavailable()
+        assert authentic_bulk_gate is not None
+        authentic_bulk_gate()
+
+    limits = scope.limits
+    budget: ReadBudget | TrustedLocalReadMeter
+    if authentic:
+        budget = TrustedLocalReadMeter()
+        resources = trusted_local_resources(budget)
+    else:
+        budget = ReadBudget(
+            limits.max_total_read_bytes,
+            limits.max_original_file_count,
+            limits.max_component_bytes,
+        )
+        resources = boundary_resources(
+            budget,
+            wall_seconds=limits.wall_seconds,
+            cpu_seconds=limits.cpu_seconds,
+            address_bytes=limits.memory_bytes,
+        )
+
+    cohort = None
+    try:
+        with engine.connect() as connection:
+            with resources as resource_check:
+
+                def guard() -> None:
+                    resource_check()
+                    check()
+                    if authentic:
+                        assert authentic_bulk_gate is not None
+                        authentic_bulk_gate()
+                    _guard(connection, store, pins)
+
+                rows = _guard(connection, store, pins)
+                _, existing = registered_population(
+                    store, pins.study_id, rows, pins.qualification_id, None,
+                )
+                if existing is not None:
+                    if existing.pins_sha256 != digest(encoded(pins.model_dump(mode="json"))):
+                        raise AdapterUnavailable()
+                    guard()
+                    return
+                reader = _saved_cohort_reader(scope, custody_root, budget, guard)
+                cohort = prepare_cohort(
+                    scope, reader, pins, rows,
+                    maximum_component_bytes=limits.max_component_bytes,
+                    check=guard, resource_check=resource_check,
+                )
+                windows = required_windows(cohort, scope)
+                pinned = []
+                observed = []
+                for parent in parents:
+                    binding = parent.binding
+                    if binding.size_policy == "PINNED_HISTORICAL":
+                        if binding.parent_historical_size is None:
+                            raise AdapterUnavailable()
+                        pinned.append(PinnedFileRef(
+                            parent.relative_path, binding.parent_raw_sha256,
+                            binding.parent_historical_size,
+                        ))
+                    else:
+                        if not authentic:
+                            raise AdapterUnavailable()
+                        observed.append(ObservedSizeRef(
+                            parent.relative_path, binding.parent_raw_sha256,
+                        ))
+                if authentic:
+                    source: object = {}
+                    if pinned:
+                        pinned_reader = ApprovedReader(
+                            source_root, tuple(pinned), budget,
+                            accepted_modes=frozenset(limits.accepted_raw_modes),
+                            check=guard,
+                        )
+                        source.update({ref.relative_path: pinned_reader for ref in pinned})
+                    if observed:
+                        observed_reader = ApprovedObservedReader(
+                            source_root, tuple(observed), budget,
+                            accepted_modes=frozenset(limits.accepted_raw_modes),
+                            check=guard,
+                        )
+                        source.update({ref.relative_path: observed_reader for ref in observed})
+                else:
+                    source = ApprovedReader(
+                        source_root, tuple(pinned), budget,
+                        accepted_modes=frozenset(limits.accepted_raw_modes),
+                        check=guard,
+                    )
+                candles, proof = prepare_parents(
+                    source, parents,
+                    expected_bindings_sha256=pins.parent_bindings_sha256,
+                    check=guard,
+                    allow_volume=(
+                        scope.disclosure.allow_context_volume
+                        and scope.candle_binding.volume_unit == "CONTRACT_COUNT"
+                    ),
+                    windows=windows,
+                    resource_check=resource_check,
+                )
+                register_population(
+                    connection, store, cohort, scope, candles, proof,
+                    revision=revision, check=guard,
+                    authentic_bulk_gate=authentic_bulk_gate,
+                )
+    except MemoryError:
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
+    finally:
+        if cohort is not None:
+            cohort.clear()
 
 
 def prepare_fictional_population(
@@ -473,95 +654,40 @@ def prepare_fictional_population(
     revision: str,
     check: Callable[[], None] = lambda: None,
 ) -> None:
-    """Connect existing pinned IO, custody, context/source admission and registration.
-
-    Reuses the selection's actual finite resource policy. This is not an authentic
-    command or permit; all four manifests must carry explicit synthetic identity.
-    """
-    from signalforge.explorer.boundary_source import boundary_resources
-    from signalforge.explorer.population_cohort import prepare_cohort
-    from signalforge.explorer.population_source import prepare_parents
-    from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
-    from signalforge.explorer.service import _saved_cohort_reader
-
-    limits = scope.limits
-    budget = ReadBudget(
-        limits.max_total_read_bytes, limits.max_original_file_count, limits.max_component_bytes
+    """Preserve the previously accepted fictional admission entry point."""
+    if pins.classification != "FICTIONAL":
+        raise AdapterUnavailable()
+    _prepare_population(
+        engine, store, scope, pins, custody_root, source_root, parents,
+        revision=revision, check=check, authentic_bulk_gate=None,
     )
-    cohort = None
-    try:
-        with engine.connect() as connection:
-            with boundary_resources(
-                budget,
-                wall_seconds=limits.wall_seconds,
-                cpu_seconds=limits.cpu_seconds,
-                address_bytes=limits.memory_bytes,
-            ) as resource_check:
 
-                def guard() -> None:
-                    resource_check()
-                    check()
-                    _guard(connection, store, pins)
 
-                rows = _guard(connection, store, pins)
-                _, existing = registered_population(
-                    store,
-                    pins.study_id,
-                    rows,
-                    pins.qualification_id,
-                    None,
-                )
-                if existing is not None:
-                    if existing.pins_sha256 != digest(encoded(pins.model_dump(mode="json"))):
-                        raise AdapterUnavailable()
-                    check()
-                    return
-                reader = _saved_cohort_reader(scope, custody_root, budget, guard)
-                cohort = prepare_cohort(
-                    scope,
-                    reader,
-                    pins,
-                    rows,
-                    maximum_component_bytes=limits.max_component_bytes,
-                    check=guard,
-                    resource_check=resource_check,
-                )
-                windows = required_windows(cohort, scope)
-                refs = []
-                for parent in parents:
-                    size = parent.binding.parent_historical_size
-                    if size is None or parent.binding.size_policy != "PINNED_HISTORICAL":
-                        raise AdapterUnavailable()
-                    refs.append(
-                        PinnedFileRef(parent.relative_path, parent.binding.parent_raw_sha256, size)
-                    )
-                source = ApprovedReader(
-                    source_root,
-                    tuple(refs),
-                    budget,
-                    accepted_modes=frozenset(limits.accepted_raw_modes),
-                    check=guard,
-                )
-                candles, proof = prepare_parents(
-                    source,
-                    parents,
-                    expected_bindings_sha256=pins.parent_bindings_sha256,
-                    check=guard,
-                    allow_volume=(
-                        scope.disclosure.allow_context_volume
-                        and scope.candle_binding.volume_unit == "CONTRACT_COUNT"
-                    ),
-                    windows=windows,
-                    resource_check=resource_check,
-                )
-                register_population(
-                    connection, store, cohort, scope, candles, proof, revision=revision, check=guard
-                )
-    except MemoryError:
-        raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
-    finally:
-        if cohort is not None:
-            cohort.clear()
+def prepare_authentic_population(
+    engine: Engine,
+    store: ArtifactStore,
+    scope: ProjectionSelection,
+    pins: PopulationPins,
+    custody_root: Path,
+    source_root: Path,
+    parents: tuple[Parent, ...],
+    *,
+    revision: str,
+    authentic_bulk_gate: Callable[[], None],
+    check: Callable[[], None] = lambda: None,
+) -> None:
+    """Trusted LOCAL only. The caller must verify separate owner bulk authority.
+
+    Implementation approval alone is not a bulk grant. No default/fallback
+    authentic gate exists, and no API or scheduled process invokes this entry.
+    """
+    if pins.classification != "AUTHENTIC":
+        raise AdapterUnavailable()
+    _prepare_population(
+        engine, store, scope, pins, custody_root, source_root, parents,
+        revision=revision, check=check,
+        authentic_bulk_gate=authentic_bulk_gate,
+    )
 
 
 def registered_population(
