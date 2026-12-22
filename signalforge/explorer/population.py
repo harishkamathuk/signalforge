@@ -519,6 +519,29 @@ def _verify_original_parent_manifest(
             raise AdapterUnavailable()
 
 
+def _require_original_parent_coverage(
+    parents: tuple[Parent, ...], windows: tuple[tuple[str, str], ...]
+) -> None:
+    """Require every frozen plan parent spanning the required IS windows."""
+    from signalforge.research.delta_historical_dataset_acquisition import (
+        build_sf088_chunk_plan,
+    )
+
+    if not windows:
+        return  # No chartable window; retain categorical unavailable dispositions.
+    left = min(utc(a) for a, _ in windows)
+    right = max(utc(b) for _, b in windows)
+    required = tuple(
+        chunk for chunk in build_sf088_chunk_plan()
+        if chunk.start < right and chunk.end > left
+    )
+    if not required or required[0].start > left or required[-1].end < right:
+        raise AdapterUnavailable()
+    supplied = {parent.binding.chunk_identity for parent in parents}
+    if not {chunk.identity for chunk in required}.issubset(supplied):
+        raise AdapterUnavailable()
+
+
 def _prepare_population(
     engine: Engine,
     store: ArtifactStore,
@@ -649,6 +672,8 @@ def _prepare_population(
                     check=guard, resource_check=resource_check,
                 )
                 windows = required_windows(cohort, scope)
+                if authentic:
+                    _require_original_parent_coverage(parents, windows)
                 pinned = []
                 observed = []
                 for parent in parents:
@@ -1034,6 +1059,10 @@ def publish_population(
                     checkpoint(phase)
                     # A revocation during the final checkpoint must roll back
                     # publication rather than commit under stale authority.
+                    if pins.classification == "AUTHENTIC":
+                        assert authentic_bulk_gate is not None
+                        authentic_bulk_gate()
+                        _guard(connection, store, pins)
                     check_population_revocation(store)
                 phase = "COMMITTED_UNVERIFIED"
                 checkpoint(phase)
