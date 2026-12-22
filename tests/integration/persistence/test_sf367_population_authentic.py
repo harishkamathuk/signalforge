@@ -77,8 +77,8 @@ def test_authentic_population_registered_chart_postgres_api_readback(registered)
     pins = _pins(identity, rows, source)
     # Existing representative used extra future context; population derives
     # only the maximum actual four-lane terminal, with no inferred padding.
-    from signalforge.explorer.population_context import context
     from signalforge.explorer.contracts import Lanes
+    from signalforge.explorer.population_context import context
     from signalforge.explorer.scope import utc
 
     left, right, count = context(key, Lanes.model_validate(view["lanes"]))
