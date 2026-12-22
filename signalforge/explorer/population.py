@@ -45,6 +45,7 @@ from signalforge.explorer.population_cohort import (
     PopulationPins,
     PreparedCohort,
     fictional_authority_identity,
+    population_pins_payload,
 )
 from signalforge.explorer.population_context import (
     PopulationView,
@@ -279,9 +280,9 @@ def _register(
             "creator_revision": revision,
             "payload_sha256": digest(artifact.wire_bytes()),
             "qualification_sha256": pins.qualification_id,
-            "selection_sha256": digest(encoded(pins.model_dump(mode="json"))),
+            "selection_sha256": digest(encoded(population_pins_payload(pins))),
             "provenance": {
-                "pins": pins.model_dump(mode="json"),
+                "pins": population_pins_payload(pins),
                 "assurance": population_assurance(pins.classification),
                 **({"parent_proof": parent_proof} if artifact.kind == "MANIFEST" else {}),
             },
@@ -341,7 +342,7 @@ def register_population(
                 or parent_proof.get("bindings_sha256") != pins.parent_bindings_sha256
             ):
                 raise AdapterUnavailable()
-            pins_digest = digest(encoded(pins.model_dump(mode="json")))
+            pins_digest = digest(encoded(population_pins_payload(pins)))
             _check_parent_projection(parent_proof, candles, scope, pins)
             entries = []
             for decision in sorted(cohort.causes):
@@ -568,7 +569,7 @@ def _prepare_population(
                     store, pins.study_id, rows, pins.qualification_id, None,
                 )
                 if existing is not None:
-                    if existing.pins_sha256 != digest(encoded(pins.model_dump(mode="json"))):
+                    if existing.pins_sha256 != digest(encoded(population_pins_payload(pins))):
                         raise AdapterUnavailable()
                     guard()
                     return
@@ -734,13 +735,13 @@ def registered_population(
     if (
         receipt.provenance.get("assurance") != population_assurance(pins.classification)
         or receipt.qualification_sha256 != qualification_id
-        or receipt.selection_sha256 != digest(encoded(pins.model_dump(mode="json")))
+        or receipt.selection_sha256 != digest(encoded(population_pins_payload(pins)))
         or manifest.schema_id != artifact_schema(pins)
         or pins.study_id != study_id
         or pins.qualification_id != qualification_id
         or pins.inventory_sha256 != _digest(rows)
         or manifest.kind != "MANIFEST"
-        or manifest.pins_sha256 != digest(encoded(pins.model_dump(mode="json")))
+        or manifest.pins_sha256 != digest(encoded(population_pins_payload(pins)))
     ):
         raise AdapterUnavailable()
     entries = []
