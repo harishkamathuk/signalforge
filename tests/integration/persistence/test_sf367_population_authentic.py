@@ -10,6 +10,7 @@ from signalforge.explorer.population import (
     _guard,
     _register,
     population_case,
+    publish_population,
     registered_population,
     source_key_for_authentic,
 )
@@ -139,6 +140,13 @@ def test_authentic_population_registered_chart_postgres_api_readback(registered)
         assert read_chart(
             connection, identity.study_id(), key, rows, "AUTHENTIC", expected,
         )["status"] == "AVAILABLE"
+    # Reconcile-only recovery must not reopen any source or stage a new chart.
+    with pytest.raises(AdapterUnavailable):
+        publish_population(engine, store, identity.study_id(), reconcile_only=True)
+    publish_population(
+        engine, store, identity.study_id(),
+        reconcile_only=True, authentic_bulk_gate=lambda: None,
+    )
     api = ResearchAPI(engine, "accepted", store=store, case="case")
     status, raw = api.request(f"/v2/studies/accepted/decisions/{key}/chart")
     assert status == 200
@@ -154,3 +162,9 @@ def test_authentic_population_registered_chart_postgres_api_readback(registered)
         for lane in paths.values():
             if lane["membership"] == "CREATED":
                 assert lane["r"] == {"status": "WITHHELD", "reason_code": "NOT_APPROVED"}
+    # A status/qualification revocation must deny the same already-read chart.
+    marker = store.root / "projection.revoked"
+    marker.write_bytes(b"revoked")
+    marker.chmod(0o600)
+    status, raw = api.request(f"/v2/studies/accepted/decisions/{key}/chart")
+    assert status == 503
