@@ -26,6 +26,26 @@ ASSURANCE = {
     "execution_valid": False,
 }
 WIRE_SCHEMA = "sf-research-chart-population-v1"
+# Separate closed and expressly non-operative authentic proposal. Approval for
+# implementation does not establish original producer applicability or bulk rights.
+AUTHENTIC_ASSURANCE = {
+    "contract": "sf367-authentic-population-v1",
+    "adoption": "PROPOSED",
+    "verification": "AUTHENTIC_POPULATION_NOT_VERIFIED",
+    "oos_economic_consistency": "NOT_VERIFIED",
+    "full_window_r_reconciliation": "NOT_VERIFIED",
+    "oos": "SEALED",
+    "execution_valid": False,
+}
+
+
+def population_assurance(classification: str) -> dict[str, object]:
+    if classification == "FICTIONAL":
+        return ASSURANCE
+    if classification == "AUTHENTIC":
+        return AUTHENTIC_ASSURANCE
+    raise AdapterUnavailable()
+
 
 
 def context(decision: str, lanes: Lanes) -> tuple[str, str, int]:
