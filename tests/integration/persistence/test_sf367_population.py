@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+from pydantic import ValidationError
 
 # Import the fixture explicitly: collecting its test module first gives a
 # pytest_plugins registration module-local visibility, not population visibility.
@@ -20,12 +21,14 @@ from signalforge.explorer import boundary_source, saved_evidence
 from signalforge.explorer.artifact import ArtifactStore, digest, encoded
 from signalforge.explorer.boundary_source import BoundaryBinding
 from signalforge.explorer.contracts import AdapterUnavailable
+from signalforge.explorer.chart_import import registered_receipt
 from signalforge.explorer.inspection_scope import (
     CreationLimits,
     InspectionSelection,
     ProjectionSelection,
 )
 from signalforge.explorer.population import (
+    PopulationArtifact,
     PopulationRecoveryRequired,
     population_case,
     prepare_fictional_population,
@@ -56,10 +59,15 @@ def population(engine, tmp_path, monkeypatch, request):
         if variant == "expiry"
         else {}
     )
+    # Leave real, unselected five-minute decision slots in the extra-inventory
+    # case. The oracle and scenario results are generated together, not forged.
+    signals = (251, 253, 255, 256) if variant == "extra_decision" else (
+        251, 252, 253, 254, 255, 256
+    )
     service, custody_root, _ = generated_service(
         tmp_path / "inputs",
         monkeypatch,
-        signal_counts=(251, 252, 253, 254, 255, 256),
+        signal_counts=signals,
         entry_open="100.2",
         extra_prices=extra,
     )
@@ -125,11 +133,18 @@ def population(engine, tmp_path, monkeypatch, request):
     if variant == "missing_decision":
         rows = tuple(row for row in rows if row[0] != rows[0][0])
     elif variant == "extra_decision":
-        extra_key = (utc(scope.is_start) + timedelta(minutes=5)).isoformat()
-        assert extra_key not in {row[0] for row in rows}
+        actual_keys = {row[0] for row in rows}
+        count = int((utc(scope.is_end) - utc(scope.is_start)) / timedelta(minutes=5))
+        eligible_grid = (
+            (utc(scope.is_start) + timedelta(minutes=5 * offset)).isoformat()
+            for offset in range(1, count + 1)
+        )
+        extra_key = next((key for key in eligible_grid if key not in actual_keys), None)
+        assert extra_key is not None, "fictional oracle must leave an eligible grid slot"
+        lanes = {(path, profile) for key, path, profile, _ in rows if key == rows[0][0]}
+        assert len(lanes) == 4
         rows = tuple(sorted((*rows, *(
-            (extra_key, path, profile, "BLOCKED")
-            for key, path, profile, _ in rows if key == rows[0][0]
+            (extra_key, path, profile, "BLOCKED") for path, profile in sorted(lanes)
         ))))
     sid, qid, authority = secrets.token_hex(32), secrets.token_hex(32), secrets.token_hex(32)
     root = tmp_path / "store"
@@ -331,7 +346,7 @@ def test_population_inventory_rejects_oracle_membership_mismatch(population, mon
 
 
 @pytest.mark.parametrize("fault", ["missing", "contradictory"])
-def test_population_incomplete_disposition_denies_manifest(population, monkeypatch, fault):
+def test_population_incomplete_disposition_denies_manifest(population, fault):
     _, store, _, pins, *_, rows = population
     prepare(population)
     keys = sorted({row[0] for row in rows})
@@ -339,23 +354,27 @@ def test_population_incomplete_disposition_denies_manifest(population, monkeypat
     assert manifest.disposition == "REGISTERED_INVENTORY_COMPLETE"
     key = keys[0]
     case = population_case(pins.study_id, key)
-    original = store.load
-    record = json.loads(original(case))
+    record = json.loads(store.load(case))
     assert record["decision"] == key
     if fault == "missing":
         (store.root / "registrations" / (case + ".json")).unlink()
         with pytest.raises((AdapterUnavailable, OSError)):
             registered_population(store, pins.study_id, rows, pins.qualification_id, None)
     else:
-        # Inject only at the already authenticated payload boundary to prove
-        # semantic rejection, rather than merely triggering a checksum error.
+        # Two independent fail-closed boundaries: the child schema refuses
+        # contradictory disposition semantics, and actual persisted tampering
+        # cannot be promoted through registered manifest readback. Do not
+        # bypass ArtifactStore's receipt/payload authentication with a mock.
         record["disposition"] = "REGISTERED_INVENTORY_COMPLETE"
-
-        def contradictory(child):
-            raw = original(child)
-            return encoded(record) if child == case else raw
-
-        monkeypatch.setattr(store, "load", contradictory)
+        contradictory = encoded(record)
+        with pytest.raises(ValidationError, match="SF335_EVIDENCE_UNAVAILABLE") as error:
+            PopulationArtifact.model_validate_json(contradictory)
+        assert len(error.value.errors()) == 1
+        assert error.value.errors()[0]["type"] == "value_error"
+        registration, _, _ = registered_receipt(store, case)
+        view_path = store.root / "objects" / registration.object_key / "view.json"
+        assert view_path.read_bytes() != contradictory
+        view_path.write_bytes(contradictory)
         with pytest.raises(AdapterUnavailable):
             registered_population(store, pins.study_id, rows, pins.qualification_id, None)
 
