@@ -596,6 +596,7 @@ def _prepare_population(
                         observed.append(ObservedSizeRef(
                             parent.relative_path, binding.parent_raw_sha256,
                         ))
+                source: object
                 if authentic:
                     source_map: dict[str, object] = {}
                     if pinned:
