@@ -7,9 +7,9 @@ labelled verified: a hash-consistent file alone cannot authenticate its producer
 
 from __future__ import annotations
 
-from datetime import timedelta
-from decimal import localcontext
-from typing import Any, Literal
+from datetime import datetime, timedelta
+from decimal import Decimal, localcontext
+from typing import Any, Literal, Protocol
 
 from signalforge.research.scenario_reportability import (
     EXPIRY,
@@ -32,6 +32,22 @@ from signalforge.research.scenario_reportability import (
 EvidenceDisposition = Literal["COMPLETE", "WITHHELD"]
 
 
+InternalDisposition = EvidenceDisposition | Literal["FICTIONAL_POPULATION_T1_INTERNAL_V1"]
+
+
+class _PopulationProof(Protocol):
+    """Internal fictional proof hooks; never installed by legacy entry points."""
+
+    def decode(self, raw: bytes) -> dict[str, Any]: ...
+    def identity(self, value: dict[str, object]) -> str: ...
+    def companion(self, raw: bytes, pin: object, kind: str, run: str,
+                  legacy: str) -> dict[str, Any]: ...
+    def number(self, value: object) -> Decimal: ...
+    def eligible(self, row: dict[str, Any]) -> bool: ...
+    def reconcile(self, result: dict[str, Any], outcomes: list[dict[str, Any]],
+                  start: datetime, finish: datetime, fills: dict[str, Any]) -> None: ...
+
+
 class EvidenceBlocked(ValueError):
     """Malformed, inconsistent or unauthenticated evidence; no partial result."""
 
@@ -47,11 +63,11 @@ def verify_scenario_v2_saved_structure(
     T2 custody checks; it is not a standalone scenario science qualification
     or disclosure authority. Existing FULL/IS v1 paths are untouched.
     """
-    return _verify_v2_structure(
+    return _legacy_disposition(_verify_v2_structure(
         result_bytes, source_bytes, strict_bytes,
         science_scope="SCENARIO_V2_IS",
         historical_audit_sha256=historical_audit_sha256,
-    )
+    ))
 
 
 def verify_v2_structure(
@@ -62,18 +78,27 @@ def verify_v2_structure(
     """Legacy v1 scientific qualification; unchanged FULL/IS semantics."""
     if science_scope not in ("FULL", "IS"):
         raise EvidenceBlocked("INVALID_EVIDENCE")
-    return _verify_v2_structure(
+    return _legacy_disposition(_verify_v2_structure(
         result_bytes, source_bytes, strict_bytes,
         science_scope=science_scope,
         historical_audit_sha256=historical_audit_sha256,
-    )
+    ))
+
+
+def _legacy_disposition(value: InternalDisposition) -> EvidenceDisposition:
+    if value == "COMPLETE":
+        return "COMPLETE"
+    if value == "WITHHELD":
+        return "WITHHELD"
+    raise EvidenceBlocked("INVALID_EVIDENCE")
 
 
 def _verify_v2_structure(
     result_bytes: bytes, source_bytes: bytes, strict_bytes: bytes, *,
     science_scope: str = "FULL",
     historical_audit_sha256: str | None = None,
-) -> EvidenceDisposition:
+    _population: _PopulationProof | None = None,
+) -> InternalDisposition:
     """Check saved canonical identity, source/strict and lifecycle without economics.
 
     This only proves T1 structural integrity; T2 is enforced separately by the
@@ -85,8 +110,14 @@ def _verify_v2_structure(
     original-source audit digest, NEVER a trust grant from a saved manifest.
     """
 
+    # Experimental population hooks are used only by the fictional review harness.
+    # Legacy entry points never supply them and retain all-window verification.
+    decode = _decode_canonical if _population is None else _population.decode
+    identity = _identity if _population is None else _population.identity
+    companion = _companion if _population is None else _population.companion
+    number = _number if _population is None else _population.number
     try:
-        envelope = _decode_canonical(result_bytes)
+        envelope = decode(result_bytes)
         _require(
             set(envelope) == {"manifest", "result", "scenario_result_id"},
             "UNKNOWN_ENVELOPE",
@@ -140,11 +171,11 @@ def _verify_v2_structure(
                     == FROZEN_DIAGNOSTIC_DATASET_CONTENT_HASH,
                 "HISTORICAL_ORIGINAL_LINEAGE_MISMATCH",
             )
-        run_id = _identity({"domain": "scenario-run-v1", "inputs": manifest})
+        run_id = identity({"domain": "scenario-run-v1", "inputs": manifest})
         _require(result.get("scenario_run_id") == run_id, "RUN_ID_MISMATCH")
         _require(
             envelope.get("scenario_result_id")
-            == _identity({"domain": "scenario-result-v2", "result": result}),
+            == identity({"domain": "scenario-result-v2", "result": result}),
             "RESULT_ID_MISMATCH",
         )
         future = _items(result.get("outcomes"), "outcomes")
@@ -158,15 +189,15 @@ def _verify_v2_structure(
             {key: value for key, value in outcome.items() if key not in FUTURE_FIELDS}
             for outcome in future
         ]
-        legacy_id = _identity({"domain": "scenario-result-v1", "result": legacy})
+        legacy_id = identity({"domain": "scenario-result-v1", "result": legacy})
         _require(
             set(binding) == {"source_quality", "strict_reference"},
             "MISSING_COMPANION",
         )
-        source = _companion(
+        source = companion(
             source_bytes, binding["source_quality"], "source-quality", run_id, legacy_id,
         )
-        strict = _companion(
+        strict = companion(
             strict_bytes, binding["strict_reference"], "strict-reference", run_id, legacy_id,
         )
         _require(
@@ -282,22 +313,23 @@ def _verify_v2_structure(
                 assert entry_at is not None and exit_at is not None
                 _require(exit_at not in close_buckets, "DUPLICATE_MODELED_CLOSE_BUCKET")
                 close_buckets.add(exit_at)
-                entry_price = _number(outcome.get("entry_price"))
-                exit_price = _number(outcome.get("exit_price"))
-                stop = _number(outcome.get("modeled_stop_price"))
-                target = _number(outcome.get("modeled_target_price"))
-                _require(
-                    entry_price > stop > 0 and target > entry_price
-                    and exit_price > 0,
-                    "INVALID_MODELED_RISK",
-                )
-                with localcontext() as ctx:
-                    ctx.prec = 28
-                    expected_r = (exit_price - entry_price) / (entry_price - stop)
-                _require(
-                    _number(outcome.get("r")) == expected_r,
-                    "INCONSISTENT_SAVED_R",
-                )
+                if _population is None or _population.eligible(outcome):
+                    entry_price = number(outcome.get("entry_price"))
+                    exit_price = number(outcome.get("exit_price"))
+                    stop = number(outcome.get("modeled_stop_price"))
+                    target = number(outcome.get("modeled_target_price"))
+                    _require(
+                        entry_price > stop > 0 and target > entry_price
+                        and exit_price > 0,
+                        "INVALID_MODELED_RISK",
+                    )
+                    with localcontext() as ctx:
+                        ctx.prec = 28
+                        expected_r = (exit_price - entry_price) / (entry_price - stop)
+                    _require(
+                        number(outcome.get("r")) == expected_r,
+                        "INCONSISTENT_SAVED_R",
+                    )
                 span = 1 + int((exit_at - entry_at) / timedelta(minutes=1))
                 _require(
                     _count(outcome.get("holding_span_1m_buckets")) == span,
@@ -405,8 +437,12 @@ def _verify_v2_structure(
             and fills.get("price_mode") == "raw_diagnostic",
             "INVALID_PROFILE",
         )
-        _reconcile_saved_actions(result, future, start, finish, fills)
-        return "COMPLETE"
+        if _population is None:
+            _reconcile_saved_actions(result, future, start, finish, fills)
+        else:
+            _population.reconcile(result, future, start, finish, fills)
+        return ("COMPLETE" if _population is None
+                else "FICTIONAL_POPULATION_T1_INTERNAL_V1")
     except ReportabilityError as exc:
         # Distinguish evidence that is authentic but insufficient. Never send
         # the internal error name or any partial evidence to the operator.

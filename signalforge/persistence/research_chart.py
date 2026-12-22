@@ -24,11 +24,14 @@ WITHHELD_R = {"status": "WITHHELD", "reason_code": "NOT_APPROVED"}
 SCHEMA = "sf-research-chart-v1"
 
 
-def checked_view(view: object) -> dict[str, Any]:
+def checked_view(view: object, *, population: bool = False) -> dict[str, Any]:
     """Reuse the existing strict lifecycle/context schema without admitting evidence."""
     if not isinstance(view, dict) or set(view) != {"decision", "units", "candles", "lanes"}:
         raise AdapterUnavailable()
-    parsed = AuthenticView.model_validate({
+    from signalforge.explorer.population_context import PopulationView
+
+    model = PopulationView if population else AuthenticView
+    parsed = model.model_validate({
         **view, "schema": "signalforge-explorer-authentic-is-v1",
         "provenance": "AUTHENTIC_SAVED_IS", "view_id": "APPROVED_SINGLE_DECISION",
         "certainty": "SCENARIO_CONDITIONED", "execution_valid": False, "window": "IS",
@@ -63,7 +66,19 @@ def _expected_categories(rows: Projection, key: str) -> dict[tuple[str, str], st
 def projection(study_id: str, classification: str, source_key: str,
                binding: dict[str, Any], view: object) -> dict[str, Any]:
     """Construct a canonical, bounded projection for hashing and exact comparison."""
-    checked = checked_view(view)
+    population = binding.get("schema") == "sf367-population-chart-fixture-v1"
+    if population:
+        from signalforge.explorer.population_context import ASSURANCE
+
+        if (classification != "FICTIONAL" or binding.get("assurance") != ASSURANCE
+                or set(binding) != {"schema", "manifest_sha256", "registration_sha256",
+                                    "receipt_sha256", "qualification_id", "parent_set_sha256",
+                                    "assurance"}
+                or any(not isinstance(binding[k], str) or len(binding[k]) != 64
+                       or any(c not in "0123456789abcdef" for c in binding[k])
+                       for k in set(binding) - {"schema", "assurance"})):
+            raise AdapterUnavailable()
+    checked = checked_view(view, population=population)
     candles = checked["candles"]
     return {
         "domain": "sf367-chart-projection-v1", "study_id": study_id,
@@ -121,6 +136,9 @@ def read_chart(connection: Connection, study_id: str, key: str, rows: Projection
             raise AdapterUnavailable()
         return {"status": "UNAVAILABLE",
                 "reason_code": "UNSUPPORTED" if unsupported else "NOT_PERSISTED"}
+    population = row["binding"].get("schema") == "sf367-population-chart-fixture-v1"
+    if population and (classification != "FICTIONAL" or expected is None):
+        raise AdapterUnavailable()
     if (unsupported or row["classification"] != classification or len(lanes) != 4
             or (classification == "AUTHENTIC" and expected is None)):
         raise AdapterUnavailable()
@@ -149,12 +167,12 @@ def read_chart(connection: Connection, study_id: str, key: str, rows: Projection
         if lane["category"] != categories.get((lane["path"], lane["profile"])):
             raise AdapterUnavailable()
         view["lanes"][lane["profile"]][lane["path"]] = lane["lane"]
-    view = checked_view(view)
+    view = checked_view(view, population=population)
     actual = projection(study_id, classification, row["source_key"], row["binding"], view)
     if (_chart_row(actual) != dict(row) or actual["decision_end"] != key
             or chart_categories(view) != categories):
         raise AdapterUnavailable()
-    if classification == "FICTIONAL":
+    if classification == "FICTIONAL" and not population:
         if actual != fictional_projection(study_id, view):
             raise AdapterUnavailable()
     elif expected != actual:
@@ -194,7 +212,9 @@ def publish_chart(connection: Connection, study_id: str, proj: dict[str, Any]) -
                 or {(v["path"], v["profile"]): v["category"] for v in proj["lanes"]}
                     != _expected_categories(rows, key)):
             raise AdapterUnavailable()
-        expected = proj if classification == "AUTHENTIC" else None
+        expected = (proj if classification == "AUTHENTIC"
+                    or proj["binding"].get("schema") == "sf367-population-chart-fixture-v1"
+                    else None)
         old = read_chart(connection, study_id, key, rows, classification, expected)
         if old["status"] == "AVAILABLE":
             old_proj = projection(

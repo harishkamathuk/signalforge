@@ -38,14 +38,17 @@ from signalforge.research.strict_reference_producer import produce_strict_refere
 
 def generated_service(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, oos_variant: bool = False,
+    signal_counts: tuple[int, ...] = (251, 256), entry_open: str = "100",
+    extra_prices: dict[int, tuple[str, str, str, str]] | None = None,
 ) -> tuple[ApprovedViewService, Path, SavedSet]:
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "research"))
     import test_scenario_execution as scenario
 
     monkeypatch.setattr(scenario, "START", CONTEXT - timedelta(minutes=1250))
-    overrides = {1255: ("100", "105", "98", "100"),
+    overrides = {1255: (entry_open, "105", "98", "100"),
                  1280: ("100", "100.05", "99.95", "100") if oos_variant
                  else ("100", "105", "98", "100")}
+    overrides.update(extra_prices or {})
     source = scenario._source(overrides=overrides)
     request = scenario._request(source)
     revision, matrix, audit = "e" * 40, "f" * 64, "d" * 64
@@ -53,7 +56,7 @@ def generated_service(
         request, oos_start=request.oos_start + timedelta(minutes=20),
         repository_revision=revision, engine_calculation_version="engine-v1",
     )
-    runner = scenario._runner(251, 256)
+    runner = scenario._runner(*signal_counts)
     tmp_path.mkdir(mode=0o700, exist_ok=True)
     root = tmp_path / "invented"
     root.mkdir(mode=0o700)

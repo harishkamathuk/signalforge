@@ -1,5 +1,15 @@
 # SF-367 / Checkpoint B — Minimum chart contract v1.0
 
+**Non-operative population proposal:** the separately versioned
+[population saved-evidence admission delta](sf367-population-saved-admission-v1.md)
+is a fictional review prototype under 00's conditional MODIFY decision. It does
+not amend accepted representative admission or publication until targeted 04.66
+scientific review and subsequent explicit 00 acceptance.
+
+The [integrated fictional population delta](sf367-population-integration-v1.md)
+extends that proposed path under 00's conditional integration direction. Its
+scientific adoption remains PROPOSED; representative acceptance is unchanged.
+
 **Historical 04.30 targeted REC reconciliation (subsequently accepted; see status note).** Base `9f0cf9513c71270342e2eafac5a624ea97c73821`, A FIN [#335/7764532328](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7764532328). Supersedes open design choices in [REC #7764533561](https://github.com/harishkamathuk/signalforge/issues/367#issuecomment-7764533561), addresses [04.65 MODIFY #7766485811](https://github.com/harishkamathuk/signalforge/issues/367#issuecomment-7766485811). Owner direction [#335/7764324935](https://github.com/harishkamathuk/signalforge/issues/335#issuecomment-7764324935). At the original REC the contract was proposed; the contract and fictional fixture were to be committed together in a bounded implementation PR on approval. HYBRID: CLOUD repository-only/fictional engineering; LOCAL private existing data and operation. One registered PR361 decision, existing SF365 inventory, no original research reads/reselection, no broad chart population. Current accepted reference sources: `signalforge/explorer/{artifact,inspection_scope,scope,contracts,create_artifact,saved_evidence,projection,inventory_import,research_api}.py`, `signalforge/persistence/{research_models,research_provenance,research_inventory}.py`, standing-local, SF366 API and SF365 recovery contracts, Atlas connected server/client/hook, legacy authentic presentation. Reuse prior evidence and T2 qualification; no claim that private bytes or local topology were examined.
 
 **Status note:** The proposal below was accepted without changing its

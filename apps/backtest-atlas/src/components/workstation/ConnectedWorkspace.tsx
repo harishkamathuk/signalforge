@@ -166,6 +166,7 @@ function DecisionView({ snapshot }: { snapshot: ConnectedSnapshot }) {
   return <article aria-label={'Connected decision ' + detail.decision.decision_id} className="mt-5 border rounded p-3">
     <h2 className="text-lg font-semibold break-all">{detail.decision.decision_id}</h2>
     <p className="text-xs text-muted-foreground">SCENARIO_CONDITIONED · execution_valid=false</p>
+    {snapshot.populationReview && <p role="note" className="mt-2 text-xs">Fictional population integration review only · scientific adoption PROPOSED. OOS SEALED; OOS economic consistency and full-window R NOT_VERIFIED. Modeled R withheld.</p>}
     <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-3">
       {detail.decision.scenarios.map(s => <section aria-label={laneLabel(s)} key={s.path + s.profile} className="rounded border p-3">
         <h3 className="font-semibold">{laneLabel(s)}</h3>

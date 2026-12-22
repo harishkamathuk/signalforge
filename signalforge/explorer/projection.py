@@ -27,12 +27,12 @@ def _economics(row: dict[str, Any], key: str, fields: set[str]) -> dict[str, obj
     return {"status": "SAVED", "value": format(amount, "f")}
 
 
-def project_approved_decision(
+def decision_fields(
     lanes: dict[LaneKey, dict[str, object]],
     causes: dict[LaneKey, tuple[str, str | None]],
     candles: list[Candle], scope: ApprovedScope | ProjectionSelection,
-) -> AuthenticView:
-    """Select only after full causal admission; withhold unapproved economics."""
+) -> dict[str, Any]:
+    """Build allowlisted fields after causal admission, before context validation."""
     end = minute(scope.selected_decision_end)
     start = end - timedelta(minutes=5)
     display: dict[str, dict[str, object]] = {"REFERENCE_RAW": {}, "ADVERSE_RAW": {}}
@@ -104,7 +104,7 @@ def project_approved_decision(
         else:
             raise AdapterUnavailable()
         display[permission.profile][permission.policy] = projected
-    return AuthenticView.model_validate({
+    return {
         "schema": "signalforge-explorer-authentic-is-v1",
         "provenance": "AUTHENTIC_SAVED_IS",
         "view_id": "APPROVED_SINGLE_DECISION",
@@ -121,4 +121,13 @@ def project_approved_decision(
                             if scope.disclosure.allow_context_volume else "UNAVAILABLE"),
         },
         "candles": candles, "lanes": display,
-    })
+    }
+
+
+def project_approved_decision(
+    lanes: dict[LaneKey, dict[str, object]],
+    causes: dict[LaneKey, tuple[str, str | None]],
+    candles: list[Candle], scope: ApprovedScope | ProjectionSelection,
+) -> AuthenticView:
+    """Select only after full causal admission; preserve representative validation."""
+    return AuthenticView.model_validate(decision_fields(lanes, causes, candles, scope))

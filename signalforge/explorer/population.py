@@ -1,0 +1,704 @@
+"""Fictional full-inventory registration, publication and reconcile-before-retry.
+
+Existing immutable artifact, qualification lock and chart tables are reused.
+Authentic populations and the proposed scientific verdict remain inoperative.
+"""
+
+import os
+import re
+import secrets
+from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import Field, model_validator
+from sqlalchemy.engine import Connection, Engine
+
+from signalforge.explorer.artifact import (
+    MAX_RECEIPT,
+    ArtifactStore,
+    QualificationStatus,
+    Receipt,
+    digest,
+    encoded,
+    metadata,
+    read_private,
+    sync_dir,
+    write_new,
+)
+from signalforge.explorer.chart_import import current_qualification, registered_receipt
+from signalforge.explorer.contracts import AdapterUnavailable, Candle, Lanes, StrictModel
+from signalforge.explorer.create_artifact import QUALIFICATION, publication_lock
+from signalforge.explorer.diagnostics import Category, OperationalFailure
+from signalforge.explorer.inspection_scope import ProjectionSelection
+from signalforge.explorer.population_cohort import (
+    PopulationPins,
+    PreparedCohort,
+    fictional_authority_identity,
+)
+from signalforge.explorer.population_context import ASSURANCE, PopulationView, context
+from signalforge.explorer.population_source import Parent
+from signalforge.explorer.projection import decision_fields
+from signalforge.explorer.scope import Hex64, utc
+from signalforge.persistence.research_chart import (
+    WITHHELD_R,
+    chart_categories,
+    projection,
+    publish_chart,
+    read_chart,
+)
+from signalforge.persistence.research_inventory import Projection, _digest, _load
+
+SCHEMA = "sf367-population-chart-fixture-v1"
+
+
+class PopulationArtifact(StrictModel):
+    """Small immutable per-decision disposition or final complete-inventory manifest."""
+
+    schema_id: Literal["sf367-population-fictional-artifact-v1"] = Field(alias="schema")
+    kind: Literal["MANIFEST", "DECISION"]
+    pins_sha256: Hex64
+    inventory_sha256: Hex64
+    parent_set_sha256: Hex64
+    entries_sha256: Hex64 | None = None
+    decision: str | None = None
+    disposition: Literal[
+        "REGISTERED_INVENTORY_COMPLETE", "SUPPORTED", "PRESERVED", "UNSUPPORTED", "UNAVAILABLE"
+    ]
+    reason: Literal["NONE", "LIFECYCLE_UNSUPPORTED", "CONTEXT_UNSUPPORTED", "MISSING_CANDLES"]
+    view: PopulationView | None = None
+
+    @model_validator(mode="after")
+    def check_record(self) -> "PopulationArtifact":
+        """Deny partial or contradictory manifest/disposition representations."""
+        if self.kind == "MANIFEST":
+            if (
+                self.disposition != "REGISTERED_INVENTORY_COMPLETE"
+                or self.decision is not None
+                or self.view is not None
+                or self.entries_sha256 is None
+                or self.reason != "NONE"
+            ):
+                raise AdapterUnavailable()
+        elif (
+            self.decision is None
+            or self.entries_sha256 is not None
+            or self.disposition == "REGISTERED_INVENTORY_COMPLETE"
+            or (self.disposition == "SUPPORTED") != (self.view is not None)
+            or (self.disposition in ("SUPPORTED", "PRESERVED")) != (self.reason == "NONE")
+        ):
+            raise AdapterUnavailable()
+        if self.view is not None:
+            for paths in self.view.lanes.model_dump().values():
+                for lane in paths.values():
+                    if lane["membership"] == "CREATED" and lane["r"] != WITHHELD_R:
+                        raise AdapterUnavailable()
+        return self
+
+    def wire_bytes(self) -> bytes:
+        """Bound the existing artifact channel; no large population payload file."""
+        raw = self.model_dump_json(by_alias=True).encode()
+        if len(raw) > 256 * 1024:
+            raise AdapterUnavailable()
+        return raw
+
+
+def population_case(study_id: str, decision: str | None = None) -> str:
+    """One deterministic manifest/decision slot per existing fictional study."""
+    return "sf367-population-" + digest(encoded([study_id, decision]))[:48]
+
+
+def required_windows(
+    cohort: PreparedCohort, scope: ProjectionSelection
+) -> tuple[tuple[str, str], ...]:
+    """Derive logical windows before source mapping; no outcome-based selection."""
+    windows = []
+    for decision in sorted(cohort.causes):
+        if {r[3] for r in cohort.rows if r[0] == decision} & {"CENSORED", "UNSUPPORTED"}:
+            continue
+        selected = scope.model_copy(update={"selected_decision_end": decision})
+        try:
+            fields = decision_fields(cohort.lanes, cohort.causes[decision], [], selected)
+            left, right, _ = context(decision, Lanes.model_validate(fields["lanes"]))
+        except ValueError:
+            continue
+        windows.append((left, right))
+    return tuple(windows)
+
+
+def _check_parent_projection(
+    proof: dict[str, object],
+    candles: tuple[Candle, ...],
+    scope: ProjectionSelection,
+    pins: PopulationPins,
+) -> None:
+    from signalforge.explorer.boundary_source import BoundaryBinding
+
+    parents = proof.get("parents")
+    if (
+        not isinstance(parents, list)
+        or not parents
+        or proof.get("schema") != "sf367-population-parent-set-v1"
+        or proof.get("projection_sha256") != digest(encoded([c.model_dump() for c in candles]))
+    ):
+        raise AdapterUnavailable()
+    records = []
+    for parent in parents:
+        record = parent["parent"]
+        raw = record["binding"]
+        binding = BoundaryBinding(
+            **{**raw, "chunk_start": utc(raw["chunk_start"]), "chunk_end": utc(raw["chunk_end"])}
+        )
+        binding.validate()
+        diagnostic = scope.source_binding.diagnostic_id
+        # Synthetic diagnostic IDs are names, not original source hashes. Their
+        # private pin is explicitly hashed for fictional binding compatibility.
+        expected_diagnostic = diagnostic if len(diagnostic) == 64 else digest(diagnostic.encode())
+        if (
+            binding.study_identity_sha256 != pins.study_id
+            or binding.qualification_sha256 != pins.qualification_id
+            or binding.authority_sha256 != pins.authority_sha256
+            or binding.independent_audit_sha256 != scope.source_binding.independent_audit_sha256
+            or binding.diagnostic_sha256 != expected_diagnostic
+        ):
+            raise AdapterUnavailable()
+        records.append(record)
+    if digest(encoded(records)) != pins.parent_bindings_sha256:
+        raise AdapterUnavailable()
+
+
+def check_population_revocation(store: ArtifactStore) -> None:
+    """Deny population use when either existing authority marker is present."""
+    if any(os.path.lexists(store.root / name) for name in ("view.revoked", "projection.revoked")):
+        raise AdapterUnavailable()
+
+
+def _guard(connection: Connection, store: ArtifactStore, pins: PopulationPins) -> Projection:
+    rows, _, qid, raw = _load(connection, pins.study_id)
+    # Never reinterpret an authentic inventory or admit an alternate study.
+    if raw is not None or qid != pins.qualification_id or _digest(rows) != pins.inventory_sha256:
+        raise AdapterUnavailable()
+    current_qualification(connection, pins.study_id, qid)
+    if pins.authority_sha256 != fictional_authority_identity(store, pins.study_id, qid):
+        raise AdapterUnavailable()
+    path = store.root / "qualifications" / (qid + ".json")
+    if os.path.lexists(path):
+        state = QualificationStatus.model_validate(metadata(read_private(path, 4096)))
+        if state.qualification_sha256 != qid or state.state != "VALID":
+            raise AdapterUnavailable()
+    check_population_revocation(store)
+    return rows
+
+
+def _register(
+    store: ArtifactStore,
+    case: str,
+    artifact: PopulationArtifact,
+    pins: PopulationPins,
+    revision: str,
+    parent_proof: dict[str, object],
+) -> str:
+    receipt = Receipt.model_validate(
+        {
+            "schema": "sf367-population-fictional-publication-v1",
+            "authority": "FICTIONAL_SF367_POPULATION_REVIEW_V1",
+            "qualification_reference": QUALIFICATION,
+            "creator_revision": revision,
+            "payload_sha256": digest(artifact.wire_bytes()),
+            "qualification_sha256": pins.qualification_id,
+            "selection_sha256": digest(encoded(pins.model_dump(mode="json"))),
+            "provenance": {
+                "pins": pins.model_dump(mode="json"),
+                "assurance": ASSURANCE,
+                **({"parent_proof": parent_proof} if artifact.kind == "MANIFEST" else {}),
+            },
+        }
+    )
+    if len(receipt.model_dump_json(by_alias=True).encode()) > MAX_RECEIPT:
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
+    path = store.root / "registrations" / (case + ".json")
+    if os.path.lexists(path):
+        _, prior, _ = registered_receipt(store, case)
+        if prior != receipt or store.load(case) != artifact.wire_bytes():
+            raise AdapterUnavailable()
+    else:
+        # An incomplete status/object without registration is deliberately denied
+        # by ArtifactStore. Never repair or overwrite uncertain file publication.
+        store.publish(case, artifact, receipt)
+    registration, _, _ = registered_receipt(store, case)
+    return registration.receipt_sha256
+
+
+def register_population(
+    connection: Connection,
+    store: ArtifactStore,
+    cohort: PreparedCohort,
+    scope: ProjectionSelection,
+    candles: tuple[Candle, ...],
+    parent_proof: dict[str, object],
+    *,
+    revision: str,
+    check: Callable[[], None],
+) -> None:
+    """Register every admitted decision, then commit the immutable manifest last.
+
+    An interruption between complete child registrations is resumable by exact
+    comparison. An incomplete ArtifactStore write denies and needs investigation.
+    No chart becomes a registered population member until the manifest exists.
+    """
+    pins = cohort.pins
+    try:
+        with publication_lock(store.root):
+            rows = _guard(connection, store, pins)
+            if rows != cohort.rows or set(cohort.causes) != {r[0] for r in rows}:
+                raise AdapterUnavailable()
+            check()
+            by_time = {c.bucket_start: c for c in candles}
+            if len(by_time) != len(candles):
+                raise AdapterUnavailable()
+            parent_digest = str(parent_proof["aggregate_sha256"])
+            expected_proof = {k: v for k, v in parent_proof.items() if k != "aggregate_sha256"}
+            if (
+                digest(encoded(expected_proof)) != parent_digest
+                or parent_proof.get("bindings_sha256") != pins.parent_bindings_sha256
+            ):
+                raise AdapterUnavailable()
+            pins_digest = digest(encoded(pins.model_dump(mode="json")))
+            _check_parent_projection(parent_proof, candles, scope, pins)
+            entries = []
+            for decision in sorted(cohort.causes):
+                check()
+                _guard(connection, store, pins)
+                previous, previous_record = registered_population(
+                    store,
+                    pins.study_id,
+                    rows,
+                    pins.qualification_id,
+                    decision,
+                )
+                prior = read_chart(connection, pins.study_id, decision, rows, "FICTIONAL", previous)
+                fields = None
+                disposition, reason = "UNSUPPORTED", "LIFECYCLE_UNSUPPORTED"
+                categories = {r[3] for r in rows if r[0] == decision}
+                if prior["status"] == "AVAILABLE" and (
+                    previous_record is None or previous_record.disposition == "PRESERVED"
+                ):
+                    disposition, reason = "PRESERVED", "NONE"
+                elif not categories & {"CENSORED", "UNSUPPORTED"}:
+                    # R is transiently checked by admission but never retained or
+                    # disclosed. Use the existing per-field permission/mask logic.
+                    permissions = [
+                        p.model_copy(update={"fields": [f for f in p.fields if f != "r"]})
+                        for p in scope.disclosure.lanes
+                    ]
+                    selected = scope.model_copy(
+                        update={
+                            "selected_decision_end": decision,
+                            "disclosure": scope.disclosure.model_copy(
+                                update={"lanes": permissions}
+                            ),
+                        }
+                    )
+                    try:
+                        candidate = decision_fields(
+                            cohort.lanes, cohort.causes[decision], [], selected
+                        )
+                        left, right, count = context(
+                            decision, Lanes.model_validate(candidate["lanes"])
+                        )
+                    except ValueError:
+                        disposition, reason = "UNSUPPORTED", "CONTEXT_UNSUPPORTED"
+                    else:
+                        required = [
+                            (utc(left) + timedelta(minutes=i)).isoformat() for i in range(count)
+                        ]
+                        if any(t not in by_time for t in required):
+                            disposition, reason = "UNAVAILABLE", "MISSING_CANDLES"
+                        else:
+                            candidate.update(
+                                schema="signalforge-explorer-authentic-is-v1",
+                                candles=[by_time[t] for t in required],
+                            )
+                            fields = PopulationView.model_validate(candidate)
+                            if len(fields.wire_bytes()) > scope.limits.max_view_bytes:
+                                raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
+                            view = _view(fields)
+                            if chart_categories(view) != {
+                                (p, f): c for t, p, f, c in rows if t == decision
+                            }:
+                                raise AdapterUnavailable()
+                            disposition, reason = "SUPPORTED", "NONE"
+                artifact = PopulationArtifact.model_validate(
+                    {
+                        "schema": "sf367-population-fictional-artifact-v1",
+                        "kind": "DECISION",
+                        "pins_sha256": pins_digest,
+                        "inventory_sha256": pins.inventory_sha256,
+                        "parent_set_sha256": parent_digest,
+                        "decision": decision,
+                        "disposition": disposition,
+                        "reason": reason,
+                        "view": fields,
+                    }
+                )
+                receipt_sha = _register(
+                    store,
+                    population_case(pins.study_id, decision),
+                    artifact,
+                    pins,
+                    revision,
+                    parent_proof,
+                )
+                entries.append([decision, receipt_sha])
+            manifest = PopulationArtifact.model_validate(
+                {
+                    "schema": "sf367-population-fictional-artifact-v1",
+                    "kind": "MANIFEST",
+                    "pins_sha256": pins_digest,
+                    "inventory_sha256": pins.inventory_sha256,
+                    "parent_set_sha256": parent_digest,
+                    "entries_sha256": digest(encoded(entries)),
+                    "disposition": "REGISTERED_INVENTORY_COMPLETE",
+                    "reason": "NONE",
+                }
+            )
+            check()
+            _guard(connection, store, pins)
+            _register(store, population_case(pins.study_id), manifest, pins, revision, parent_proof)
+    finally:
+        cohort.clear()
+
+
+def _view(view: PopulationView) -> dict[str, Any]:
+    return view.model_dump(
+        exclude={"schema_id", "provenance", "view_id", "certainty", "execution_valid", "window"}
+    )
+
+
+def prepare_fictional_population(
+    engine: Engine,
+    store: ArtifactStore,
+    scope: ProjectionSelection,
+    pins: PopulationPins,
+    custody_root: Path,
+    source_root: Path,
+    parents: tuple[Parent, ...],
+    *,
+    revision: str,
+    check: Callable[[], None] = lambda: None,
+) -> None:
+    """Connect existing pinned IO, custody, context/source admission and registration.
+
+    Reuses the selection's actual finite resource policy. This is not an authentic
+    command or permit; all four manifests must carry explicit synthetic identity.
+    """
+    from signalforge.explorer.boundary_source import boundary_resources
+    from signalforge.explorer.population_cohort import prepare_cohort
+    from signalforge.explorer.population_source import prepare_parents
+    from signalforge.explorer.private_io import ApprovedReader, PinnedFileRef, ReadBudget
+    from signalforge.explorer.service import _saved_cohort_reader
+
+    limits = scope.limits
+    budget = ReadBudget(
+        limits.max_total_read_bytes, limits.max_original_file_count, limits.max_component_bytes
+    )
+    cohort = None
+    try:
+        with engine.connect() as connection:
+            with boundary_resources(
+                budget,
+                wall_seconds=limits.wall_seconds,
+                cpu_seconds=limits.cpu_seconds,
+                address_bytes=limits.memory_bytes,
+            ) as resource_check:
+
+                def guard() -> None:
+                    resource_check()
+                    check()
+                    _guard(connection, store, pins)
+
+                rows = _guard(connection, store, pins)
+                _, existing = registered_population(
+                    store,
+                    pins.study_id,
+                    rows,
+                    pins.qualification_id,
+                    None,
+                )
+                if existing is not None:
+                    if existing.pins_sha256 != digest(encoded(pins.model_dump(mode="json"))):
+                        raise AdapterUnavailable()
+                    check()
+                    return
+                reader = _saved_cohort_reader(scope, custody_root, budget, guard)
+                cohort = prepare_cohort(
+                    scope,
+                    reader,
+                    pins,
+                    rows,
+                    maximum_component_bytes=limits.max_component_bytes,
+                    check=guard,
+                    resource_check=resource_check,
+                )
+                windows = required_windows(cohort, scope)
+                refs = []
+                for parent in parents:
+                    size = parent.binding.parent_historical_size
+                    if size is None or parent.binding.size_policy != "PINNED_HISTORICAL":
+                        raise AdapterUnavailable()
+                    refs.append(
+                        PinnedFileRef(parent.relative_path, parent.binding.parent_raw_sha256, size)
+                    )
+                source = ApprovedReader(
+                    source_root,
+                    tuple(refs),
+                    budget,
+                    accepted_modes=frozenset(limits.accepted_raw_modes),
+                    check=guard,
+                )
+                candles, proof = prepare_parents(
+                    source,
+                    parents,
+                    expected_bindings_sha256=pins.parent_bindings_sha256,
+                    check=guard,
+                    allow_volume=(
+                        scope.disclosure.allow_context_volume
+                        and scope.candle_binding.volume_unit == "CONTRACT_COUNT"
+                    ),
+                    windows=windows,
+                    resource_check=resource_check,
+                )
+                register_population(
+                    connection, store, cohort, scope, candles, proof, revision=revision, check=guard
+                )
+    except MemoryError:
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
+    finally:
+        if cohort is not None:
+            cohort.clear()
+
+
+def registered_population(
+    store: ArtifactStore,
+    study_id: str,
+    rows: Projection,
+    qualification_id: str,
+    decision: str | None,
+) -> tuple[dict[str, Any] | None, PopulationArtifact | None]:
+    """Reconstruct selected expected projection without any original evidence IO."""
+    root = population_case(study_id)
+    if not os.path.lexists(store.root / "registrations" / (root + ".json")):
+        if os.path.lexists(store.root / "status" / (root + ".json")):
+            raise AdapterUnavailable()
+        return None, None
+    check_population_revocation(store)
+    root_raw = store.load(root)
+    manifest = PopulationArtifact.model_validate_json(root_raw)
+    _, receipt, _ = registered_receipt(store, root)
+    pins = PopulationPins.model_validate_json(encoded(receipt.provenance["pins"]))
+    if pins.authority_sha256 != fictional_authority_identity(store, study_id, qualification_id):
+        raise AdapterUnavailable()
+    proof = receipt.provenance["parent_proof"]
+    if (
+        not isinstance(proof, dict)
+        or proof.get("aggregate_sha256") != manifest.parent_set_sha256
+        or proof.get("bindings_sha256") != pins.parent_bindings_sha256
+        or digest(encoded({k: v for k, v in proof.items() if k != "aggregate_sha256"}))
+        != manifest.parent_set_sha256
+    ):
+        raise AdapterUnavailable()
+    if (
+        receipt.provenance.get("assurance") != ASSURANCE
+        or pins.study_id != study_id
+        or pins.qualification_id != qualification_id
+        or pins.inventory_sha256 != _digest(rows)
+        or manifest.kind != "MANIFEST"
+        or manifest.pins_sha256 != digest(encoded(pins.model_dump(mode="json")))
+    ):
+        raise AdapterUnavailable()
+    entries = []
+    selected = None
+    selected_reg = None
+    for key in sorted({r[0] for r in rows}):
+        case = population_case(study_id, key)
+        reg, child_receipt, reg_raw = registered_receipt(store, case)
+        child = PopulationArtifact.model_validate_json(store.load(case))
+        if (
+            child_receipt.provenance != {"pins": receipt.provenance["pins"], "assurance": ASSURANCE}
+            or child.pins_sha256 != manifest.pins_sha256
+            or child.decision != key
+            or child.inventory_sha256 != manifest.inventory_sha256
+            or child.parent_set_sha256 != manifest.parent_set_sha256
+            or child.kind != "DECISION"
+        ):
+            raise AdapterUnavailable()
+        entries.append([key, reg.receipt_sha256])
+        if key == decision:
+            selected, selected_reg = child, (reg, child_receipt, reg_raw)
+    if digest(encoded(entries)) != manifest.entries_sha256 or store.load(root) != root_raw:
+        raise AdapterUnavailable()
+    check_population_revocation(store)
+    if decision is None:
+        return None, manifest
+    if selected is None or selected_reg is None:
+        raise AdapterUnavailable()
+    if selected.view is None:
+        return None, selected
+    reg, child_receipt, reg_raw = selected_reg
+    binding = {
+        "schema": SCHEMA,
+        "manifest_sha256": digest(root_raw),
+        "registration_sha256": digest(reg_raw),
+        "receipt_sha256": reg.receipt_sha256,
+        "qualification_id": qualification_id,
+        "parent_set_sha256": manifest.parent_set_sha256,
+        "assurance": ASSURANCE,
+    }
+    source_key = digest(
+        encoded(
+            {"domain": "sf367-chart-source-v1", "classification": "FICTIONAL", "study_id": study_id}
+        )
+    )
+    expected = projection(study_id, "FICTIONAL", source_key, binding, _view(selected.view))
+    check_population_revocation(store)
+    return expected, selected
+
+
+class PopulationRecoveryRequired(AdapterUnavailable):
+    """Commit uncertainty requires exact reconciliation before any next publication."""
+
+    def __init__(self, phase: str) -> None:
+        super().__init__()
+        self.phase = phase
+
+
+def _pending(store: ArtifactStore, study_id: str, key: str, expected: dict[str, Any]) -> Path:
+    """Append a durable precommit marker; never overwrite uncertainty history."""
+    path = store.root / "logs" / ("sf367-" + study_id + "-" + secrets.token_hex(16) + ".json")
+    write_new(
+        path,
+        encoded(
+            {"study_id": study_id, "decision": key, "projection_sha256": digest(encoded(expected))}
+        ),
+    )
+    sync_dir(path.parent)
+    return path
+
+
+def _reconcile_pending(engine: Engine, store: ArtifactStore, study_id: str) -> None:
+    """Resolve every uncertain attempt from a fresh exact DB/artifact comparison."""
+    for path in sorted((store.root / "logs").glob("sf367-" + study_id + "-*.json")):
+        if path.name.endswith(".resolved.json"):
+            continue
+        resolved = path.with_suffix(".resolved.json")
+        marker = metadata(read_private(path, 4096))
+        if not isinstance(marker, dict) or set(marker) != {
+            "study_id",
+            "decision",
+            "projection_sha256",
+        }:
+            raise AdapterUnavailable()
+        prior: dict[str, Any] | None = None
+        if os.path.lexists(resolved):
+            parsed = metadata(read_private(resolved, 4096))
+            if not isinstance(parsed, dict):
+                raise AdapterUnavailable()
+            prior = parsed
+            if prior not in (
+                {"marker_sha256": digest(encoded(marker)), "state": "COMMITTED"},
+                {"marker_sha256": digest(encoded(marker)), "state": "NOT_COMMITTED"},
+            ):
+                raise AdapterUnavailable()
+        with engine.connect() as connection:
+            rows, _, qid, raw = _load(connection, study_id)
+            if raw is not None or marker["study_id"] != study_id:
+                raise AdapterUnavailable()
+            key = str(marker["decision"])
+            expected, _ = registered_population(store, study_id, rows, qid, key)
+            if expected is None or digest(encoded(expected)) != marker["projection_sha256"]:
+                raise AdapterUnavailable()
+            result = read_chart(connection, study_id, key, rows, "FICTIONAL", expected)
+            current_qualification(connection, study_id, qid)
+            registered_population(store, study_id, rows, qid, key)
+        state = "COMMITTED" if result["status"] == "AVAILABLE" else "NOT_COMMITTED"
+        if prior is not None:
+            if prior["state"] == "COMMITTED" and state != "COMMITTED":
+                raise AdapterUnavailable()
+        else:
+            write_new(resolved, encoded({"marker_sha256": digest(encoded(marker)), "state": state}))
+            sync_dir(resolved.parent)
+
+
+def publish_population(
+    engine: Engine,
+    store: ArtifactStore,
+    study_id: str,
+    *,
+    reconcile_only: bool = False,
+    check: Callable[[], None] = lambda: None,
+    checkpoint: Callable[[str], None] = lambda phase: None,
+) -> None:
+    """Per-decision atomic publication and fresh reconciliation; no automatic retry.
+
+    Re-entry first reconciles already committed rows. Explicit reconcile-only
+    mode never inserts. No original parents or saved results are reopened.
+    """
+    if re.fullmatch(r"[0-9a-f]{64}", study_id) is None:
+        raise AdapterUnavailable()
+    with publication_lock(store.root):
+        _reconcile_pending(engine, store, study_id)
+        with engine.connect() as connection:
+            rows, _, qid, raw = _load(connection, study_id)
+            if raw is not None:
+                raise AdapterUnavailable()
+            _, manifest = registered_population(store, study_id, rows, qid, None)
+            if manifest is None:
+                raise AdapterUnavailable()
+        for key in sorted({r[0] for r in rows}):
+            phase = "PRECOMMIT"
+            try:
+                check()
+                with engine.begin() as connection:
+                    fresh, _, fresh_qid, raw = _load(connection, study_id)
+                    if raw is not None or fresh != rows or fresh_qid != qid:
+                        raise AdapterUnavailable()
+                    expected, record = registered_population(store, study_id, rows, qid, key)
+                    if record is None:
+                        raise AdapterUnavailable()
+                    prior = read_chart(connection, study_id, key, rows, "FICTIONAL", expected)
+                    if record.disposition == "PRESERVED":
+                        if prior["status"] != "AVAILABLE":
+                            raise AdapterUnavailable()
+                    elif expected is not None:
+                        if not reconcile_only:
+                            publish_chart(connection, study_id, expected)
+                    elif prior["status"] == "AVAILABLE":
+                        raise AdapterUnavailable()
+                    check()
+                    current_qualification(connection, study_id, qid)
+                    registered_population(store, study_id, rows, qid, key)
+                    phase = "COMMIT_UNCERTAIN"
+                    if expected is not None and not reconcile_only:
+                        _pending(store, study_id, key, expected)
+                    checkpoint(phase)
+                    # A revocation during the final checkpoint must roll back
+                    # publication rather than commit under stale authority.
+                    check_population_revocation(store)
+                phase = "COMMITTED_UNVERIFIED"
+                checkpoint(phase)
+                with engine.connect() as connection:
+                    current_qualification(connection, study_id, qid)
+                    fresh, _, _, _ = _load(connection, study_id)
+                    expected, record = registered_population(store, study_id, fresh, qid, key)
+                    actual = read_chart(connection, study_id, key, fresh, "FICTIONAL", expected)
+                    if expected is not None and actual["status"] != "AVAILABLE":
+                        raise AdapterUnavailable()
+                check()
+                _reconcile_pending(engine, store, study_id)
+                checkpoint("RECONCILED")
+                check_population_revocation(store)
+            except BaseException:
+                if phase != "PRECOMMIT":
+                    raise PopulationRecoveryRequired(phase) from None
+                raise

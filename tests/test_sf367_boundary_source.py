@@ -55,6 +55,22 @@ def _project(raw: bytes, start: datetime, end: datetime, **kwargs):
         allow_volume=True, authority_check=lambda: None, **kwargs)
 
 
+def test_quoted_leading_zero_compatibility_with_original_source_contract():
+    from signalforge.research.delta_historical_qualification import (
+        DeltaRawCapture,
+        parse_delta_candles_response,
+    )
+
+    start, end = IS_START, IS_START + timedelta(minutes=2)
+    raw = _raw(start, end).replace(b'"100.000"', b'"0100.000"')
+    capture = DeltaRawCapture("https://example.invalid/fictional", end,
+                              hashlib.sha256(raw).hexdigest(), raw)
+    # This is the existing source contract, not an invented permissive decoder.
+    assert parse_delta_candles_response(capture)
+    projected = _project(raw, start, end)
+    assert all(c.open == "0100.000" for c in projected.candles)
+
+
 @pytest.mark.parametrize("start,end", [
     (IS_START - timedelta(minutes=2), IS_START + timedelta(minutes=2)),
     (IS_END - timedelta(minutes=2), IS_END + timedelta(minutes=2)),

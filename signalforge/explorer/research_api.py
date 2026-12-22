@@ -75,7 +75,7 @@ class ResearchAPI:
             self.mode = "AUTHENTIC"
             with engine.connect() as connection:
                 self.study_id = reconcile_inventory(connection, store, case)
-        elif store is None and case is None and fictional_id is not None:
+        elif case is None and fictional_id is not None:
             if not re.fullmatch(r"[0-9a-f]{64}", fictional_id):
                 raise AdapterUnavailable()
             self.mode = "FICTIONAL"
@@ -130,6 +130,20 @@ class ResearchAPI:
                 if (identity is not None) != (self.mode == "AUTHENTIC"):
                     raise AdapterUnavailable()
                 expected = None
+                population_record = None
+                if self.mode == "FICTIONAL" and self.store is not None:
+                    from signalforge.explorer.population import (
+                        check_population_revocation,
+                        registered_population,
+                    )
+                    from signalforge.explorer.population_context import ASSURANCE, WIRE_SCHEMA
+
+                    expected, population_record = registered_population(
+                        self.store, self.study_id, rows, qid, key,
+                    )
+                    if (population_record is not None
+                            and population_record.disposition != "PRESERVED"):
+                        result.update(schema=WIRE_SCHEMA, assurance=ASSURANCE)
                 if identity is not None:
                     if self.store is None or self.case is None:
                         raise AdapterUnavailable()
@@ -142,8 +156,21 @@ class ResearchAPI:
                         expected if expected is not None
                         and expected["decision_end"] == key else None,
                     ))
+                    if (population_record is not None
+                            and population_record.disposition in ("UNSUPPORTED", "UNAVAILABLE")):
+                        chart = result["chart"]
+                        if not isinstance(chart, dict) or chart.get("status") != "UNAVAILABLE":
+                            raise AdapterUnavailable()
+                        result["chart"] = {"status": "UNAVAILABLE", "reason_code": (
+                            "UNSUPPORTED" if population_record.disposition == "UNSUPPORTED"
+                            else "NOT_PERSISTED")}
             # Leaving the snapshot starts a fresh transaction for revocation.
             current_qualification(connection, self.study_id, qid)
+            if self.mode == "FICTIONAL" and self.store is not None:
+                if registered_population(self.store, self.study_id, rows, qid, key) != (
+                    expected, population_record,
+                ):
+                    raise AdapterUnavailable()
             if identity is not None:
                 if self.store is None or self.case is None:
                     raise AdapterUnavailable()
@@ -152,6 +179,10 @@ class ResearchAPI:
         payload = wire(result)
         if len(payload) > 256 * 1024:
             raise AdapterUnavailable()
+        # Encoding follows the fresh artifact read; authority must still be
+        # current at the final response boundary, including status responses.
+        if population_record is not None and self.store is not None:
+            check_population_revocation(self.store)
         return payload
 
     def _request(self, target: str) -> bytes:

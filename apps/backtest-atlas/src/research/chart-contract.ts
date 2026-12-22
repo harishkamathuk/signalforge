@@ -58,14 +58,16 @@ export type Lane = Infer<typeof lane>;
 export type PriceField = Infer<typeof value>;
 export type Mode = 'FICTIONAL' | 'AUTHENTIC';
 
-function lifecycle(row: Lane, times: Set<string>, decision: number) {
+function lifecycle(row: Lane, times: Set<string>, decision: number, population = false) {
   if (row.membership === 'BLOCKED') return true;
   const valid = Date.parse(row.valid_until_boundary);
   const cutoff = row.strategy_cutoff_boundary ? Date.parse(row.strategy_cutoff_boundary) : Infinity;
   const terminal = Date.parse(row.terminal_event_bucket);
   if (valid !== decision + 5 * minute || terminal < decision ||
-      [row.valid_until_boundary, row.strategy_cutoff_boundary, row.terminal_event_bucket,
-        row.entry_bucket, row.exit_bucket].some(t => t !== null && !times.has(t))) return false;
+      (population ? [row.entry_bucket, row.exit_bucket,
+        row.reason === 'VALIDITY_WINDOW_END' ? null : row.terminal_event_bucket]
+        : [row.valid_until_boundary, row.strategy_cutoff_boundary, row.terminal_event_bucket,
+          row.entry_bucket, row.exit_bucket]).some(t => t !== null && !times.has(t))) return false;
   const fills = [row.entry_price, row.modeled_target_price, row.exit_price];
   if (row.modeled_stop_price.status === 'NOT_APPLICABLE') return false;
   if (row.state === 'EXPIRED') {
@@ -80,10 +82,19 @@ function lifecycle(row: Lane, times: Set<string>, decision: number) {
     entry <= terminal && entry < valid && entry < cutoff && fills.every(v => v.status !== 'NOT_APPLICABLE');
 }
 
-function consistent(view: ChartView) {
+function consistent(view: ChartView, population = false) {
   const { candles, decision, units } = view;
   const times = new Set(candles.map(c => c.bucket_start));
   const at = Date.parse(decision.signal_interval_end);
+  if (population) {
+    let right = at + minute;
+    for (const group of Object.values(view.lanes)) for (const row of Object.values(group)) {
+      if (row.membership === 'CREATED') right = Math.max(right,
+        Date.parse(row.terminal_event_bucket) + (row.reason === 'VALIDITY_WINDOW_END' ? 0 : minute));
+    }
+    if (at % (5 * minute) || Date.parse(candles[0]!.bucket_start) !== at - 5 * minute ||
+        Date.parse(candles.at(-1)!.bucket_start) + minute !== right || right > end) return false;
+  }
   return at - Date.parse(decision.signal_interval_start) === 5 * minute &&
     times.has(decision.signal_interval_start) && times.has(decision.signal_interval_end) &&
     candles.every((c, i) => {
@@ -91,7 +102,7 @@ function consistent(view: ChartView) {
       return (!previous || Date.parse(c.bucket_start) - Date.parse(previous.bucket_start) === minute)
         && (c.volume === null) === (units.volume_unit === 'UNAVAILABLE')
         && [c.open, c.close].every(p => !greater(c.low, p) && !greater(p, c.high));
-    }) && Object.values(view.lanes).every(group => Object.values(group).every(row => lifecycle(row, times, at)));
+    }) && Object.values(view.lanes).every(group => Object.values(group).every(row => lifecycle(row, times, at, population)));
 }
 
 const common = {
@@ -99,21 +110,49 @@ const common = {
   execution_valid: z.literal(false), certainty: z.literal('SCENARIO_CONDITIONED'), window: z.literal('IS'),
   study_id: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
 };
-export const capability = z.strictObject({
+const representativeCapability = z.strictObject({
   ...common, ready: z.literal(true), chart_supported: z.literal(true), cache_ttl_ms: z.literal(0),
 });
-export const chartPacket = z.strictObject({
+const representativePacket = z.strictObject({
   ...common, decision_id: z.string(),
   chart: z.discriminatedUnion('status', [unavailable, z.strictObject({
-    status: z.literal('AVAILABLE'), view: viewSchema.refine(consistent),
+    status: z.literal('AVAILABLE'), view: viewSchema.refine(view => consistent(view)),
   })]),
 }).refine(p => p.chart.status !== 'AVAILABLE' || p.chart.view.decision.signal_interval_end === p.decision_id);
+// An explicit fictional schema cannot promote the proposed scientific verdict
+// or relax the accepted representative decoder by fallback.
+const boundary = z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+00:00$/).refine(value => {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().replace('.000Z', '+00:00') === value;
+});
+const populationCreated = created.extend({ terminal_event_bucket: boundary,
+  valid_until_boundary: boundary, strategy_cutoff_boundary: boundary.nullable() });
+const populationLane = z.discriminatedUnion('membership', [populationCreated, blocked]);
+const populationPaths = z.strictObject({ BTC_OHLC_PATH_V1: populationLane, BTC_OLHC_PATH_V1: populationLane });
+const populationView = viewSchema.extend({ lanes: z.strictObject({
+  REFERENCE_RAW: populationPaths, ADVERSE_RAW: populationPaths,
+}) }).refine(view => consistent(view, true));
+export const populationAssurance = z.strictObject({
+  contract: z.literal('sf367-population-v1'), adoption: z.literal('PROPOSED'),
+  verification: z.literal('FICTIONAL_INTEGRATED_REVIEW_ONLY'),
+  oos_economic_consistency: z.literal('NOT_VERIFIED'), full_window_r_reconciliation: z.literal('NOT_VERIFIED'),
+  oos: z.literal('SEALED'), execution_valid: z.literal(false),
+});
+const populationCommon = { ...common, schema: z.literal('sf-research-chart-population-v1'),
+  data_mode: z.literal('FICTIONAL'), assurance: populationAssurance };
+export const capability = z.union([representativeCapability, z.strictObject({
+  ...populationCommon, ready: z.literal(true), chart_supported: z.literal(true), cache_ttl_ms: z.literal(0),
+})]);
+export const chartPacket = z.union([representativePacket, z.strictObject({
+  ...populationCommon, decision_id: z.string(), chart: z.discriminatedUnion('status', [unavailable,
+    z.strictObject({ status: z.literal('AVAILABLE'), view: populationView })]),
+}).refine(p => p.chart.status !== 'AVAILABLE' || p.chart.view.decision.signal_interval_end === p.decision_id)]);
 export type Chart = Infer<typeof chartPacket>['chart'];
 
-export function agrees(chart: Chart, decision: Decision) {
+export function agrees(chart: Chart, decision: Decision, population = false) {
   const unsupported = Date.parse(decision.decision_id) === end ||
     decision.scenarios.some(s => s.category === 'CENSORED' || s.category === 'UNSUPPORTED');
-  if (chart.status === 'UNAVAILABLE') return chart.reason_code === (unsupported ? 'UNSUPPORTED' : 'NOT_PERSISTED');
+  if (chart.status === 'UNAVAILABLE') return population && !unsupported || chart.reason_code === (unsupported ? 'UNSUPPORTED' : 'NOT_PERSISTED');
   return !unsupported && chart.view.decision.signal_interval_end === decision.decision_id &&
     decision.scenarios.every(s => {
       const row = chart.view.lanes[s.profile][s.path];
