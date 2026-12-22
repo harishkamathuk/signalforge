@@ -10,7 +10,7 @@ from signalforge.explorer.artifact import Receipt
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.create_artifact import QUALIFICATION
 from signalforge.explorer.population import prepare_authentic_population
-from signalforge.explorer.population_cohort import PopulationPins
+from signalforge.explorer.population_cohort import PopulationPins, population_pins_payload
 from signalforge.explorer.population_context import (
     ASSURANCE,
     AUTHENTIC_ASSURANCE,
@@ -82,6 +82,30 @@ def test_fictional_pins_cannot_carry_authentic_authority():
     raw["source_key"] = "e" * 64
     with pytest.raises((AdapterUnavailable, ValidationError)):
         PopulationPins.model_validate(raw)
+
+
+def test_legacy_fictional_pin_bytes_remain_unchanged():
+    """Auth-only null fields cannot invalidate existing immutable v1 receipts."""
+    raw = {
+        **_pins(),
+        "schema_id": "sf367-population-fictional-pins-v1",
+        "classification": "FICTIONAL",
+        "anchor_case": None,
+        "source_key": None,
+        "study_provenance_sha256": None,
+        "manifest_sha256": None,
+    }
+    pins = PopulationPins.model_validate(raw)
+    payload = population_pins_payload(pins)
+    assert set(payload) == {
+        "schema_id", "classification", "study_id", "qualification_id",
+        "authority_sha256", "selection_sha256", "inventory_sha256",
+        "parent_bindings_sha256", "lanes",
+    }
+    assert payload == pins.model_dump(mode="json", exclude={
+        "anchor_case", "source_key", "study_provenance_sha256",
+        "manifest_sha256",
+    })
 
 
 def test_authentic_assurance_is_not_a_fictional_success_or_bulk_grant():
