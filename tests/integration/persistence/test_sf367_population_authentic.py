@@ -3,10 +3,20 @@
 import pytest
 from test_sf367_chart import registered as registered
 
-from signalforge.explorer.artifact import digest
+from signalforge.explorer.artifact import digest, encoded
 from signalforge.explorer.contracts import AdapterUnavailable
-from signalforge.explorer.population import _guard, source_key_for_authentic
+from signalforge.explorer.population import (
+    PopulationArtifact,
+    _guard,
+    _register,
+    population_case,
+    registered_population,
+    source_key_for_authentic,
+)
 from signalforge.explorer.population_cohort import PopulationPins
+from signalforge.explorer.population_context import PopulationView
+from signalforge.explorer.research_api import ResearchAPI
+from signalforge.persistence.research_chart import publish_chart, read_chart
 from signalforge.persistence.research_inventory import _digest
 
 
@@ -58,3 +68,89 @@ def test_authentic_population_denies_revoked_original_authority(registered):
     with engine.connect() as connection:
         with pytest.raises(AdapterUnavailable):
             _guard(connection, store, pins)
+
+
+def test_authentic_population_registered_chart_postgres_api_readback(registered):
+    """Invented accepted-study metadata proves the new join without original bytes."""
+    engine, store, identity, key, rows, view, source = registered
+    pins = _pins(identity, rows, source)
+    # Existing representative used extra future context; population derives
+    # only the maximum actual four-lane terminal, with no inferred padding.
+    from signalforge.explorer.population_context import context
+    from signalforge.explorer.contracts import Lanes
+    from signalforge.explorer.scope import utc
+
+    left, right, count = context(key, Lanes.model_validate(view["lanes"]))
+    population_view = PopulationView.model_validate({
+        **view,
+        "schema": "signalforge-explorer-authentic-is-v1",
+        "provenance": "AUTHENTIC_SAVED_IS",
+        "view_id": "APPROVED_SINGLE_DECISION",
+        "certainty": "SCENARIO_CONDITIONED",
+        "execution_valid": False,
+        "window": "IS",
+        "candles": [c for c in view["candles"] if utc(left) <= utc(c["bucket_start"]) < utc(right)],
+    })
+    assert len(population_view.candles) == count
+    parent_proof = {
+        "schema": "sf367-population-parent-set-v1",
+        "bindings_sha256": pins.parent_bindings_sha256,
+        "parents": [{"synthetic_original_parent": True}],
+        "projection_sha256": "a" * 64,
+    }
+    parent_proof["aggregate_sha256"] = digest(encoded(parent_proof))
+    children = PopulationArtifact.model_validate({
+        "schema": "sf367-population-authentic-artifact-v1",
+        "kind": "DECISION",
+        "pins_sha256": digest(encoded(pins.model_dump(mode="json"))),
+        "inventory_sha256": pins.inventory_sha256,
+        "parent_set_sha256": parent_proof["aggregate_sha256"],
+        "decision": key,
+        "disposition": "SUPPORTED",
+        "reason": "NONE",
+        "view": population_view,
+    })
+    child_sha = _register(
+        store, population_case(identity.study_id(), key),
+        children, pins, "a" * 40, parent_proof,
+    )
+    manifest = PopulationArtifact.model_validate({
+        "schema": "sf367-population-authentic-artifact-v1",
+        "kind": "MANIFEST",
+        "pins_sha256": digest(encoded(pins.model_dump(mode="json"))),
+        "inventory_sha256": pins.inventory_sha256,
+        "parent_set_sha256": parent_proof["aggregate_sha256"],
+        "entries_sha256": digest(encoded([[key, child_sha]])),
+        "disposition": "REGISTERED_INVENTORY_COMPLETE",
+        "reason": "NONE",
+    })
+    _register(
+        store, population_case(identity.study_id()),
+        manifest, pins, "a" * 40, parent_proof,
+    )
+    with engine.begin() as connection:
+        _guard(connection, store, pins)
+        expected, record = registered_population(
+            store, identity.study_id(), rows, identity.qualification_id, key,
+        )
+        assert expected is not None and record is not None
+        assert publish_chart(connection, identity.study_id(), expected)
+    with engine.connect() as connection:
+        assert read_chart(
+            connection, identity.study_id(), key, rows, "AUTHENTIC", expected,
+        )["status"] == "AVAILABLE"
+    api = ResearchAPI(engine, "accepted", store=store, case="case")
+    status, raw = api.request(f"/v2/studies/accepted/decisions/{key}/chart")
+    assert status == 200
+    import json
+    packet = json.loads(raw)
+    assert packet["schema"] == "sf-research-chart-population-v1"
+    assert packet["data_mode"] == "AUTHENTIC"
+    assert packet["assurance"]["adoption"] == "PROPOSED"
+    assert packet["assurance"]["verification"] == "AUTHENTIC_POPULATION_NOT_VERIFIED"
+    assert packet["chart"]["status"] == "AVAILABLE"
+    assert packet["chart"]["view"]["decision"]["signal_interval_end"] == key
+    for paths in packet["chart"]["view"]["lanes"].values():
+        for lane in paths.values():
+            if lane["membership"] == "CREATED":
+                assert lane["r"] == {"status": "WITHHELD", "reason_code": "NOT_APPROVED"}
