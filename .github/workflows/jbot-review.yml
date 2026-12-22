@@ -10,7 +10,7 @@ permissions:
 jobs:
   review:
     # Opt in to exactly one same-repository pilot PR after disclosure approval.
-    if: github.event.pull_request.head.repo.full_name == github.repository && vars.JBOT_PILOT_PR == format('{0}', github.event.pull_request.number) && vars.JBOT_REVIEW_MODEL != ''
+    if: ${{ false }} # Pilot suspended by owner; do not execute.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
