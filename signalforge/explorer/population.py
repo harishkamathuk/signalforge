@@ -32,22 +32,21 @@ from signalforge.explorer.chart_import import (
     projection_for_key,
     registered_receipt,
 )
+from signalforge.explorer.contracts import AdapterUnavailable, Candle, Lanes, StrictModel
+from signalforge.explorer.create_artifact import QUALIFICATION, publication_lock
+from signalforge.explorer.diagnostics import Category, OperationalFailure
+from signalforge.explorer.inspection_scope import ProjectionSelection
 from signalforge.explorer.inventory_import import (
     authority_identity,
     reconcile_inventory,
     require_current_qualification,
 )
-from signalforge.explorer.contracts import AdapterUnavailable, Candle, Lanes, StrictModel
-from signalforge.explorer.create_artifact import QUALIFICATION, publication_lock
-from signalforge.explorer.diagnostics import Category, OperationalFailure
-from signalforge.explorer.inspection_scope import ProjectionSelection
 from signalforge.explorer.population_cohort import (
     PopulationPins,
     PreparedCohort,
     fictional_authority_identity,
 )
 from signalforge.explorer.population_context import (
-    ASSURANCE,
     PopulationView,
     context,
     population_assurance,
