@@ -150,3 +150,32 @@ def test_authentic_entry_cannot_admit_without_source_parents_or_bulk_process():
             diagnostic_report=Path("/not-used-diagnostic"),
             evidence_report=Path("/not-used-evidence"),
         )
+
+
+@pytest.mark.parametrize("omitted", [0, 1, 2])
+def test_required_original_parent_coverage_rejects_omissions(omitted):
+    from types import SimpleNamespace
+
+    from signalforge.explorer.contracts import IS_START, IS_END
+    from signalforge.explorer.population import _require_original_parent_coverage
+    from signalforge.research.delta_historical_dataset_acquisition import (
+        build_sf088_chunk_plan,
+    )
+
+    chunks = tuple(
+        chunk for chunk in build_sf088_chunk_plan()
+        if IS_START <= chunk.start and chunk.end <= IS_END
+    )[:3]
+    assert len(chunks) == 3
+    parents = tuple(
+        SimpleNamespace(binding=SimpleNamespace(chunk_identity=chunk.identity))
+        for chunk in chunks
+    )
+    windows = ((chunks[0].start.isoformat(), chunks[-1].end.isoformat()),)
+    _require_original_parent_coverage(parents, windows)
+    with pytest.raises(AdapterUnavailable):
+        _require_original_parent_coverage(
+            tuple(parent for i, parent in enumerate(parents) if i != omitted),
+            windows,
+        )
+    _require_original_parent_coverage(parents, ())
