@@ -201,8 +201,10 @@ class ResearchAPI:
             if identity is not None:
                 if self.store is None or self.case is None:
                     raise AdapterUnavailable()
-                if projection_for_key(self.store, self.case, identity, key) != expected:
-                    raise AdapterUnavailable()
+                if (population_record is None
+                        or population_record.disposition == "PRESERVED"):
+                    if projection_for_key(self.store, self.case, identity, key) != expected:
+                        raise AdapterUnavailable()
         payload = wire(result)
         if len(payload) > 256 * 1024:
             raise AdapterUnavailable()
