@@ -603,15 +603,18 @@ def admit_boundary_parent(
             if type(reader) is not ApprovedReader:
                 raise AdapterUnavailable()
             legacy_budget = reader._budget
-            if not isinstance(legacy_budget, ReadBudget):
+            if not isinstance(legacy_budget, (ReadBudget, TrustedLocalReadMeter)):
                 raise AdapterUnavailable()
             ref = reader._refs.get(relative_path)
             if (ref is None or ref.sha256 != binding.parent_raw_sha256
                     or ref.size_bytes != binding.parent_historical_size):
                 raise AdapterUnavailable()
-            if legacy_budget.remaining_bytes <= ref.size_bytes:
-                raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
-            legacy_budget.remaining_bytes -= 1
+            if isinstance(legacy_budget, ReadBudget):
+                if legacy_budget.remaining_bytes <= ref.size_bytes:
+                    raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
+                legacy_budget.remaining_bytes -= 1
+            # The trusted LOCAL meter preserves exact pin verification without
+            # inventing historical sizes or weakening the legacy ReadBudget.
             raw = reader.read(relative_path)
             observed = len(raw)
         else:
