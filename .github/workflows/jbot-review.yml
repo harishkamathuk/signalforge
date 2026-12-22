@@ -1,0 +1,26 @@
+name: J-Bot Code Review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    # Opt in to exactly one same-repository pilot PR after disclosure approval.
+    if: github.event.pull_request.head.repo.full_name == github.repository && vars.JBOT_PILOT_PR == format('{0}', github.event.pull_request.number)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pgup-ai/jbot-review-action@8de62d1c6fddbfa5c6ee0c4f8a219c6515a97703 # v0
+        with:
+          provider: ${{ vars.JBOT_REVIEW_PROVIDER || 'opencode' }}
+          opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-approve: 'false'
