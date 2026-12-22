@@ -1,7 +1,6 @@
 """Synthetic authentic-study metadata tests, without original research bytes."""
 
 import pytest
-
 from test_sf367_chart import registered as registered
 
 from signalforge.explorer.artifact import digest
