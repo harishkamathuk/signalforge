@@ -598,21 +598,22 @@ def _prepare_population(
                             parent.relative_path, binding.parent_raw_sha256,
                         ))
                 if authentic:
-                    source: object = {}
+                    source_map: dict[str, object] = {}
                     if pinned:
                         pinned_reader = ApprovedReader(
                             source_root, tuple(pinned), budget,
                             accepted_modes=frozenset(limits.accepted_raw_modes),
                             check=guard,
                         )
-                        source.update({ref.relative_path: pinned_reader for ref in pinned})
+                        source_map.update({ref.relative_path: pinned_reader for ref in pinned})
                     if observed:
                         observed_reader = ApprovedObservedReader(
                             source_root, tuple(observed), budget,
                             accepted_modes=frozenset(limits.accepted_raw_modes),
                             check=guard,
                         )
-                        source.update({ref.relative_path: observed_reader for ref in observed})
+                        source_map.update({ref.relative_path: observed_reader for ref in observed})
+                    source = source_map
                 else:
                     source = ApprovedReader(
                         source_root, tuple(pinned), budget,
