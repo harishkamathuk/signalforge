@@ -8,6 +8,7 @@ from signalforge.explorer.artifact import digest, encoded
 from signalforge.explorer.contracts import AdapterUnavailable
 from signalforge.explorer.population import (
     PopulationArtifact,
+    PopulationRecoveryRequired,
     _guard,
     _register,
     population_case,
@@ -18,7 +19,7 @@ from signalforge.explorer.population import (
 from signalforge.explorer.population_cohort import PopulationPins
 from signalforge.explorer.population_context import PopulationView
 from signalforge.explorer.research_api import ResearchAPI
-from signalforge.persistence.research_chart import publish_chart, read_chart
+from signalforge.persistence.research_chart import read_chart
 from signalforge.persistence.research_inventory import _digest
 
 
@@ -130,13 +131,44 @@ def test_authentic_population_registered_chart_postgres_api_readback(registered)
         store, population_case(identity.study_id()),
         manifest, pins, "a" * 40, parent_proof,
     )
-    with engine.begin() as connection:
+    with engine.connect() as connection:
         _guard(connection, store, pins)
         expected, record = registered_population(
             store, identity.study_id(), rows, identity.qualification_id, key,
         )
         assert expected is not None and record is not None
-        assert publish_chart(connection, identity.study_id(), expected)
+    allowed = True
+
+    def gate():
+        if not allowed:
+            raise AdapterUnavailable()
+
+    def withdraw(phase):
+        nonlocal allowed
+        if phase == "COMMIT_UNCERTAIN":
+            allowed = False
+
+    with pytest.raises(PopulationRecoveryRequired):
+        publish_population(
+            engine, store, identity.study_id(),
+            authentic_bulk_gate=gate, checkpoint=withdraw,
+        )
+    with engine.connect() as connection:
+        assert read_chart(
+            connection, identity.study_id(), key, rows, "AUTHENTIC", expected,
+        )["status"] == "UNAVAILABLE"
+    allowed = True
+    publish_population(
+        engine, store, identity.study_id(),
+        reconcile_only=True, authentic_bulk_gate=gate,
+    )
+    with engine.connect() as connection:
+        assert read_chart(
+            connection, identity.study_id(), key, rows, "AUTHENTIC", expected,
+        )["status"] == "UNAVAILABLE"
+    publish_population(
+        engine, store, identity.study_id(), authentic_bulk_gate=gate,
+    )
     with engine.connect() as connection:
         assert read_chart(
             connection, identity.study_id(), key, rows, "AUTHENTIC", expected,
