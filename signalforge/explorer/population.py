@@ -27,7 +27,11 @@ from signalforge.explorer.artifact import (
     sync_dir,
     write_new,
 )
-from signalforge.explorer.chart_import import current_qualification, registered_receipt
+from signalforge.explorer.chart_import import (
+    current_qualification,
+    projection_for_key,
+    registered_receipt,
+)
 from signalforge.explorer.inventory_import import (
     authority_identity,
     reconcile_inventory,
@@ -346,8 +350,18 @@ def register_population(
                     pins.qualification_id,
                     decision,
                 )
+                authentic_prior = None
+                if pins.classification == "AUTHENTIC":
+                    _, _, _, provenance = _load(connection, pins.study_id)
+                    if provenance is None or pins.anchor_case is None:
+                        raise AdapterUnavailable()
+                    authentic_prior = projection_for_key(
+                        store, pins.anchor_case,
+                        StudyProvenance.model_validate_json(provenance), decision,
+                    )
                 prior = read_chart(
-                    connection, pins.study_id, decision, rows, pins.classification, previous
+                    connection, pins.study_id, decision, rows, pins.classification,
+                    previous if previous is not None else authentic_prior,
                 )
                 fields = None
                 disposition, reason = "UNSUPPORTED", "LIFECYCLE_UNSUPPORTED"
@@ -568,7 +582,18 @@ def registered_population(
     manifest = PopulationArtifact.model_validate_json(root_raw)
     _, receipt, _ = registered_receipt(store, root)
     pins = PopulationPins.model_validate_json(encoded(receipt.provenance["pins"]))
-    if pins.authority_sha256 != fictional_authority_identity(store, study_id, qualification_id):
+    if pins.classification == "AUTHENTIC":
+        if (pins.anchor_case is None
+                or pins.authority_sha256 != authority_identity(store, pins.anchor_case)):
+            raise AdapterUnavailable()
+        require_current_qualification(store, pins.anchor_case, qualification_id)
+    elif pins.authority_sha256 != fictional_authority_identity(store, study_id, qualification_id):
+        raise AdapterUnavailable()
+    if receipt.schema_id != (
+        "sf367-population-authentic-publication-v1"
+        if pins.classification == "AUTHENTIC"
+        else "sf367-population-fictional-publication-v1"
+    ):
         raise AdapterUnavailable()
     proof = receipt.provenance["parent_proof"]
     if (
@@ -580,7 +605,10 @@ def registered_population(
     ):
         raise AdapterUnavailable()
     if (
-        receipt.provenance.get("assurance") != ASSURANCE
+        receipt.provenance.get("assurance") != population_assurance(pins.classification)
+        or receipt.qualification_sha256 != qualification_id
+        or receipt.selection_sha256 != digest(encoded(pins.model_dump(mode="json")))
+        or manifest.schema_id != artifact_schema(pins)
         or pins.study_id != study_id
         or pins.qualification_id != qualification_id
         or pins.inventory_sha256 != _digest(rows)
@@ -596,7 +624,12 @@ def registered_population(
         reg, child_receipt, reg_raw = registered_receipt(store, case)
         child = PopulationArtifact.model_validate_json(store.load(case))
         if (
-            child_receipt.provenance != {"pins": receipt.provenance["pins"], "assurance": ASSURANCE}
+            child_receipt.provenance != {
+                "pins": receipt.provenance["pins"],
+                "assurance": population_assurance(pins.classification),
+            }
+            or child_receipt.schema_id != receipt.schema_id
+            or child.schema_id != artifact_schema(pins)
             or child.pins_sha256 != manifest.pins_sha256
             or child.decision != key
             or child.inventory_sha256 != manifest.inventory_sha256
@@ -618,20 +651,24 @@ def registered_population(
         return None, selected
     reg, child_receipt, reg_raw = selected_reg
     binding = {
-        "schema": SCHEMA,
+        "schema": AUTHENTIC_SCHEMA if pins.classification == "AUTHENTIC" else SCHEMA,
         "manifest_sha256": digest(root_raw),
         "registration_sha256": digest(reg_raw),
         "receipt_sha256": reg.receipt_sha256,
         "qualification_id": qualification_id,
         "parent_set_sha256": manifest.parent_set_sha256,
-        "assurance": ASSURANCE,
+        "assurance": population_assurance(pins.classification),
     }
-    source_key = digest(
+    source_key = pins.source_key if pins.classification == "AUTHENTIC" else digest(
         encoded(
             {"domain": "sf367-chart-source-v1", "classification": "FICTIONAL", "study_id": study_id}
         )
     )
-    expected = projection(study_id, "FICTIONAL", source_key, binding, _view(selected.view))
+    if source_key is None:
+        raise AdapterUnavailable()
+    expected = projection(
+        study_id, pins.classification, source_key, binding, _view(selected.view)
+    )
     check_population_revocation(store)
     return expected, selected
 
