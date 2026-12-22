@@ -64,14 +64,20 @@ class _IntegratedScope(_Scope):
 class PopulationPins(StrictModel):
     """Independently retained fictional study/selection/run identities, never authority."""
 
-    schema_id: Literal["sf367-population-fictional-pins-v1"] = "sf367-population-fictional-pins-v1"
-    classification: Literal["FICTIONAL"] = "FICTIONAL"
+    schema_id: Literal[
+        "sf367-population-fictional-pins-v1", "sf367-population-authentic-pins-v1",
+    ] = "sf367-population-fictional-pins-v1"
+    classification: Literal["FICTIONAL", "AUTHENTIC"] = "FICTIONAL"
     study_id: Hex64
     qualification_id: Hex64
     authority_sha256: Hex64
     selection_sha256: Hex64
     inventory_sha256: Hex64
     parent_bindings_sha256: Hex64
+    # Authentic population pins are tied to the accepted canonical store/case and
+    # source key. A digest supplied by the caller is never itself authority.
+    anchor_case: str | None = None
+    source_key: Hex64 | None = None
     lanes: tuple[OriginalLane, ...]
 
     @model_validator(mode="after")
@@ -80,6 +86,16 @@ class PopulationPins(StrictModel):
         keys = [(v.path, v.profile) for v in self.lanes]
         if keys != sorted(LANES) or len({v.run_id for v in self.lanes}) != 4:
             raise AdapterUnavailable()
+        authentic = self.classification == "AUTHENTIC"
+        if ((self.schema_id == "sf367-population-authentic-pins-v1") != authentic
+                or (self.anchor_case is not None) != authentic
+                or (self.source_key is not None) != authentic):
+            raise AdapterUnavailable()
+        if authentic:
+            import re
+
+            if re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", self.anchor_case or "") is None:
+                raise AdapterUnavailable()
         return self
 
 
