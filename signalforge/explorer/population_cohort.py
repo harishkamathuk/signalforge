@@ -103,6 +103,21 @@ class PopulationPins(StrictModel):
         return self
 
 
+def population_pins_payload(pins: PopulationPins) -> dict[str, object]:
+    """Preserve byte-for-byte fictional v1 pin identity across auth extension.
+
+    The fictional v1 pins predate the authentic-only metadata fields. Including
+    new null defaults would change old receipt digests, making immutable
+    fictional registrations unreadable on upgrade.
+    """
+    if pins.classification == "FICTIONAL":
+        return pins.model_dump(mode="json", exclude={
+            "anchor_case", "source_key",
+            "study_provenance_sha256", "manifest_sha256",
+        })
+    return pins.model_dump(mode="json")
+
+
 def fictional_authority_identity(store: ArtifactStore, study_id: str, qualification_id: str) -> str:
     """Bind current fictional store control; this hash supplies no access permission."""
     marker = read_private(store.root / "store.json", 4096)
