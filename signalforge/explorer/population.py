@@ -28,6 +28,11 @@ from signalforge.explorer.artifact import (
     write_new,
 )
 from signalforge.explorer.chart_import import current_qualification, registered_receipt
+from signalforge.explorer.inventory_import import (
+    authority_identity,
+    reconcile_inventory,
+    require_current_qualification,
+)
 from signalforge.explorer.contracts import AdapterUnavailable, Candle, Lanes, StrictModel
 from signalforge.explorer.create_artifact import QUALIFICATION, publication_lock
 from signalforge.explorer.diagnostics import Category, OperationalFailure
@@ -37,7 +42,12 @@ from signalforge.explorer.population_cohort import (
     PreparedCohort,
     fictional_authority_identity,
 )
-from signalforge.explorer.population_context import ASSURANCE, PopulationView, context
+from signalforge.explorer.population_context import (
+    ASSURANCE,
+    PopulationView,
+    context,
+    population_assurance,
+)
 from signalforge.explorer.population_source import Parent
 from signalforge.explorer.projection import decision_fields
 from signalforge.explorer.scope import Hex64, utc
@@ -49,14 +59,38 @@ from signalforge.persistence.research_chart import (
     read_chart,
 )
 from signalforge.persistence.research_inventory import Projection, _digest, _load
+from signalforge.persistence.research_provenance import StudyProvenance
 
 SCHEMA = "sf367-population-chart-fixture-v1"
+AUTHENTIC_SCHEMA = "sf367-population-chart-authentic-v1"
+
+
+def artifact_schema(pins: PopulationPins) -> str:
+    return (
+        "sf367-population-authentic-artifact-v1"
+        if pins.classification == "AUTHENTIC"
+        else "sf367-population-fictional-artifact-v1"
+    )
+
+
+def source_key_for_authentic(identity: StudyProvenance) -> str:
+    """Match the accepted representative candle source, not an invented cohort key."""
+    return digest(encoded({
+        "domain": "sf367-chart-source-v1", "classification": "AUTHENTIC",
+        "dataset_id": identity.dataset_id,
+        "source_content_hash": identity.source_content_hash,
+        "source_diagnostic_id": identity.source_diagnostic_id,
+        "original_audit_sha256": identity.original_audit_sha256,
+    }))
 
 
 class PopulationArtifact(StrictModel):
     """Small immutable per-decision disposition or final complete-inventory manifest."""
 
-    schema_id: Literal["sf367-population-fictional-artifact-v1"] = Field(alias="schema")
+    schema_id: Literal[
+        "sf367-population-fictional-artifact-v1",
+        "sf367-population-authentic-artifact-v1",
+    ] = Field(alias="schema")
     kind: Literal["MANIFEST", "DECISION"]
     pins_sha256: Hex64
     inventory_sha256: Hex64
@@ -156,8 +190,13 @@ def _check_parent_projection(
         # private pin is explicitly hashed for fictional binding compatibility.
         expected_diagnostic = diagnostic if len(diagnostic) == 64 else digest(diagnostic.encode())
         if (
-            binding.study_identity_sha256 != pins.study_id
+            binding.study_identity_sha256 != (
+                pins.study_provenance_sha256 if pins.classification == "AUTHENTIC"
+                else pins.study_id
+            )
             or binding.qualification_sha256 != pins.qualification_id
+            or (pins.classification == "AUTHENTIC"
+                and binding.evidence_manifest_sha256 != pins.manifest_sha256)
             or binding.authority_sha256 != pins.authority_sha256
             or binding.independent_audit_sha256 != scope.source_binding.independent_audit_sha256
             or binding.diagnostic_sha256 != expected_diagnostic
@@ -175,18 +214,40 @@ def check_population_revocation(store: ArtifactStore) -> None:
 
 
 def _guard(connection: Connection, store: ArtifactStore, pins: PopulationPins) -> Projection:
+    """Revalidate complete inventory, current qualification and mode-bound authority.
+
+    A proposed authentic pin is never itself an access grant. The case must be
+    the canonical existing registered owner-private authentic case and the DB's
+    immutable provenance must agree with all independently registered pins.
+    """
     rows, _, qid, raw = _load(connection, pins.study_id)
-    # Never reinterpret an authentic inventory or admit an alternate study.
-    if raw is not None or qid != pins.qualification_id or _digest(rows) != pins.inventory_sha256:
+    if qid != pins.qualification_id or _digest(rows) != pins.inventory_sha256:
         raise AdapterUnavailable()
     current_qualification(connection, pins.study_id, qid)
-    if pins.authority_sha256 != fictional_authority_identity(store, pins.study_id, qid):
-        raise AdapterUnavailable()
-    path = store.root / "qualifications" / (qid + ".json")
-    if os.path.lexists(path):
-        state = QualificationStatus.model_validate(metadata(read_private(path, 4096)))
-        if state.qualification_sha256 != qid or state.state != "VALID":
+    if pins.classification == "AUTHENTIC":
+        if raw is None or pins.anchor_case is None:
             raise AdapterUnavailable()
+        identity = StudyProvenance.model_validate_json(raw)
+        if (identity.study_id() != pins.study_id
+                or identity.qualification_id != qid
+                or tuple(identity.lanes) != pins.lanes
+                or pins.study_provenance_sha256 != digest(identity.canonical().encode())
+                or pins.source_key != source_key_for_authentic(identity)
+                or pins.authority_sha256 != identity.status_authority_sha256
+                or pins.authority_sha256 != authority_identity(store, pins.anchor_case)
+                or reconcile_inventory(connection, store, pins.anchor_case) != pins.study_id):
+            raise AdapterUnavailable()
+        require_current_qualification(store, pins.anchor_case, qid)
+    else:
+        if (raw is not None or pins.anchor_case is not None
+                or pins.authority_sha256
+                != fictional_authority_identity(store, pins.study_id, qid)):
+            raise AdapterUnavailable()
+        path = store.root / "qualifications" / (qid + ".json")
+        if os.path.lexists(path):
+            state = QualificationStatus.model_validate(metadata(read_private(path, 4096)))
+            if state.qualification_sha256 != qid or state.state != "VALID":
+                raise AdapterUnavailable()
     check_population_revocation(store)
     return rows
 
@@ -201,8 +262,16 @@ def _register(
 ) -> str:
     receipt = Receipt.model_validate(
         {
-            "schema": "sf367-population-fictional-publication-v1",
-            "authority": "FICTIONAL_SF367_POPULATION_REVIEW_V1",
+            "schema": (
+                "sf367-population-authentic-publication-v1"
+                if pins.classification == "AUTHENTIC"
+                else "sf367-population-fictional-publication-v1"
+            ),
+            "authority": (
+                "SF367_AUTHENTIC_POPULATION_PROPOSED_NONOPERATIVE_V1"
+                if pins.classification == "AUTHENTIC"
+                else "FICTIONAL_SF367_POPULATION_REVIEW_V1"
+            ),
             "qualification_reference": QUALIFICATION,
             "creator_revision": revision,
             "payload_sha256": digest(artifact.wire_bytes()),
@@ -210,7 +279,7 @@ def _register(
             "selection_sha256": digest(encoded(pins.model_dump(mode="json"))),
             "provenance": {
                 "pins": pins.model_dump(mode="json"),
-                "assurance": ASSURANCE,
+                "assurance": population_assurance(pins.classification),
                 **({"parent_proof": parent_proof} if artifact.kind == "MANIFEST" else {}),
             },
         }
@@ -277,7 +346,9 @@ def register_population(
                     pins.qualification_id,
                     decision,
                 )
-                prior = read_chart(connection, pins.study_id, decision, rows, "FICTIONAL", previous)
+                prior = read_chart(
+                    connection, pins.study_id, decision, rows, pins.classification, previous
+                )
                 fields = None
                 disposition, reason = "UNSUPPORTED", "LIFECYCLE_UNSUPPORTED"
                 categories = {r[3] for r in rows if r[0] == decision}
@@ -331,7 +402,7 @@ def register_population(
                             disposition, reason = "SUPPORTED", "NONE"
                 artifact = PopulationArtifact.model_validate(
                     {
-                        "schema": "sf367-population-fictional-artifact-v1",
+                        "schema": artifact_schema(pins),
                         "kind": "DECISION",
                         "pins_sha256": pins_digest,
                         "inventory_sha256": pins.inventory_sha256,
@@ -353,7 +424,7 @@ def register_population(
                 entries.append([decision, receipt_sha])
             manifest = PopulationArtifact.model_validate(
                 {
-                    "schema": "sf367-population-fictional-artifact-v1",
+                    "schema": artifact_schema(pins),
                     "kind": "MANIFEST",
                     "pins_sha256": pins_digest,
                     "inventory_sha256": pins.inventory_sha256,
