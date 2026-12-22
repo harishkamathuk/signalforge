@@ -122,6 +122,15 @@ def population(engine, tmp_path, monkeypatch, request):
                 )
             rows.append((key, path, profile, category))
     rows = tuple(sorted(rows))
+    if variant == "missing_decision":
+        rows = tuple(row for row in rows if row[0] != rows[0][0])
+    elif variant == "extra_decision":
+        extra_key = (utc(scope.is_start) + timedelta(minutes=5)).isoformat()
+        assert extra_key not in {row[0] for row in rows}
+        rows = tuple(sorted((*rows, *(
+            (extra_key, path, profile, "BLOCKED")
+            for key, path, profile, _ in rows if key == rows[0][0]
+        ))))
     sid, qid, authority = secrets.token_hex(32), secrets.token_hex(32), secrets.token_hex(32)
     root = tmp_path / "store"
     root.mkdir(mode=0o700)
@@ -291,6 +300,64 @@ def test_complete_population_restart_api_and_shared_candles(population, tmp_path
             .select_from(chart_lanes)
             .where(chart_lanes.c.study_id == pins.study_id)
         ) == 4 * len(available)
+
+
+@pytest.mark.parametrize("population", ["missing_decision", "extra_decision"], indirect=True)
+def test_population_inventory_rejects_oracle_membership_mismatch(population, monkeypatch):
+    from signalforge.persistence.research_inventory import _load
+
+    engine, store, _, pins, *_, rows = population
+    # The altered inventory is internally consistent, including its DB count
+    # and digest. Only the independently authenticated oracle can reject it.
+    with engine.connect() as connection:
+        loaded, count, qid, provenance = _load(connection, pins.study_id)
+    assert loaded == rows and count == len({row[0] for row in rows})
+    assert qid == pins.qualification_id and provenance is None
+    assert _digest(rows) == pins.inventory_sha256
+    original = saved_evidence._common_identity
+    actions = []
+
+    def observe(*args, **kwargs):
+        result = original(*args, **kwargs)
+        actions.append(result[1])
+        return result
+
+    monkeypatch.setattr(saved_evidence, "_common_identity", observe)
+    with pytest.raises(AdapterUnavailable):
+        prepare(population)
+    assert len(actions) == 4 and all(value == actions[0] for value in actions)
+    assert len(actions[0] ^ {row[0] for row in rows}) == 1
+    assert not list((store.root / "registrations").glob("*.json"))
+
+
+@pytest.mark.parametrize("fault", ["missing", "contradictory"])
+def test_population_incomplete_disposition_denies_manifest(population, monkeypatch, fault):
+    _, store, _, pins, *_, rows = population
+    prepare(population)
+    keys = sorted({row[0] for row in rows})
+    _, manifest = registered_population(store, pins.study_id, rows, pins.qualification_id, None)
+    assert manifest.disposition == "REGISTERED_INVENTORY_COMPLETE"
+    key = keys[0]
+    case = population_case(pins.study_id, key)
+    original = store.load
+    record = json.loads(original(case))
+    assert record["decision"] == key
+    if fault == "missing":
+        (store.root / "registrations" / (case + ".json")).unlink()
+        with pytest.raises((AdapterUnavailable, OSError)):
+            registered_population(store, pins.study_id, rows, pins.qualification_id, None)
+    else:
+        # Inject only at the already authenticated payload boundary to prove
+        # semantic rejection, rather than merely triggering a checksum error.
+        record["disposition"] = "REGISTERED_INVENTORY_COMPLETE"
+
+        def contradictory(child):
+            raw = original(child)
+            return encoded(record) if child == case else raw
+
+        monkeypatch.setattr(store, "load", contradictory)
+        with pytest.raises(AdapterUnavailable):
+            registered_population(store, pins.study_id, rows, pins.qualification_id, None)
 
 
 @pytest.mark.parametrize("phase", ["COMMIT_UNCERTAIN", "COMMITTED_UNVERIFIED"])
