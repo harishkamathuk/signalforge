@@ -472,6 +472,53 @@ def _view(view: PopulationView) -> dict[str, Any]:
     )
 
 
+def _verify_original_parent_manifest(
+    identity: StudyProvenance,
+    pins: PopulationPins,
+    source_root: Path,
+    parents: tuple[Parent, ...],
+    diagnostic_report: Path,
+    evidence_report: Path,
+    budget: object,
+) -> None:
+    """Reuse the representative's frozen original manifest→raw SHA proof.
+
+    Caller-chosen parent hashes, candidate sidecars and observed file sizes do
+    not establish historical source provenance. This check runs only during
+    separately gated initial LOCAL preparation, never registered readback or
+    recovery. Original economic bytes are not opened by this check.
+    """
+    from signalforge.explorer.private_io import TrustedLocalReadMeter
+    from signalforge.explorer.representative import _metadata, manifest_pin
+    from signalforge.research.delta_historical_dataset_acquisition import (
+        build_sf088_chunk_plan,
+    )
+
+    if (not isinstance(budget, TrustedLocalReadMeter) or not parents
+            or source_root.name != "generation-0001"
+            or source_root.resolve(strict=True) != source_root):
+        raise AdapterUnavailable()
+    plan = {item.identity: item for item in build_sf088_chunk_plan()}
+    first = plan.get(parents[0].binding.chunk_identity)
+    if first is None:
+        raise AdapterUnavailable()
+    diagnostic = _metadata(diagnostic_report, budget)
+    manifest = _metadata(evidence_report, budget)
+    verified_sha, _, _ = manifest_pin(diagnostic, manifest, identity, first.index)
+    if verified_sha != pins.manifest_sha256:
+        raise AdapterUnavailable()
+    raw_pins = manifest["first_pass_raw_sha256"]
+    for parent in parents:
+        source = plan.get(parent.binding.chunk_identity)
+        if (source is None
+                or parent.relative_path != f"pass-1/chunk-{source.index:06d}.json"
+                or parent.binding.chunk_start != source.start
+                or parent.binding.chunk_end != source.end
+                or parent.binding.evidence_manifest_sha256 != verified_sha
+                or parent.binding.parent_raw_sha256 != raw_pins[source.index]):
+            raise AdapterUnavailable()
+
+
 def _prepare_population(
     engine: Engine,
     store: ArtifactStore,
@@ -484,6 +531,8 @@ def _prepare_population(
     revision: str,
     check: Callable[[], None],
     authentic_bulk_gate: Callable[[], None] | None,
+    diagnostic_report: Path | None,
+    evidence_report: Path | None,
 ) -> None:
     """Reuse the accepted four-lane admission and per-decision registration.
 
@@ -509,7 +558,8 @@ def _prepare_population(
     from signalforge.explorer.service import _saved_cohort_reader
 
     authentic = pins.classification == "AUTHENTIC"
-    if authentic and authentic_bulk_gate is None:
+    if authentic and (authentic_bulk_gate is None
+                      or diagnostic_report is None or evidence_report is None):
         raise AdapterUnavailable()
     if not parents or parent_set_pin(parents) != pins.parent_bindings_sha256:
         raise AdapterUnavailable()
@@ -573,6 +623,17 @@ def _prepare_population(
                         raise AdapterUnavailable()
                     guard()
                     return
+                if authentic:
+                    assert diagnostic_report is not None and evidence_report is not None
+                    _, _, _, raw_identity = _load(connection, pins.study_id)
+                    if raw_identity is None:
+                        raise AdapterUnavailable()
+                    _verify_original_parent_manifest(
+                        StudyProvenance.model_validate_json(raw_identity),
+                        pins, source_root, parents, diagnostic_report,
+                        evidence_report, budget,
+                    )
+                    guard()
                 reader = _saved_cohort_reader(scope, custody_root, budget, guard)
                 cohort = prepare_cohort(
                     scope, reader, pins, rows,
@@ -662,6 +723,7 @@ def prepare_fictional_population(
     _prepare_population(
         engine, store, scope, pins, custody_root, source_root, parents,
         revision=revision, check=check, authentic_bulk_gate=None,
+        diagnostic_report=None, evidence_report=None,
     )
 
 
@@ -676,6 +738,8 @@ def prepare_authentic_population(
     *,
     revision: str,
     authentic_bulk_gate: Callable[[], None],
+    diagnostic_report: Path,
+    evidence_report: Path,
     check: Callable[[], None] = lambda: None,
 ) -> None:
     """Trusted LOCAL only. The caller must verify separate owner bulk authority.
@@ -689,6 +753,7 @@ def prepare_authentic_population(
         engine, store, scope, pins, custody_root, source_root, parents,
         revision=revision, check=check,
         authentic_bulk_gate=authentic_bulk_gate,
+        diagnostic_report=diagnostic_report, evidence_report=evidence_report,
     )
 
 
