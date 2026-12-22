@@ -1,0 +1,27 @@
+# SF-367 authentic IS population — proposed integrated contract v1
+
+**Status:** PROPOSED / not adopted or bulk-authorised. **Owner bounded IMP:** [SF-367 consolidated B/C](https://github.com/harishkamathuk/signalforge/issues/367#issuecomment-7947878577). Baseline `1af77581521cf1505ace245d79f2aeb05a0dc150`.
+
+The accepted representative and fictional population contracts remain unchanged. This successor proposes only the authentic-population admission, publication and readback path. It does not promote the fictional scientific verdict, modify strategy semantics or create a new historical execution/replay. Independent 04.66 scientific/security verification and applicable 00 scientific adoption remain required. Authentic bulk admission and publication require **separate explicit owner authority** before any LOCAL invocation.
+
+## Closed mode and provenance contract
+
+- Population pins: `sf367-population-authentic-pins-v1`, classification `AUTHENTIC`, existing admitted `StudyProvenance.study_id()`, exact qualification, canonical registered anchor case, current store-bound status authority, exact four accepted `OriginalLane` pins, immutable complete IS inventory digest, frozen source/selection and independent source-parent bindings.
+- The authentic pins retain the canonical study-provenance digest and original manifest digest separately. Both are checked against existing admitted metadata and the independently authenticated parent set, never inferred from observed source size, candidate bytes or a sidecar. The existing original source anchors, per-lane custody/consumption/attestation and complete IS categorical membership checks still apply before economic checks.
+- Saved original manifests MUST contain `synthetic_fixture_identity: null`; the fictional path still requires explicit synthetic fixture identity. This distinction is not a scientific-verdict shortcut. Four-lane G1–G4 evidence and the accepted source/version/configuration checks remain mandatory.
+- Each ordered historical parent is checked against the frozen SF088 chunk plan and independent SHA. `PINNED_HISTORICAL` uses an independently retained byte length; `OBSERVED_RESOURCE_ONLY` uses the already accepted trusted LOCAL descriptor-observed, sealed snapshot and timestamp-first IS projector. Original OOS economics remain opaque; no invented historical size or additional original read.
+- Artifact schema `sf367-population-authentic-artifact-v1` and receipt schema `sf367-population-authentic-publication-v1` are distinct from fictional records. The authority/assurance labels are **PROPOSED, NONOPERATIVE**, not an access permit or accepted quantitative result. Existing immutable child dispositions, manifest-last receipt inventory, exact duplicate/no-op, preserved charts and durable uncertainty journal apply unchanged.
+- PostgreSQL binding `sf367-population-chart-authentic-v1` requires exactly the current registered projection, source-key identity shared with the existing authentic representative, current canonical qualification, four lanes, IS-only closed context, and classification `AUTHENTIC`. Population rows cannot be read through a fictional projection or vice versa.
+- Existing /v2 Research API returns `sf-research-chart-population-v1` with `data_mode: AUTHENTIC` and the exact closed `sf367-authentic-population-v1` assurance. The existing representative wire packet remains unchanged for preserved representative records. Atlas strictly decodes the two population assurance variants without fallback or inferred scientific promotion.
+
+## Immutable safeguards and acceptance
+
+The complete original eligible decision inventory is the denominator. Register every decision deterministically as SUPPORTED, PRESERVED, UNSUPPORTED or UNAVAILABLE, retaining source-specific reasons without truncating to force a complete chart. Confirm every stored chart and four-lane category against the registered manifest. No UPDATE/rebinding or partial publication accepted. Restart/recovery uses registered receipts and PostgreSQL only; no original source reread, permit reuse or automatic replay.
+
+The trusted LOCAL authentic entry point and publisher each require an explicit **caller-enforced separate owner bulk-authority check**. The check has no default and must be performed during preparation and at every publication checkpoint. Code existence or this IMP approval is not that separate grant.
+
+Required verification: fictional unchanged tests; authentic producer mismatch, wrong canonical anchor, wrong qualification, wrong independent lane/parent pin and manifest, missing/revoked marker, conflicting population/representative rows, expired authority, count/receipt mismatch, partial/interrupted restart; exact authentic /v2 chart packet and Atlas decoder with correct withheld economics. Fictional fixtures model authenticated original metadata only; no true LOCAL original data are included in GitHub.
+
+**Unproven:** authentic original-producer applicability, actual private resource limits and completion statistics, full eligible original population, authentic quantitative economic R consistency, OOS economic consistency and Atlas owner acceptance. These cannot be asserted from fictional CI. No live/PAPER, external release or merge.
+
+SF-367 OPEN; F01 OPEN; Stage 4.6 HOLD. G6 consumed; OOS SEALED; UNKNOWN ≠ PASS; T09b UNPROVEN_NOT_PASS; execution_valid=false; modeled R WITHHELD.
