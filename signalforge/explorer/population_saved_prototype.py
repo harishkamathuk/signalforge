@@ -160,6 +160,7 @@ class _Scope:
         rows = result["trace"]
         _require(isinstance(rows, list), "INVALID_TRACE")
         actions = []
+        row_buckets: list[datetime] = []
         previous = None
         for row in rows:
             self.check()
@@ -167,6 +168,7 @@ class _Scope:
             _require(start <= at < finish and (previous is None or previous <= at),
                      "INVALID_TRACE_BUCKET_ORDER")
             previous = at
+            row_buckets.append(at)
             kind = row["action"]
             _require(set(row) == {"bucket_start", "action", "ordering", "from_level",
                                   "to_level", "modeled_base"}, "UNKNOWN_TRACE_FIELDS")
@@ -201,19 +203,35 @@ class _Scope:
                  and result["attempted_trace_count"] == len(rows), "TRACE_ACTION_MISMATCH")
         selected = [row for row in outcomes if self.contained(row)]
         selected_actions = iter(owners)
+        # Pre-parse outcome ownership intervals once and sort by start when not
+        # already ordered, so the active-set sweep over monotonically ordered
+        # row_buckets is exact (including overlap/AMBIGUOUS_TRACE_OWNER checks).
+        intervals = [
+            (
+                _utc(o["signal_interval_end"]),
+                _utc(o["terminal_event_bucket"]) + (
+                    timedelta(0) if o["reason"] == "VALIDITY_WINDOW_END"
+                    else timedelta(minutes=1)
+                ),
+                o,
+            )
+            for o in outcomes
+        ]
+        if any(intervals[i][0] > intervals[i + 1][0] for i in range(len(intervals) - 1)):
+            intervals.sort(key=lambda item: item[0])
+        interval_index = 0
+        active_owners: list[tuple[datetime, datetime, dict[str, Any]]] = []
         selected_trace = []
-        for row in rows:
+        for row, at in zip(rows, row_buckets, strict=True):
             if row["action"] == "ASSUMED_SEGMENT":
                 # Unowned segments are not economic evidence for an eligible
                 # lifecycle. All segments still undergo metadata checks above.
-                owners_at_bucket = [o for o in outcomes if (
-                    _utc(o["signal_interval_end"]) <= _utc(row["bucket_start"]) <
-                    _utc(o["terminal_event_bucket"]) + (
-                        timedelta(0) if o["reason"] == "VALIDITY_WINDOW_END"
-                        else timedelta(minutes=1)))
-                ]
-                _require(len(owners_at_bucket) <= 1, "AMBIGUOUS_TRACE_OWNER")
-                include = bool(owners_at_bucket and self.contained(owners_at_bucket[0]))
+                while interval_index < len(intervals) and intervals[interval_index][0] <= at:
+                    active_owners.append(intervals[interval_index])
+                    interval_index += 1
+                active_owners = [item for item in active_owners if item[1] > at]
+                _require(len(active_owners) <= 1, "AMBIGUOUS_TRACE_OWNER")
+                include = bool(active_owners and self.contained(active_owners[0][2]))
             else:
                 include = self.contained(next(selected_actions))
             if include and self.economic_phase:
