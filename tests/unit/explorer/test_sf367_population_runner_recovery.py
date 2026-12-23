@@ -213,11 +213,213 @@ def run(mode):
     return runner.main()
 
 
-def test_prepare_with_existing_registration_does_not_prepare(dispatch):
+def test_prepare_with_existing_registration_requires_core_pin_and_provenance_validation(
+    harness, monkeypatch, tmp_path,
+):
+    """Valid existing registration passes real core _guard + pin match with no payload reread."""
+    state = _prepare_existing_fixture(harness, monkeypatch, tmp_path)
     assert run("prepare") == 0
     assert terminal()[:2] == ("ALREADY_REGISTERED", 0)
-    assert dispatch["calls"] == []
-    assert dispatch["engine"].disposed
+    assert "PREPARE_REGISTRATION" in Log.instances[0].stages
+    assert "REGISTRATION_READBACK" in Log.instances[0].stages
+    assert state["engine"].disposed
+
+
+def test_prepare_with_existing_registration_denies_pin_mismatch(harness, monkeypatch, tmp_path):
+    """Stored registration with mismatched pins_sha256 is denied; never ALREADY_REGISTERED."""
+    state = _prepare_existing_fixture(harness, monkeypatch, tmp_path, stored_pins_sha="0" * 64)
+    assert run("prepare") == 1
+    status, code, error = terminal()
+    assert (status, code) == ("STOPPED", 1)
+    assert error is not None
+    assert "PREPARE_REGISTRATION" in Log.instances[0].stages
+    assert "REGISTRATION_READBACK" not in Log.instances[0].stages
+    assert state["engine"].disposed
+
+
+def test_prepare_with_existing_registration_denies_provenance_mismatch(
+    harness, monkeypatch, tmp_path,
+):
+    """Canonical DB/store authority mismatch in real _guard is denied; never ALREADY_REGISTERED."""
+    state = _prepare_existing_fixture(harness, monkeypatch, tmp_path, authority_override="f" * 64)
+    assert run("prepare") == 1
+    status, code, error = terminal()
+    assert (status, code) == ("STOPPED", 1)
+    assert error is not None
+    assert "PREPARE_REGISTRATION" in Log.instances[0].stages
+    assert "REGISTRATION_READBACK" not in Log.instances[0].stages
+    assert state["engine"].disposed
+
+
+def _prepare_existing_fixture(
+    harness, monkeypatch, tmp_path, *, stored_pins_sha=None, authority_override=None,
+):
+    from types import SimpleNamespace
+
+    import sqlalchemy as sa
+
+    from signalforge.explorer import (
+        boundary_source,
+        chart_import,
+        create_artifact,
+        population_cohort,
+        population_source,
+        representative,
+        saved_evidence,
+        service,
+    )
+    from signalforge.explorer.contracts import IS_END, IS_START
+    from signalforge.persistence import research_inventory, research_provenance
+    from signalforge.research.delta_historical_dataset_acquisition import build_sf088_chunk_plan
+
+    store_dir = tmp_path / "store"
+    custody_dir = tmp_path / "custody"
+    source_dir = tmp_path / "source"
+    cfg_path = tmp_path / "cfg" / "selection.json"
+    qual_path = tmp_path / "qual" / "qualification.json"
+    diag_path = tmp_path / "diag" / "diagnostic.json"
+    evid_path = tmp_path / "evid" / "evidence.json"
+    for directory in (
+        store_dir, custody_dir, source_dir,
+        cfg_path.parent, qual_path.parent, diag_path.parent, evid_path.parent,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    harness[tmp_path / "sf367-source-references.json"] = json.dumps({
+        "adoption_control": str(tmp_path / "adoption.json"),
+        "retained_config": str(cfg_path),
+        "retained_qualification": str(qual_path),
+        "frozen_diagnostic_report": str(diag_path),
+        "original_evidence_report": str(evid_path),
+    }).encode()
+
+    qualification_raw = b'{"qualification":"invented"}'
+    qid = artifact.digest(qualification_raw)
+    authority_sha = "1" * 64
+    lanes = [
+        research_provenance.OriginalLane(
+            path=path,
+            profile=profile,
+            run_id=f"{idx:064x}",
+            result_sha256="2" * 64,
+            oracle_sha256="3" * 64,
+            custody_sha256="4" * 64,
+        )
+        for idx, (path, profile) in enumerate(sorted([
+            ("BTC_OHLC_PATH_V1", "ADVERSE_RAW"),
+            ("BTC_OHLC_PATH_V1", "REFERENCE_RAW"),
+            ("BTC_OLHC_PATH_V1", "ADVERSE_RAW"),
+            ("BTC_OLHC_PATH_V1", "REFERENCE_RAW"),
+        ]), 1)
+    ]
+    identity = research_provenance.StudyProvenance(
+        qualification_id=qid,
+        status_authority_sha256=authority_sha,
+        dataset_id="invented-dataset",
+        source_content_hash="5" * 64,
+        source_diagnostic_id="6" * 64,
+        original_audit_sha256="7" * 64,
+        matrix_sha256="8" * 64,
+        strategy_id="btc_momentum_baseline_v0",
+        strategy_version="0.1.0-experimental",
+        config_hash="9" * 64,
+        engine_calculation_version="engine-v1",
+        producer_revision="a" * 40,
+        verifier_revision="a" * 40,
+        is_start=IS_START.isoformat(),
+        is_end=IS_END.isoformat(),
+        lanes=lanes,
+    )
+    sid = identity.study_id()
+    raw_identity = identity.canonical().encode()
+    rows = ()
+    selection = {"selection": "invented"}
+    scope = SimpleNamespace(model_dump=lambda by_alias=True: selection, limits=None)
+    chunks = tuple(c for c in build_sf088_chunk_plan() if c.start < IS_END and c.end > IS_START)
+    manifest_sha = "c" * 64
+    provenance_sha = artifact.digest(raw_identity)
+    manifest_data = {"first_pass_raw_sha256": {c.index: f"{c.index:064x}" for c in chunks}}
+    parents = tuple(
+        population_source.Parent(
+            f"pass-1/chunk-{c.index:06d}.json",
+            boundary_source.BoundaryBinding(
+                schema="sf367-boundary-is-source-admission-v1",
+                study_identity_sha256=provenance_sha,
+                qualification_sha256=qid,
+                authority_sha256=authority_sha,
+                evidence_manifest_sha256=manifest_sha,
+                independent_audit_sha256=identity.original_audit_sha256,
+                diagnostic_sha256=identity.source_diagnostic_id,
+                parent_raw_sha256=manifest_data["first_pass_raw_sha256"][c.index],
+                chunk_identity=c.identity,
+                chunk_start=c.start,
+                chunk_end=c.end,
+                size_policy="OBSERVED_RESOURCE_ONLY",
+            ),
+        )
+        for c in chunks
+    )
+    expected_pins = population_cohort.PopulationPins(
+        schema_id="sf367-population-authentic-pins-v1",
+        classification="AUTHENTIC",
+        study_id=sid,
+        qualification_id=qid,
+        authority_sha256=authority_sha,
+        selection_sha256=artifact.digest(artifact.encoded(selection)),
+        inventory_sha256=research_inventory._digest(rows),
+        parent_bindings_sha256=population_source.parent_set_pin(parents),
+        anchor_case="x",
+        source_key=population.source_key_for_authentic(identity),
+        study_provenance_sha256=provenance_sha,
+        manifest_sha256=manifest_sha,
+        lanes=tuple(identity.lanes),
+    )
+    actual_stored_sha = (
+        stored_pins_sha
+        if stored_pins_sha is not None
+        else artifact.digest(artifact.encoded(
+            population_cohort.population_pins_payload(expected_pins)
+        ))
+    )
+    existing_manifest = SimpleNamespace(pins_sha256=actual_stored_sha)
+    engine = FakeEngine()
+
+    def forbid_reread(*args, **kwargs):
+        raise AssertionError("existing valid/invalid prepare must not reread original payloads")
+
+    monkeypatch.setattr(sa, "create_engine", lambda *a, **k: engine)
+    monkeypatch.setattr(chart_import, "admitted_chart", lambda *a: (sid, None, None))
+    monkeypatch.setattr(
+        chart_import, "registered_receipt",
+        lambda *a: (None, SimpleNamespace(provenance={"selection": selection}), None),
+    )
+    monkeypatch.setattr(
+        create_artifact, "retained_selection",
+        lambda *a: (scope, custody_dir, source_dir, qualification_raw),
+    )
+    monkeypatch.setattr(saved_evidence, "check_anchors", lambda *a: None)
+    monkeypatch.setattr(
+        representative, "_metadata",
+        lambda path, meter: manifest_data if path == evid_path else {},
+    )
+    monkeypatch.setattr(representative, "manifest_pin", lambda *a: (manifest_sha, None, None))
+    monkeypatch.setattr(research_inventory, "_load", lambda *a: (rows, None, qid, raw_identity))
+    monkeypatch.setattr(population, "_load", lambda *a: (rows, None, qid, raw_identity))
+    monkeypatch.setattr(population, "current_qualification", lambda *a: None)
+    monkeypatch.setattr(
+        population, "authority_identity",
+        lambda *a: authority_override if authority_override is not None else authority_sha,
+    )
+    monkeypatch.setattr(population, "reconcile_inventory", lambda *a: sid)
+    monkeypatch.setattr(population, "require_current_qualification", lambda *a: None)
+    monkeypatch.setattr(population, "check_population_revocation", lambda *a: None)
+    monkeypatch.setattr(
+        population, "registered_population", lambda *a: (None, existing_manifest),
+    )
+    monkeypatch.setattr(population, "_verify_original_parent_manifest", forbid_reread)
+    monkeypatch.setattr(service, "_saved_cohort_reader", forbid_reread)
+    monkeypatch.setenv("SF367_DATABASE_URL", "postgresql+psycopg://u:p@localhost/d")
+    return {"engine": engine}
 
 
 @pytest.mark.parametrize("mode", ["publish", "reconcile"])
@@ -249,4 +451,14 @@ def test_interrupted_publication_is_not_completion(dispatch, mode):
     status, code, error = terminal()
     assert (status, code) == ("INTERRUPTED", 2)
     assert isinstance(error, KeyboardInterrupt)
+    assert dispatch["engine"].disposed
+
+
+def test_uncertain_commit_recovery_required_reports_stopped(dispatch):
+    """Interrupt translated into PopulationRecoveryRequired stops nonzero without completion."""
+    dispatch["publish_error"] = population.PopulationRecoveryRequired("COMMITTING")
+    assert run("publish") == 1
+    status, code, error = terminal()
+    assert (status, code) == ("STOPPED", 1)
+    assert isinstance(error, population.PopulationRecoveryRequired)
     assert dispatch["engine"].disposed

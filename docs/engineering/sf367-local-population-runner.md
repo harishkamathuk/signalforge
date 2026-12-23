@@ -40,10 +40,17 @@ A long individual operation can delay the next heartbeat. No background thread
 or timer is introduced.
 
 A nonzero exit or missing terminal summary requires LOCAL inspection. Do not
-automatically retry. For interrupted or uncertain publication, inspect the
-registered state and use the reconciliation operation only when authorised.
-Reconciliation does not reopen original evidence or insert new charts.
-An already-registered prepare result is not proof of publication or scientific
-acceptance. A successful runner exit is not the SF-367 authentic acceptance gate:
-verify inventory completeness, justified unavailable cases, chart fidelity,
-and connected frontend usability separately.
+automatically retry. A `KeyboardInterrupt` outside an uncertain commit phase
+exits with status `INTERRUPTED` (code 2); an interrupt during an uncertain
+publication commit phase is translated by the core recovery boundary into
+`PopulationRecoveryRequired` and reported as `STOPPED` (code 1). In either
+case, inspect the registered state and use the reconciliation operation only
+when authorised. Reconciliation does not reopen original evidence or insert
+new charts.
+
+`prepare` returns `ALREADY_REGISTERED` only after validating canonical
+provenance and exact population pins through the core preparation path without
+rereading original payloads; an already-registered prepare result is still not
+proof of publication or scientific acceptance. A successful runner exit is not
+the SF-367 authentic acceptance gate: verify inventory completeness, justified
+unavailable cases, chart fidelity, and connected frontend usability separately.
