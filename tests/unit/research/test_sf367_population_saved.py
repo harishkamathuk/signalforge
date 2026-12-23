@@ -255,3 +255,19 @@ def test_all_window_causal_failure_precedes_economics(evidence):
             on_conversion=lambda: calls.append(True),
         )
     assert calls == []
+
+
+@pytest.mark.parametrize("audit", [None, "0" * 64])
+def test_historical_manifest_without_accepted_audit_denied(evidence, audit):
+    from signalforge.explorer.population_cohort import _IntegratedScope, _structural
+    from signalforge.research.prospective_saved_verifier import EvidenceBlocked
+
+    altered = rebind(evidence, lambda e: e["manifest"]["strategy"].update(
+        synthetic_fixture_identity=None))
+    validator = _IntegratedScope(max(map(len, altered)), lambda: None, lambda: None)
+    blobs = dict(zip(
+        ("scenario-result.json", "source-quality.json", "strict-reference.json"),
+        altered, strict=True,
+    ))
+    with pytest.raises(EvidenceBlocked):
+        _structural(blobs, validator, historical_audit_sha256=audit)
