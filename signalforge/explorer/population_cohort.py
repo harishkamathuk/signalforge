@@ -159,6 +159,7 @@ def prepare_cohort(
     check: Callable[[], None],
     on_conversion: Callable[[], None] = lambda: None,
     resource_check: Callable[[], None] | None = None,
+    progress: Callable[[str, int, int], None] = lambda stage, done, total: None,
 ) -> PreparedCohort:
     """Authenticate all four lanes and IS oracles before any economic conversion.
 
@@ -188,15 +189,18 @@ def prepare_cohort(
     retained: dict[LaneKey, dict[str, object]] = {}
     try:
         # Custody for every lane finishes before parsing/economic checks on any.
-        for lane in scope.sets:
+        progress("LANE_CUSTODY", 0, len(scope.sets))
+        for index, lane in enumerate(scope.sets, 1):
             check()
             blobs[lane.name] = saved_evidence.authenticate_lane(scope, lane, reader, used)
+            progress("LANE_CUSTODY", index, len(scope.sets))
         if len(blobs) != 4 or any(len(v) != 8 for v in used):
             raise AdapterUnavailable()
         common = None
         invariant = None
         expected = {(v.path, v.profile): v for v in pins.lanes}
-        for lane in scope.sets:
+        progress("STRUCTURAL_VALIDATION", 0, len(scope.sets))
+        for index, lane in enumerate(scope.sets, 1):
             check()
             key = (lane.policy, lane.profile)
             proof = expected[key]
@@ -288,6 +292,7 @@ def prepare_cohort(
             # including terminal times beyond the split, never their economics.
             retained[key] = saved_evidence._retain_is(result, None)
             envelopes[key], scopes[key] = envelope, validator
+            progress("STRUCTURAL_VALIDATION", index, len(scope.sets))
         if common is None or common != {r[0] for r in rows}:
             raise AdapterUnavailable()
         ledger = cross_lane_decision_causes(
@@ -297,7 +302,8 @@ def prepare_cohort(
             oos_start=utc(scope.is_end),
         )
         # Reconcile the immutable admitted categorical inventory without prices/R.
-        for stamp, path, profile, category in rows:
+        progress("INVENTORY_RECONCILIATION", 0, len(rows))
+        for index, (stamp, path, profile, category) in enumerate(rows, 1):
             membership, oid = ledger[stamp][path, profile]
             outcome = next(
                 (
@@ -312,12 +318,15 @@ def prepare_cohort(
             )
             if actual != category:
                 raise AdapterUnavailable()
+            if index % 100 == 0 or index == len(rows):
+                progress("INVENTORY_RECONCILIATION", index, len(rows))
         check()
         # Only now can all-window-authenticated, independently classified IS
         # outcomes undergo numerical checks. The proposed scientific verdict is
         # never emitted, even on success; adoption still requires 04.66 and 00.
         permitted = {(p.policy, p.profile): set(p.fields) for p in scope.disclosure.lanes}
-        for lane in scope.sets:
+        progress("IS_NUMERICAL_VALIDATION", 0, len(scope.sets))
+        for index, lane in enumerate(scope.sets, 1):
             key = (lane.policy, lane.profile)
             validator = scopes[key]
             validator.economic_phase = True
@@ -345,6 +354,7 @@ def prepare_cohort(
                             else validator.number(token)
                         )
                     row["r"] = None  # Numeric R is checked transiently, never retained.
+            progress("IS_NUMERICAL_VALIDATION", index, len(scope.sets))
         check()
         return PreparedCohort(pins, retained, ledger, rows)
     except BaseException:
