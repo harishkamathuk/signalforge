@@ -140,13 +140,31 @@ export const populationAssurance = z.strictObject({
 });
 const populationCommon = { ...common, schema: z.literal('sf-research-chart-population-v1'),
   data_mode: z.literal('FICTIONAL'), assurance: populationAssurance };
-export const capability = z.union([representativeCapability, z.strictObject({
-  ...populationCommon, ready: z.literal(true), chart_supported: z.literal(true), cache_ttl_ms: z.literal(0),
-})]);
-export const chartPacket = z.union([representativePacket, z.strictObject({
-  ...populationCommon, decision_id: z.string(), chart: z.discriminatedUnion('status', [unavailable,
-    z.strictObject({ status: z.literal('AVAILABLE'), view: populationView })]),
-}).refine(p => p.chart.status !== 'AVAILABLE' || p.chart.view.decision.signal_interval_end === p.decision_id)]);
+// Authentic population is a separate, non-operative scientific proposal.
+// A valid packet does not constitute authentic qualification or bulk authority.
+export const authenticPopulationAssurance = z.strictObject({
+  contract: z.literal('sf367-authentic-population-v1'), adoption: z.literal('PROPOSED'),
+  verification: z.literal('AUTHENTIC_POPULATION_NOT_VERIFIED'),
+  oos_economic_consistency: z.literal('NOT_VERIFIED'), full_window_r_reconciliation: z.literal('NOT_VERIFIED'),
+  oos: z.literal('SEALED'), execution_valid: z.literal(false),
+});
+const authenticPopulationCommon = { ...common, schema: z.literal('sf-research-chart-population-v1'),
+  data_mode: z.literal('AUTHENTIC'), assurance: authenticPopulationAssurance };
+const populationCapability = (fields: typeof populationCommon | typeof authenticPopulationCommon) =>
+  z.strictObject({ ...fields, ready: z.literal(true), chart_supported: z.literal(true), cache_ttl_ms: z.literal(0) });
+const populationPacket = (fields: typeof populationCommon | typeof authenticPopulationCommon) =>
+  z.strictObject({
+    ...fields, decision_id: z.string(), chart: z.discriminatedUnion('status', [unavailable,
+      z.strictObject({ status: z.literal('AVAILABLE'), view: populationView })]),
+  }).refine(p => p.chart.status !== 'AVAILABLE' || p.chart.view.decision.signal_interval_end === p.decision_id);
+export const capability = z.union([
+  representativeCapability, populationCapability(populationCommon),
+  populationCapability(authenticPopulationCommon),
+]);
+export const chartPacket = z.union([
+  representativePacket, populationPacket(populationCommon),
+  populationPacket(authenticPopulationCommon),
+]);
 export type Chart = Infer<typeof chartPacket>['chart'];
 
 export function agrees(chart: Chart, decision: Decision, population = false) {

@@ -66,11 +66,20 @@ def _expected_categories(rows: Projection, key: str) -> dict[tuple[str, str], st
 def projection(study_id: str, classification: str, source_key: str,
                binding: dict[str, Any], view: object) -> dict[str, Any]:
     """Construct a canonical, bounded projection for hashing and exact comparison."""
-    population = binding.get("schema") == "sf367-population-chart-fixture-v1"
+    population = binding.get("schema") in (
+        "sf367-population-chart-fixture-v1", "sf367-population-chart-authentic-v1",
+    )
     if population:
-        from signalforge.explorer.population_context import ASSURANCE
+        from signalforge.explorer.population_context import population_assurance
 
-        if (classification != "FICTIONAL" or binding.get("assurance") != ASSURANCE
+        expected_schema = (
+            "sf367-population-chart-authentic-v1"
+            if classification == "AUTHENTIC"
+            else "sf367-population-chart-fixture-v1"
+        )
+        if (classification not in ("FICTIONAL", "AUTHENTIC")
+                or binding["schema"] != expected_schema
+                or binding.get("assurance") != population_assurance(classification)
                 or set(binding) != {"schema", "manifest_sha256", "registration_sha256",
                                     "receipt_sha256", "qualification_id", "parent_set_sha256",
                                     "assurance"}
@@ -136,8 +145,10 @@ def read_chart(connection: Connection, study_id: str, key: str, rows: Projection
             raise AdapterUnavailable()
         return {"status": "UNAVAILABLE",
                 "reason_code": "UNSUPPORTED" if unsupported else "NOT_PERSISTED"}
-    population = row["binding"].get("schema") == "sf367-population-chart-fixture-v1"
-    if population and (classification != "FICTIONAL" or expected is None):
+    population = row["binding"].get("schema") in (
+        "sf367-population-chart-fixture-v1", "sf367-population-chart-authentic-v1",
+    )
+    if population and expected is None:
         raise AdapterUnavailable()
     if (unsupported or row["classification"] != classification or len(lanes) != 4
             or (classification == "AUTHENTIC" and expected is None)):

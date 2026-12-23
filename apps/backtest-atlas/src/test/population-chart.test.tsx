@@ -64,3 +64,29 @@ describe('fictional population assurance and context', () => {
     expect(agrees(unavailable, decision)).toBe(false);
   });
 });
+
+describe('proposed authentic population packet', () => {
+  const authenticAssurance = {
+    ...assurance, contract: 'sf367-authentic-population-v1',
+    verification: 'AUTHENTIC_POPULATION_NOT_VERIFIED',
+  };
+  it('accepts only the exact proposed authentic mode and assurance', () => {
+    const fictional = packet();
+    const authentic = {
+      ...fictional, data_mode: 'AUTHENTIC', assurance: authenticAssurance,
+    };
+    const parsed = chartPacket.parse(authentic);
+    expect(parsed.data_mode).toBe('AUTHENTIC');
+    expect(chartPacket.safeParse({ ...authentic, assurance }).success).toBe(false);
+    expect(chartPacket.safeParse({ ...authentic, data_mode: 'FICTIONAL' }).success).toBe(false);
+    expect(chartPacket.safeParse({ ...authentic, assurance: {
+      ...authenticAssurance, adoption: 'ACCEPTED',
+    } }).success).toBe(false);
+    expect(chartPacket.safeParse({ ...authentic, assurance: {
+      ...authenticAssurance, execution_valid: true,
+    } }).success).toBe(false);
+    expect(chartPacket.safeParse({ ...authentic, schema: 'sf-research-chart-v1' }).success).toBe(false);
+    render(<ConnectedChart chart={parsed.chart} />);
+    expect(screen.getByText('Saved decision context')).toBeDefined();
+  });
+});

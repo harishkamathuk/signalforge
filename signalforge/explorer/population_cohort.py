@@ -64,14 +64,22 @@ class _IntegratedScope(_Scope):
 class PopulationPins(StrictModel):
     """Independently retained fictional study/selection/run identities, never authority."""
 
-    schema_id: Literal["sf367-population-fictional-pins-v1"] = "sf367-population-fictional-pins-v1"
-    classification: Literal["FICTIONAL"] = "FICTIONAL"
+    schema_id: Literal[
+        "sf367-population-fictional-pins-v1", "sf367-population-authentic-pins-v1",
+    ] = "sf367-population-fictional-pins-v1"
+    classification: Literal["FICTIONAL", "AUTHENTIC"] = "FICTIONAL"
     study_id: Hex64
     qualification_id: Hex64
     authority_sha256: Hex64
     selection_sha256: Hex64
     inventory_sha256: Hex64
     parent_bindings_sha256: Hex64
+    # Authentic population pins are tied to the accepted canonical store/case and
+    # source key. A digest supplied by the caller is never itself authority.
+    anchor_case: str | None = None
+    source_key: Hex64 | None = None
+    study_provenance_sha256: Hex64 | None = None
+    manifest_sha256: Hex64 | None = None
     lanes: tuple[OriginalLane, ...]
 
     @model_validator(mode="after")
@@ -80,7 +88,34 @@ class PopulationPins(StrictModel):
         keys = [(v.path, v.profile) for v in self.lanes]
         if keys != sorted(LANES) or len({v.run_id for v in self.lanes}) != 4:
             raise AdapterUnavailable()
+        authentic = self.classification == "AUTHENTIC"
+        if ((self.schema_id == "sf367-population-authentic-pins-v1") != authentic
+                or (self.anchor_case is not None) != authentic
+                or (self.source_key is not None) != authentic
+                or (self.study_provenance_sha256 is not None) != authentic
+                or (self.manifest_sha256 is not None) != authentic):
+            raise AdapterUnavailable()
+        if authentic:
+            import re
+
+            if re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", self.anchor_case or "") is None:
+                raise AdapterUnavailable()
         return self
+
+
+def population_pins_payload(pins: PopulationPins) -> dict[str, object]:
+    """Preserve byte-for-byte fictional v1 pin identity across auth extension.
+
+    The fictional v1 pins predate the authentic-only metadata fields. Including
+    new null defaults would change old receipt digests, making immutable
+    fictional registrations unreadable on upgrade.
+    """
+    if pins.classification == "FICTIONAL":
+        return pins.model_dump(mode="json", exclude={
+            "anchor_case", "source_key",
+            "study_provenance_sha256", "manifest_sha256",
+        })
+    return pins.model_dump(mode="json")
 
 
 def fictional_authority_identity(store: ArtifactStore, study_id: str, qualification_id: str) -> str:
@@ -130,7 +165,9 @@ def prepare_cohort(
     The caller must check the existing DB and file qualification/authority at
     checkpoints. Hash equality is not a substitute for the pinned reader's full
     custody/ACK/consumption/attestation checks or independent frozen anchors.
-    Only synthetic manifests can enter this unadopted integration.
+    Fictional manifests require synthetic identity; authentic manifests must
+    match the existing admitted original identity with a null fixture marker.
+    This internal proof does not establish scientific adoption.
     """
     check()
     _validate(rows)
@@ -172,7 +209,13 @@ def prepare_cohort(
             envelope = validator.decode(raw["scenario-result.json"])
             manifest, result = envelope["manifest"], envelope["result"]
             fixture = manifest["strategy"]["synthetic_fixture_identity"]
-            if not isinstance(fixture, str) or not fixture.startswith("synthetic-"):
+            if pins.classification == "AUTHENTIC":
+                # The original producer must have had no synthetic fixture id.
+                # The independently bound study provenance is checked by the
+                # caller before any candidate bytes are admitted.
+                if fixture is not None:
+                    raise AdapterUnavailable()
+            elif not isinstance(fixture, str) or not fixture.startswith("synthetic-"):
                 raise AdapterUnavailable()
             if result["scenario_run_id"] != proof.run_id:
                 raise AdapterUnavailable()

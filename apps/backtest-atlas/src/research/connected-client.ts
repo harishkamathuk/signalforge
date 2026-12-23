@@ -30,7 +30,7 @@ export interface ConnectedSnapshot {
   inventory: Inventory['inventory'];
   page: Page;
   chart: Chart | null;
-  populationReview?: boolean;
+  populationReview?: Mode;
   detail: Detail | null;
 }
 async function readTarget(targetString: string, signal: AbortSignal, mode: Mode) {
@@ -101,6 +101,7 @@ export async function loadConnected(request: ConnectedRequest, signal: AbortSign
         || page.value.total > study.unique_actionable) throw new ConnectedFailure('INVALID_RESPONSE');
     let chart: Chart | null = null;
     let detail: Detail | null = null;
+    let populationReview: Mode | undefined;
     if (request.decision !== null) {
       // Literal canonical timestamp in the path; URLSearchParams is only for query fields.
       const selected = await read(prefix + '/decisions/' + request.decision, signal);
@@ -111,9 +112,12 @@ export async function loadConnected(request: ConnectedRequest, signal: AbortSign
       const result = await read('/v2/studies/' + study.study_id + '/decisions/' + request.decision + '/chart', signal);
       if (result.kind !== 'chart' || !agrees(result.value.chart, detail.decision, result.value.schema === 'sf-research-chart-population-v1')) throw new ConnectedFailure('INVALID_RESPONSE');
       chart = result.value.chart;
+      if (result.value.schema === 'sf-research-chart-population-v1') {
+        populationReview = result.value.data_mode;
+      }
     }
     return { study, inventory: inventory.value.inventory, page: page.value, detail, chart,
-      ...(support.value.schema === 'sf-research-chart-population-v1' ? { populationReview: true } : {}) };
+      ...(populationReview ? { populationReview } : {}) };
   } catch (error) {
     const code = error instanceof ConnectedFailure ? error.code : 'DISCONNECTED';
     throw new ConnectedFailure(code, true);

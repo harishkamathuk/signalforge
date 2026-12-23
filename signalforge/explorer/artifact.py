@@ -114,6 +114,7 @@ class Receipt(StrictModel):
     schema_id: Literal[
         "sf335-private-publication-v1", "sf367-representative-publication-v1",
         "sf367-population-fictional-publication-v1",
+        "sf367-population-authentic-publication-v1",
     ] = Field(alias="schema")
     payload_sha256: Hex
     qualification_sha256: Hex
@@ -126,6 +127,7 @@ class Receipt(StrictModel):
         "APPROVE_STANDING_LOCAL_IS_RESEARCH_AND_DEVELOPMENT_AUTHORITY_V1",
         "APPROVE_SF367_REPRESENTATIVE_CHART_INTEGRATION_V1",
         "FICTIONAL_SF367_POPULATION_REVIEW_V1",
+        "SF367_AUTHENTIC_POPULATION_PROPOSED_NONOPERATIVE_V1",
     ]
     # Closed projection selection and identity are validated by the creator.
     provenance: dict[str, object]
@@ -134,6 +136,11 @@ class Receipt(StrictModel):
     def compatible_authority(self) -> Receipt:
         if ((self.schema_id == "sf367-population-fictional-publication-v1")
                 != (self.authority == "FICTIONAL_SF367_POPULATION_REVIEW_V1")):
+            raise AdapterUnavailable()
+        # A proposed authentic receipt describes evidence; it is NOT a bulk
+        # publication grant or an accepted scientific assurance verdict.
+        if ((self.schema_id == "sf367-population-authentic-publication-v1")
+                != (self.authority == "SF367_AUTHENTIC_POPULATION_PROPOSED_NONOPERATIVE_V1")):
             raise AdapterUnavailable()
         if ((self.schema_id == "sf335-private-publication-v1")
                 != (self.authority ==
@@ -224,7 +231,10 @@ class ArtifactStore:
         raw = read_private(obj / "view.json", 256 * 1024)
         if digest(raw) != reg.payload_sha256:
             raise AdapterUnavailable()
-        if receipt.schema_id == "sf367-population-fictional-publication-v1":
+        if receipt.schema_id in (
+            "sf367-population-fictional-publication-v1",
+            "sf367-population-authentic-publication-v1",
+        ):
             from signalforge.explorer.population import PopulationArtifact
 
             view: AuthenticView | PopulationArtifact = PopulationArtifact.model_validate_json(raw)

@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 from collections import defaultdict
@@ -131,23 +132,43 @@ class ResearchAPI:
                     raise AdapterUnavailable()
                 expected = None
                 population_record = None
-                if self.mode == "FICTIONAL" and self.store is not None:
+                if self.store is not None:
                     from signalforge.explorer.population import (
+                        _guard,
+                        _pins_for_study,
                         check_population_revocation,
+                        population_case,
                         registered_population,
                     )
-                    from signalforge.explorer.population_context import ASSURANCE, WIRE_SCHEMA
+                    from signalforge.explorer.population_context import (
+                        WIRE_SCHEMA,
+                        population_assurance,
+                    )
 
+                    population_manifest_exists = os.path.lexists(
+                        self.store.root / "registrations"
+                        / (population_case(self.study_id) + ".json")
+                    )
+                    if population_manifest_exists:
+                        pins = _pins_for_study(self.store, self.study_id)
+                        if pins.classification != self.mode:
+                            raise AdapterUnavailable()
+                        _guard(connection, self.store, pins)
                     expected, population_record = registered_population(
                         self.store, self.study_id, rows, qid, key,
                     )
                     if (population_record is not None
                             and population_record.disposition != "PRESERVED"):
-                        result.update(schema=WIRE_SCHEMA, assurance=ASSURANCE)
+                        result.update(
+                            schema=WIRE_SCHEMA,
+                            assurance=population_assurance(self.mode),
+                        )
                 if identity is not None:
                     if self.store is None or self.case is None:
                         raise AdapterUnavailable()
-                    expected = projection_for_key(self.store, self.case, identity, key)
+                    if (population_record is None
+                            or population_record.disposition == "PRESERVED"):
+                        expected = projection_for_key(self.store, self.case, identity, key)
                 if key is None:
                     result.update(ready=True, chart_supported=True, cache_ttl_ms=0)
                 else:
@@ -166,16 +187,24 @@ class ResearchAPI:
                             else "NOT_PERSISTED")}
             # Leaving the snapshot starts a fresh transaction for revocation.
             current_qualification(connection, self.study_id, qid)
-            if self.mode == "FICTIONAL" and self.store is not None:
-                if registered_population(self.store, self.study_id, rows, qid, key) != (
-                    expected, population_record,
-                ):
+            if population_record is not None and self.store is not None:
+                pins = _pins_for_study(self.store, self.study_id)
+                _guard(connection, self.store, pins)
+                registered_expected, registered_record = registered_population(
+                    self.store, self.study_id, rows, qid, key,
+                )
+                if (registered_record != population_record
+                        or registered_expected != (
+                            None if population_record.disposition == "PRESERVED" else expected
+                        )):
                     raise AdapterUnavailable()
             if identity is not None:
                 if self.store is None or self.case is None:
                     raise AdapterUnavailable()
-                if projection_for_key(self.store, self.case, identity, key) != expected:
-                    raise AdapterUnavailable()
+                if (population_record is None
+                        or population_record.disposition == "PRESERVED"):
+                    if projection_for_key(self.store, self.case, identity, key) != expected:
+                        raise AdapterUnavailable()
         payload = wire(result)
         if len(payload) > 256 * 1024:
             raise AdapterUnavailable()

@@ -1,6 +1,6 @@
 """Independently authenticate ordered source parents; retain IS candles only."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 
 from signalforge.explorer import boundary_source
@@ -31,7 +31,7 @@ def _record(parent: Parent) -> dict[str, object]:
 
 
 def prepare_parents(
-    reader: object,
+    reader: object | Mapping[str, object],
     parents: tuple[Parent, ...],
     *,
     expected_bindings_sha256: str,
@@ -76,8 +76,11 @@ def prepare_parents(
             raise AdapterUnavailable()
         # Each raw parent is independently hashed by the existing reader and
         # timestamp-first scanner. Only its wholly-IS projection survives here.
+        selected_reader = (
+            reader[parent.relative_path] if isinstance(reader, Mapping) else reader
+        )
         projected = admit_boundary_parent(
-            reader,
+            selected_reader,
             parent.relative_path,
             binding,
             allow_volume=allow_volume,
