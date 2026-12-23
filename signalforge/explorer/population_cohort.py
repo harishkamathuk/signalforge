@@ -177,6 +177,10 @@ def prepare_cohort(
     ):
         raise AdapterUnavailable()
     saved_evidence.check_anchors(scope)
+    historical_audit_sha256 = (
+        scope.source_binding.independent_audit_sha256
+        if pins.classification == "AUTHENTIC" else None
+    )
     used: tuple[set[str], set[str], set[str]] = (set(), set(), set())
     blobs = {}
     scopes: dict[tuple[str, str], _IntegratedScope] = {}
@@ -230,7 +234,7 @@ def prepare_cohort(
             ):
                 raise AdapterUnavailable()
             validate_shapes(envelope)
-            _structural(raw, validator)
+            _structural(raw, validator, historical_audit_sha256=historical_audit_sha256)
             # Compare opaque configuration tokens to the existing policy constants;
             # do not decode any outcome to establish profile or strategy identity.
             assumptions = (
@@ -317,7 +321,10 @@ def prepare_cohort(
             key = (lane.policy, lane.profile)
             validator = scopes[key]
             validator.economic_phase = True
-            _structural(blobs[lane.name], validator)
+            _structural(
+                blobs[lane.name], validator,
+                historical_audit_sha256=historical_audit_sha256,
+            )
             by_id = {r["opportunity_id"]: r for r in envelopes[key]["result"]["outcomes"]}
             outcomes = retained[key]["outcomes"]
             if not isinstance(outcomes, list):
@@ -349,12 +356,16 @@ def prepare_cohort(
         scopes.clear()
 
 
-def _structural(raw: dict[str, bytes], validator: _Scope) -> None:
+def _structural(
+    raw: dict[str, bytes], validator: _Scope, *,
+    historical_audit_sha256: str | None = None,
+) -> None:
     result = _verify_v2_structure(
         raw["scenario-result.json"],
         raw["source-quality.json"],
         raw["strict-reference.json"],
         science_scope="SCENARIO_V2_IS",
+        historical_audit_sha256=historical_audit_sha256,
         _population=validator,
     )
     if result != "FICTIONAL_POPULATION_T1_INTERNAL_V1":
