@@ -184,20 +184,12 @@ def test_sf426_indexed_readback_loads_single_child_independent_of_d(
     child_loads = [c for c in loaded if c != root_case]
     assert child_loads == [population_case(pins.study_id, keys[5])]
 
-    # Status-mode readback (decision=None, verify_children=False) loads 0 children.
-    loaded.clear()
-    _, manifest = registered_population(
-        store, pins.study_id, rows, pins.qualification_id, None, verify_children=False,
-    )
-    assert manifest is not None and manifest.kind == "MANIFEST"
-    assert [c for c in loaded if c != root_case] == []
-
-    # Default full manifest readback (decision=None, verify_children=True) verifies all D children.
+    # Full manifest readback (decision=None) preserves full verification of all D children.
     loaded.clear()
     _, manifest = registered_population(
         store, pins.study_id, rows, pins.qualification_id, None,
     )
-    assert manifest is not None
+    assert manifest is not None and manifest.kind == "MANIFEST"
     assert len([c for c in loaded if c != root_case]) == len(keys)
 
 
@@ -209,7 +201,7 @@ def test_sf426_legacy_manifest_without_entries_index_remains_readable(tmp_path: 
     assert not _entries_index_path(store, root_case).exists()
 
     _, manifest = registered_population(
-        store, pins.study_id, rows, pins.qualification_id, None, verify_children=False,
+        store, pins.study_id, rows, pins.qualification_id, None,
     )
     assert manifest is not None and manifest.kind == "MANIFEST"
 
@@ -241,9 +233,7 @@ def test_sf426_indexed_manifest_missing_or_tampered_index_fails_closed(
     with pytest.raises(AdapterUnavailable):
         registered_population(store, pins.study_id, rows, pins.qualification_id, keys[0])
     with pytest.raises(AdapterUnavailable):
-        registered_population(
-            store, pins.study_id, rows, pins.qualification_id, None, verify_children=False,
-        )
+        registered_population(store, pins.study_id, rows, pins.qualification_id, None)
 
 
 @pytest.mark.parametrize("fault", ["tampered_child", "projection_revoked", "view_revoked"])
@@ -604,6 +594,33 @@ def test_proposal_b_anchor_lookup_detects_underlying_artifact_and_rep_mutations(
 
     with pytest.raises(AdapterUnavailable):
         lookup.lookup(non_matching_key)
+
+
+@pytest.mark.parametrize("target", ["anchor", "representative"])
+def test_proposal_b_anchor_lookup_denies_replacement_during_init_authentication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str,
+) -> None:
+    store, anchor_case, identity, orig_key, rep_key = _setup_anchor_store(
+        tmp_path, with_representative=(target == "representative"),
+    )
+    extra_case = representative_case(store, anchor_case)
+
+    def mutate_during_auth(
+        _st: object, _c: str, _id: object, *, representative: bool = False,
+    ) -> dict[str, Any]:
+        if (target == "anchor" and not representative) or (
+            target == "representative" and representative
+        ):
+            case_to_mutate = extra_case if representative else anchor_case
+            reg, _, _ = registered_receipt(store, case_to_mutate)
+            (store.root / "objects" / reg.object_key / "view.json").write_bytes(
+                b'{"kind":"replaced-during-auth"}'
+            )
+        return {"decision_end": rep_key if representative else orig_key}
+
+    monkeypatch.setattr(chart_import, "registered_projection", mutate_during_auth)
+    with pytest.raises(AdapterUnavailable):
+        AnchorLookup(store, anchor_case, identity)
 
 
 def test_proposal_c_live_db_guard_detects_same_cardinality_unrelated_outcome_mutation(

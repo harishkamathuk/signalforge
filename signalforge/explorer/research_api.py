@@ -162,7 +162,6 @@ class ResearchAPI:
                         )
                     expected, population_record = registered_population(
                         self.store, self.study_id, rows, qid, key,
-                        verify_children=(key is not None),
                     )
                     if (population_record is not None
                             and population_record.disposition != "PRESERVED"):
@@ -203,7 +202,6 @@ class ResearchAPI:
                 )
                 registered_expected, registered_record = registered_population(
                     self.store, self.study_id, rows, qid, key,
-                    verify_children=(key is not None),
                 )
                 if (registered_record != population_record
                         or registered_expected != (

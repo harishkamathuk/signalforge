@@ -1130,7 +1130,6 @@ def registered_population(
     qualification_id: str,
     decision: str | None,
     *,
-    verify_children: bool = True,
     entries_cache: _EntriesCache | None = None,
 ) -> tuple[dict[str, Any] | None, PopulationArtifact | None]:
     """Reconstruct selected expected projection without any original evidence IO."""
@@ -1200,11 +1199,6 @@ def registered_population(
             store, study_id, decision, manifest, receipt, pins,
             expected_receipt_sha256=expected_receipt_sha,
         )
-    elif entries_map is not None and decision is None and not verify_children:
-        # Used by /v2/chart/status on indexed manifests: manifest + entries
-        # completeness and live authority/revocation are authenticated without
-        # opening all D child artifacts.
-        pass
     else:
         entries = []
         for key in expected_keys:

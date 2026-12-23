@@ -168,18 +168,22 @@ class AnchorLookup:
         self._store = store
         self._case = case
         self._identity = identity
-        original = registered_projection(store, case, identity)
-        self._original_key = str(original["decision_end"])
+        # Capture file digests before full authentication and re-verify after,
+        # binding the authenticated decision_end to the exact same snapshot.
         self._original_snapshot = _snapshot_case_digests(store, case)
+        original = registered_projection(store, case, identity)
+        _verify_case_digests(store, case, self._original_snapshot)
+        self._original_key = str(original["decision_end"])
         self._extra_case = representative_case(store, case)
         self._extra_reg_path = store.root / "registrations" / (self._extra_case + ".json")
         self._extra_exists = os.path.lexists(self._extra_reg_path)
         self._extra_key: str | None = None
         self._extra_snapshot: tuple[str, str, str, str, str] | None = None
         if self._extra_exists:
-            rep = registered_projection(store, case, identity, representative=True)
-            self._extra_key = str(rep["decision_end"])
             self._extra_snapshot = _snapshot_case_digests(store, self._extra_case)
+            rep = registered_projection(store, case, identity, representative=True)
+            _verify_case_digests(store, self._extra_case, self._extra_snapshot)
+            self._extra_key = str(rep["decision_end"])
 
     def lookup(self, key: str) -> dict[str, Any] | None:
         """Verify live anchor/representative integrity and resolve key."""

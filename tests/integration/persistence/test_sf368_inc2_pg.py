@@ -132,7 +132,8 @@ def test_pg_indexed_prepare_publish_reconcile_and_api_end_to_end(
     assert injected["done"] is True
     assert concurrent_marker_path.with_suffix(".resolved.json").exists()
 
-    # ResearchAPI serves /v2/chart/status (0 child loads) and single decision chart (1 child load).
+    # ResearchAPI /v2/chart/status preserves full-child verification while
+    # single-decision chart requests load only the requested child.
     api = ResearchAPI(engine, "inc2-study", store=store, fictional_id=pins.study_id)
     loaded: list[str] = []
     real_load = store.load
@@ -146,7 +147,9 @@ def test_pg_indexed_prepare_publish_reconcile_and_api_end_to_end(
     status, body = api.request("/v2/chart/status")
     assert status == 200
     assert json.loads(body)["ready"] is True
-    assert [c for c in loaded if c != root_case] == []
+    assert set(c for c in loaded if c != root_case) == {
+        population_case(pins.study_id, k) for k in keys
+    }
 
     loaded.clear()
     status, body = api.request(f"/v2/studies/inc2-study/decisions/{keys[0]}/chart")
@@ -156,6 +159,15 @@ def test_pg_indexed_prepare_publish_reconcile_and_api_end_to_end(
     child_loads = [c for c in loaded if c != root_case]
     assert set(child_loads) == {population_case(pins.study_id, keys[0])}
     assert len(child_loads) == 2
+
+    # Corrupting an unrelated child denies /v2/chart/status (existing completeness contract).
+    from signalforge.explorer.chart_import import registered_receipt
+
+    unrelated_case = population_case(pins.study_id, keys[-1])
+    unrelated_reg, _, _ = registered_receipt(store, unrelated_case)
+    (store.root / "objects" / unrelated_reg.object_key / "view.json").write_bytes(b"{}")
+    status, _ = api.request("/v2/chart/status")
+    assert status == 503
 
 
 def test_pg_interrupted_registration_after_entries_index_resumes_and_denies_tamper(
