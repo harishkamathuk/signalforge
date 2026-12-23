@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
+from datetime import datetime
 
 from signalforge.explorer import boundary_source
 from signalforge.explorer.artifact import digest, encoded
@@ -30,6 +31,23 @@ def _record(parent: Parent) -> dict[str, object]:
     return {"relative_path": parent.relative_path, "binding": value}
 
 
+def _merge_windows(
+    windows: tuple[tuple[str, str], ...],
+) -> tuple[tuple[datetime, datetime], ...]:
+    """Parse all window timestamps upfront and merge overlapping/adjacent intervals."""
+    parsed = sorted((utc(a), utc(b)) for a, b in windows)
+    merged: list[tuple[datetime, datetime]] = []
+    for a, b in parsed:
+        if a >= b:
+            continue
+        if merged and a <= merged[-1][1]:
+            if b > merged[-1][1]:
+                merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+    return tuple(merged)
+
+
 def prepare_parents(
     reader: object | Mapping[str, object],
     parents: tuple[Parent, ...],
@@ -51,6 +69,8 @@ def prepare_parents(
     records = [_record(p) for p in parents]
     if not parents or digest(encoded(records)) != expected_bindings_sha256:
         raise AdapterUnavailable()
+    merged_windows = None if windows is None else _merge_windows(windows)
+    window_index = 0
     common = None
     previous = None
     candles: list[Candle] = []
@@ -94,11 +114,28 @@ def prepare_parents(
             or utc(projected.candles[-1].bucket_start).timestamp() + 60 != right.timestamp()
         ):
             raise AdapterUnavailable()
-        candles.extend(
-            c
-            for c in projected.candles
-            if windows is None or any(utc(a) <= utc(c.bucket_start) < utc(b) for a, b in windows)
-        )
+        if merged_windows is None:
+            candles.extend(projected.candles)
+        elif merged_windows:
+            # Verify monotonic candle ordering before advancing the merged-window
+            # pointer so selection is exact without silently assuming sorted input.
+            prev_candle_at: datetime | None = None
+            window_count = len(merged_windows)
+            for c in projected.candles:
+                candle_at = utc(c.bucket_start)
+                if prev_candle_at is not None and candle_at <= prev_candle_at:
+                    raise AdapterUnavailable()
+                prev_candle_at = candle_at
+                while (
+                    window_index < window_count
+                    and merged_windows[window_index][1] <= candle_at
+                ):
+                    window_index += 1
+                if (
+                    window_index < window_count
+                    and merged_windows[window_index][0] <= candle_at
+                ):
+                    candles.append(c)
         lineage.append(
             {
                 "parent": records[len(lineage)],

@@ -147,13 +147,26 @@ def population_case(study_id: str, decision: str | None = None) -> str:
     return "sf367-population-" + digest(encoded([study_id, decision]))[:48]
 
 
+def _index_rows_by_decision(rows: Projection) -> dict[str, dict[tuple[str, str], str]]:
+    """Index admitted inventory categories by decision timestamp, failing closed on duplicates."""
+    indexed: dict[str, dict[tuple[str, str], str]] = {}
+    for stamp, path, profile, category in rows:
+        lane_map = indexed.setdefault(stamp, {})
+        lane_key = (path, profile)
+        if lane_key in lane_map:
+            raise AdapterUnavailable()
+        lane_map[lane_key] = category
+    return indexed
+
+
 def required_windows(
     cohort: PreparedCohort, scope: ProjectionSelection
 ) -> tuple[tuple[str, str], ...]:
     """Derive logical windows before source mapping; no outcome-based selection."""
+    by_decision = _index_rows_by_decision(cohort.rows)
     windows = []
     for decision in sorted(cohort.causes):
-        if {r[3] for r in cohort.rows if r[0] == decision} & {"CENSORED", "UNSUPPORTED"}:
+        if set(by_decision.get(decision, {}).values()) & {"CENSORED", "UNSUPPORTED"}:
             continue
         selected = scope.model_copy(update={"selected_decision_end": decision})
         try:
@@ -345,6 +358,7 @@ def register_population(
                 raise AdapterUnavailable()
             pins_digest = digest(encoded(population_pins_payload(pins)))
             _check_parent_projection(parent_proof, candles, scope, pins)
+            by_decision = _index_rows_by_decision(rows)
             entries = []
             total = len(cohort.causes)
             progress("DECISION_REGISTRATION", 0, total)
@@ -376,7 +390,8 @@ def register_population(
                 )
                 fields = None
                 disposition, reason = "UNSUPPORTED", "LIFECYCLE_UNSUPPORTED"
-                categories = {r[3] for r in rows if r[0] == decision}
+                decision_categories = by_decision[decision]
+                categories = set(decision_categories.values())
                 if prior["status"] == "AVAILABLE" and (
                     previous_record is None or previous_record.disposition == "PRESERVED"
                 ):
@@ -420,9 +435,7 @@ def register_population(
                             if len(fields.wire_bytes()) > scope.limits.max_view_bytes:
                                 raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
                             view = _view(fields)
-                            if chart_categories(view) != {
-                                (p, f): c for t, p, f, c in rows if t == decision
-                            }:
+                            if chart_categories(view) != decision_categories:
                                 raise AdapterUnavailable()
                             disposition, reason = "SUPPORTED", "NONE"
                 artifact = PopulationArtifact.model_validate(
@@ -736,9 +749,16 @@ def _prepare_population(
                     windows=windows,
                     resource_check=resource_check, progress=progress,
                 )
+                def register_check() -> None:
+                    # register_population invokes authentic_bulk_gate() and
+                    # _guard() directly at entry, each decision, and pre-manifest;
+                    # avoid duplicating those immediately consecutive calls.
+                    resource_check()
+                    check()
+
                 register_population(
                     connection, store, cohort, scope, candles, proof,
-                    revision=revision, check=guard,
+                    revision=revision, check=register_check,
                     authentic_bulk_gate=authentic_bulk_gate, progress=progress,
                 )
     except MemoryError:

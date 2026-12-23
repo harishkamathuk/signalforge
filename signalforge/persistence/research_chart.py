@@ -236,15 +236,30 @@ def publish_chart(connection: Connection, study_id: str, proj: dict[str, Any]) -
             return False
         if old["reason_code"] != "NOT_PERSISTED":
             raise AdapterUnavailable()
-        for candle in proj["candles"]:
-            value = _candle_row(proj, candle)
-            connection.execute(insert(chart_candles).values(**value).on_conflict_do_nothing())
-            actual = connection.execute(sa.select(chart_candles).where(
-                chart_candles.c.source_key == value["source_key"],
-                chart_candles.c.bucket_start == value["bucket_start"],
-            )).mappings().one()
-            if dict(actual) != value:
-                raise AdapterUnavailable()
+        expected_rows = [_candle_row(proj, candle) for candle in proj["candles"]]
+        # Chunk multi-row inserts well below PostgreSQL's 65,535 parameter limit
+        # (~15 params/row -> <= 7,500 params/batch), then verify exact row-by-row
+        # equality across the contiguous context window in one range SELECT.
+        for offset in range(0, len(expected_rows), 500):
+            batch = expected_rows[offset:offset + 500]
+            connection.execute(insert(chart_candles).values(batch).on_conflict_do_nothing())
+        actual_rows = connection.execute(
+            sa.select(chart_candles)
+            .where(
+                chart_candles.c.source_key == proj["source_key"],
+                chart_candles.c.bucket_start >= utc(proj["context_start"]),
+                chart_candles.c.bucket_start < utc(proj["context_end"]),
+            )
+            .order_by(chart_candles.c.bucket_start)
+        ).mappings().all()
+        if (
+            len(actual_rows) != len(expected_rows)
+            or any(
+                dict(actual) != value
+                for actual, value in zip(actual_rows, expected_rows, strict=True)
+            )
+        ):
+            raise AdapterUnavailable()
         connection.execute(charts.insert().values(**_chart_row(proj)))
         connection.execute(chart_lanes.insert(), [
             {"study_id": study_id, "decision_end": utc(key), **lane} for lane in proj["lanes"]
