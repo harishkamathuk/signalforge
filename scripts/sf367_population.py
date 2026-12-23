@@ -106,82 +106,83 @@ def main():
         if args.mode == "prepare":
             if existing is not None:
                 status, code = "ALREADY_REGISTERED", 0
-                return code
-            log.stage("PREPARE_METADATA")
-            from signalforge.explorer.boundary_source import BoundaryBinding
-            from signalforge.explorer.create_artifact import retained_selection
-            from signalforge.explorer.population_cohort import PopulationPins
-            from signalforge.explorer.population_source import Parent, parent_set_pin
-            from signalforge.explorer.private_io import TrustedLocalReadMeter
-            from signalforge.explorer.representative import _metadata, manifest_pin
-            from signalforge.explorer.runtime_identity import require_disjoint
-            from signalforge.explorer.saved_evidence import check_anchors
-            from signalforge.research.delta_historical_dataset_acquisition import (
-                build_sf088_chunk_plan,
-            )
+            else:
+                log.stage("PREPARE_METADATA")
+                from signalforge.explorer.boundary_source import BoundaryBinding
+                from signalforge.explorer.create_artifact import retained_selection
+                from signalforge.explorer.population_cohort import PopulationPins
+                from signalforge.explorer.population_source import Parent, parent_set_pin
+                from signalforge.explorer.private_io import TrustedLocalReadMeter
+                from signalforge.explorer.representative import _metadata, manifest_pin
+                from signalforge.explorer.runtime_identity import require_disjoint
+                from signalforge.explorer.saved_evidence import check_anchors
+                from signalforge.research.delta_historical_dataset_acquisition import (
+                    build_sf088_chunk_plan,
+                )
 
-            config = Path(refs["retained_config"])
-            qualification = Path(refs["retained_qualification"])
-            diagnostic = Path(refs["frozen_diagnostic_report"])
-            evidence = Path(refs["original_evidence_report"])
-            log.stage("RETAINED_SELECTION")
-            scope, custody, source, qualification_raw = retained_selection(config, qualification)
-            check_anchors(scope)
-            _, receipt, _ = registered_receipt(store, case)
-            selection = scope.model_dump(by_alias=True)
-            if digest(qualification_raw) != qid or receipt.provenance["selection"] != selection:
-                raise AdapterUnavailable()
-            for path in (custody, source, config.parent, qualification.parent,
-                         diagnostic.parent, evidence.parent):
-                require_disjoint(store.root, (path,))
-            gate()
-            log.stage("FROZEN_METADATA")
-            meter = TrustedLocalReadMeter()
-            diagnostic_meta = _metadata(diagnostic, meter)
-            manifest = _metadata(evidence, meter)
-            chunks = tuple(c for c in build_sf088_chunk_plan()
-                           if c.start < IS_END and c.end > IS_START)
-            if not chunks:
-                raise AdapterUnavailable()
-            manifest_sha, _, _ = manifest_pin(diagnostic_meta, manifest, identity, chunks[0].index)
-            provenance_sha = digest(identity.canonical().encode())
-            parents = tuple(
-                Parent(f"pass-1/chunk-{c.index:06d}.json", BoundaryBinding(
-                    schema="sf367-boundary-is-source-admission-v1",
-                    study_identity_sha256=provenance_sha, qualification_sha256=qid,
-                    authority_sha256=identity.status_authority_sha256,
-                    evidence_manifest_sha256=manifest_sha,
-                    independent_audit_sha256=identity.original_audit_sha256,
-                    diagnostic_sha256=identity.source_diagnostic_id,
-                    parent_raw_sha256=manifest["first_pass_raw_sha256"][c.index],
-                    chunk_identity=c.identity, chunk_start=c.start, chunk_end=c.end,
-                    size_policy="OBSERVED_RESOURCE_ONLY",
-                )) for c in chunks
-            )
-            log.emit("PARENT_BINDINGS_DERIVED", parent_count=len(parents))
-            pins = PopulationPins(
-                schema_id="sf367-population-authentic-pins-v1",
-                classification="AUTHENTIC", study_id=sid, qualification_id=qid,
-                authority_sha256=identity.status_authority_sha256,
-                selection_sha256=digest(encoded(selection)), inventory_sha256=_digest(rows),
-                parent_bindings_sha256=parent_set_pin(parents), anchor_case=case,
-                source_key=source_key_for_authentic(identity), study_provenance_sha256=provenance_sha,
-                manifest_sha256=manifest_sha, lanes=tuple(identity.lanes),
-            )
-            log.stage("PREPARE_REGISTRATION")
-            prepare_authentic_population(
-                engine, store, scope, pins, custody, source, parents,
-                revision=revision, authentic_bulk_gate=gate, diagnostic_report=diagnostic,
-                evidence_report=evidence, progress=log.progress,
-            )
-            log.stage("REGISTRATION_READBACK")
-            with engine.connect() as connection:
-                fresh, _, fresh_qid, _ = _load(connection, sid)
-                _, registered = registered_population(store, sid, fresh, fresh_qid, None)
-                if registered is None or fresh != rows or fresh_qid != qid:
+                config = Path(refs["retained_config"])
+                qualification = Path(refs["retained_qualification"])
+                diagnostic = Path(refs["frozen_diagnostic_report"])
+                evidence = Path(refs["original_evidence_report"])
+                log.stage("RETAINED_SELECTION")
+                scope, custody, source, qualification_raw = retained_selection(config, qualification)
+                check_anchors(scope)
+                _, receipt, _ = registered_receipt(store, case)
+                selection = scope.model_dump(by_alias=True)
+                if digest(qualification_raw) != qid or receipt.provenance["selection"] != selection:
                     raise AdapterUnavailable()
-            gate()
-            status = "REGISTERED"
+                for path in (custody, source, config.parent, qualification.parent,
+                             diagnostic.parent, evidence.parent):
+                    require_disjoint(store.root, (path,))
+                gate()
+                log.stage("FROZEN_METADATA")
+                meter = TrustedLocalReadMeter()
+                diagnostic_meta = _metadata(diagnostic, meter)
+                manifest = _metadata(evidence, meter)
+                chunks = tuple(c for c in build_sf088_chunk_plan()
+                               if c.start < IS_END and c.end > IS_START)
+                if not chunks:
+                    raise AdapterUnavailable()
+                manifest_sha, _, _ = manifest_pin(diagnostic_meta, manifest, identity, chunks[0].index)
+                provenance_sha = digest(identity.canonical().encode())
+                parents = tuple(
+                    Parent(f"pass-1/chunk-{c.index:06d}.json", BoundaryBinding(
+                        schema="sf367-boundary-is-source-admission-v1",
+                        study_identity_sha256=provenance_sha, qualification_sha256=qid,
+                        authority_sha256=identity.status_authority_sha256,
+                        evidence_manifest_sha256=manifest_sha,
+                        independent_audit_sha256=identity.original_audit_sha256,
+                        diagnostic_sha256=identity.source_diagnostic_id,
+                        parent_raw_sha256=manifest["first_pass_raw_sha256"][c.index],
+                        chunk_identity=c.identity, chunk_start=c.start, chunk_end=c.end,
+                        size_policy="OBSERVED_RESOURCE_ONLY",
+                    )) for c in chunks
+                )
+                log.emit("PARENT_BINDINGS_DERIVED", parent_count=len(parents))
+                pins = PopulationPins(
+                    schema_id="sf367-population-authentic-pins-v1",
+                    classification="AUTHENTIC", study_id=sid, qualification_id=qid,
+                    authority_sha256=identity.status_authority_sha256,
+                    selection_sha256=digest(encoded(selection)), inventory_sha256=_digest(rows),
+                    parent_bindings_sha256=parent_set_pin(parents), anchor_case=case,
+                    source_key=source_key_for_authentic(identity),
+                    study_provenance_sha256=provenance_sha,
+                    manifest_sha256=manifest_sha, lanes=tuple(identity.lanes),
+                )
+                log.stage("PREPARE_REGISTRATION")
+                prepare_authentic_population(
+                    engine, store, scope, pins, custody, source, parents,
+                    revision=revision, authentic_bulk_gate=gate, diagnostic_report=diagnostic,
+                    evidence_report=evidence, progress=log.progress,
+                )
+                log.stage("REGISTRATION_READBACK")
+                with engine.connect() as connection:
+                    fresh, _, fresh_qid, _ = _load(connection, sid)
+                    _, registered = registered_population(store, sid, fresh, fresh_qid, None)
+                    if registered is None or fresh != rows or fresh_qid != qid:
+                        raise AdapterUnavailable()
+                gate()
+                status = "REGISTERED"
         else:
             if existing is None:
                 raise AdapterUnavailable()
@@ -206,7 +207,7 @@ def main():
             log.finish(status, code, error)
         except Exception:
             print("SF367_STOPPED diagnostic_finalisation_failed; inspect local state", flush=True)
-            return 1
+            code = 1
     return code
 
 
