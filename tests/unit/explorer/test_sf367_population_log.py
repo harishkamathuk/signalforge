@@ -1,13 +1,12 @@
 """Fictional logging tests; no original evidence or database access."""
 
 import json
-import threading
+import subprocess
+import sys
 
 import pytest
 
 from scripts.sf367_population_log import RunLog
-from signalforge.explorer.boundary_source import trusted_local_resources
-from signalforge.explorer.private_io import TrustedLocalReadMeter
 
 
 def test_progress_and_failure_summary(tmp_path):
@@ -36,18 +35,31 @@ def test_progress_and_failure_summary(tmp_path):
 
 
 def test_no_background_thread_and_actual_resource_context(tmp_path):
-    before = threading.active_count()
-    log = RunLog("prepare", "a" * 40, root=tmp_path / "private")
-    try:
-        assert threading.active_count() == before
-        with trusted_local_resources(TrustedLocalReadMeter()) as check:
-            check()
-            log.progress("PARENT_PREPARATION", 0, 1)
-            log.gate_passed()
-            log.progress("PARENT_PREPARATION", 1, 1)
-            check()
-    finally:
-        log.finish("STOPPED", 1)
+    # The full pytest process may own background threads. Exercise the real
+    # guard in a fresh process, matching the standalone operational runner.
+    subprocess.run(
+        [sys.executable, "-c", """
+import sys
+import threading
+from pathlib import Path
+from scripts.sf367_population_log import RunLog
+from signalforge.explorer.boundary_source import trusted_local_resources
+from signalforge.explorer.private_io import TrustedLocalReadMeter
+
+log = RunLog("prepare", "a" * 40, root=Path(sys.argv[1]))
+try:
+    assert threading.active_count() == 1
+    with trusted_local_resources(TrustedLocalReadMeter()) as check:
+        check()
+        log.progress("PARENT_PREPARATION", 0, 1)
+        log.gate_passed()
+        log.progress("PARENT_PREPARATION", 1, 1)
+        check()
+finally:
+    log.finish("STOPPED", 1)
+""", str(tmp_path / "private")],
+        check=True, timeout=30,
+    )
 
 
 def test_unsafe_directory_denied(tmp_path):
