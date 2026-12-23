@@ -4,7 +4,7 @@ These instructions apply to work in this repository using Codex, OpenCode or ano
 
 ## Sources and precedence
 
-Before substantive work, inspect the current work item, repository state and applicable contracts. Use this precedence within each source's domain:
+Before substantive work, inspect the current work item, repository state and applicable contracts, and read [`.chatgpt/project-instructions.md`](.chatgpt/project-instructions.md), the canonical, owner-maintained project instructions. Also consult the current Project Register and applicable accessible approved Project Sources for ownership routing, scientific restrictions and standing local-authority terms. Use this precedence within each source's domain:
 
 1. Approved, versioned normative strategy specifications and applicable [architecture decisions](docs/architecture/decisions/).
 2. Current [Engineering Definition of Done](docs/engineering-definition-of-done.md), engineering standards and issue-specific acceptance criteria.
@@ -13,6 +13,16 @@ Before substantive work, inspect the current work item, repository state and app
 5. Conversation recollection is lowest precedence and cannot override the sources above.
 
 Start with [README](README.md), the [PR template](.github/pull_request_template.md) and the [Python Documentation Standard](docs/python-documentation-standard.md). Follow applicable ADRs, normative specifications and issue contracts rather than reproducing them here. An ADR's historical-reference status or supersession matters; do not treat an older reference as overriding a later accepted contract. If authorities conflict, stop and surface the conflict.
+
+The canonical project instructions, Project Register and Project Sources provide persistent context, routing and restrictions only; they do not override the precedence above or GitHub authority, and their content is not reproduced here. Do not assume access to chat conversations, Google Drive or Project Sources unavailable in the current environment: report inaccessible sources and never claim unavailable evidence was inspected.
+
+## Repository and Git workflow
+
+- Before edits, verify the authoritative work item (GitHub issue/PR), repository status and the current `develop` baseline. Stop on an unsafe working tree or a material authority conflict.
+- Create, or safely reuse, an issue-linked feature branch based on the current `develop` before editing. Do not develop directly on `develop` or `main`.
+- Preserve unrelated local changes and existing release/hotfix branch conventions; perform no destructive cleanup.
+- Use focused, traceable commits referencing the work item; push the branch and open an issue-linked PR targeting `develop` within the authority of the applicable work command.
+- IMP and COR never merge or enable auto-merge; FIN merges only after an explicit owner request and all applicable gates (see Tests, review and completion).
 
 ## Strategy, architecture and evidence boundaries
 
@@ -25,7 +35,7 @@ Start with [README](README.md), the [PR template](.github/pull_request_template.
 
 ## Work commands and permissions
 
-Commands are case-insensitive and context-aware: an explicit issue/PR target overrides the inferred active work item. Approved issue scope and current GitHub contracts remain authoritative; the Project Working Protocol provides additional context when available:
+Commands are case-insensitive and context-aware: an explicit issue/PR target overrides the inferred active work item. Approved issue scope and current GitHub contracts remain authoritative; accessible approved Project Sources provide additional context when available:
 
 - **PRM / REC / HOF:** Produce a copy-ready implementation prompt / recommendation / source-grounded handover, respectively; do not implement.
 - **IMP:** Implement accepted scope, test, document, perform adversarial review and prepare/update the PR. **Do not merge.**
