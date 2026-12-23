@@ -125,7 +125,9 @@ def main():
                 diagnostic = Path(refs["frozen_diagnostic_report"])
                 evidence = Path(refs["original_evidence_report"])
                 log.stage("RETAINED_SELECTION")
-                scope, custody, source, qualification_raw = retained_selection(config, qualification)
+                scope, custody, source, qualification_raw = retained_selection(
+                    config, qualification,
+                )
                 check_anchors(scope)
                 _, receipt, _ = registered_receipt(store, case)
                 selection = scope.model_dump(by_alias=True)
@@ -143,7 +145,9 @@ def main():
                                if c.start < IS_END and c.end > IS_START)
                 if not chunks:
                     raise AdapterUnavailable()
-                manifest_sha, _, _ = manifest_pin(diagnostic_meta, manifest, identity, chunks[0].index)
+                manifest_sha, _, _ = manifest_pin(
+                    diagnostic_meta, manifest, identity, chunks[0].index,
+                )
                 provenance_sha = digest(identity.canonical().encode())
                 parents = tuple(
                     Parent(f"pass-1/chunk-{c.index:06d}.json", BoundaryBinding(
