@@ -314,6 +314,7 @@ def register_population(
     revision: str,
     check: Callable[[], None],
     authentic_bulk_gate: Callable[[], None] | None = None,
+    progress: Callable[[str, int, int], None] = lambda stage, done, total: None,
 ) -> None:
     """Register every admitted decision, then commit the immutable manifest last.
 
@@ -345,7 +346,9 @@ def register_population(
             pins_digest = digest(encoded(population_pins_payload(pins)))
             _check_parent_projection(parent_proof, candles, scope, pins)
             entries = []
-            for decision in sorted(cohort.causes):
+            total = len(cohort.causes)
+            progress("DECISION_REGISTRATION", 0, total)
+            for index, decision in enumerate(sorted(cohort.causes), 1):
                 check()
                 if pins.classification == "AUTHENTIC":
                     assert authentic_bulk_gate is not None
@@ -444,6 +447,8 @@ def register_population(
                     parent_proof,
                 )
                 entries.append([decision, receipt_sha])
+                if index % 100 == 0 or index == total:
+                    progress("DECISION_REGISTRATION", index, total)
             manifest = PopulationArtifact.model_validate(
                 {
                     "schema": artifact_schema(pins),
@@ -461,7 +466,9 @@ def register_population(
                 assert authentic_bulk_gate is not None
                 authentic_bulk_gate()
             _guard(connection, store, pins)
+            progress("MANIFEST_REGISTRATION", 0, 1)
             _register(store, population_case(pins.study_id), manifest, pins, revision, parent_proof)
+            progress("MANIFEST_REGISTRATION", 1, 1)
     finally:
         cohort.clear()
 
@@ -556,6 +563,7 @@ def _prepare_population(
     authentic_bulk_gate: Callable[[], None] | None,
     diagnostic_report: Path | None,
     evidence_report: Path | None,
+    progress: Callable[[str, int, int], None] = lambda stage, done, total: None,
 ) -> None:
     """Reuse the accepted four-lane admission and per-decision registration.
 
@@ -659,17 +667,19 @@ def _prepare_population(
                     _, _, _, raw_identity = _load(connection, pins.study_id)
                     if raw_identity is None:
                         raise AdapterUnavailable()
+                    progress("ORIGINAL_PROVENANCE", 0, 1)
                     _verify_original_parent_manifest(
                         StudyProvenance.model_validate_json(raw_identity),
                         pins, source_root, parents, diagnostic_report,
                         evidence_report, budget,
                     )
                     guard()
+                    progress("ORIGINAL_PROVENANCE", 1, 1)
                 reader = _saved_cohort_reader(scope, custody_root, budget, guard)
                 cohort = prepare_cohort(
                     scope, reader, pins, rows,
                     maximum_component_bytes=limits.max_component_bytes,
-                    check=guard, resource_check=resource_check,
+                    check=guard, resource_check=resource_check, progress=progress,
                 )
                 windows = required_windows(cohort, scope)
                 if authentic:
@@ -724,12 +734,12 @@ def _prepare_population(
                         and scope.candle_binding.volume_unit == "CONTRACT_COUNT"
                     ),
                     windows=windows,
-                    resource_check=resource_check,
+                    resource_check=resource_check, progress=progress,
                 )
                 register_population(
                     connection, store, cohort, scope, candles, proof,
                     revision=revision, check=guard,
-                    authentic_bulk_gate=authentic_bulk_gate,
+                    authentic_bulk_gate=authentic_bulk_gate, progress=progress,
                 )
     except MemoryError:
         raise OperationalFailure(Category.RESOURCE_EXHAUSTED) from None
@@ -774,6 +784,7 @@ def prepare_authentic_population(
     diagnostic_report: Path,
     evidence_report: Path,
     check: Callable[[], None] = lambda: None,
+    progress: Callable[[str, int, int], None] = lambda stage, done, total: None,
 ) -> None:
     """Trusted LOCAL only. The caller must verify separate owner bulk authority.
 
@@ -787,6 +798,7 @@ def prepare_authentic_population(
         revision=revision, check=check,
         authentic_bulk_gate=authentic_bulk_gate,
         diagnostic_report=diagnostic_report, evidence_report=evidence_report,
+        progress=progress,
     )
 
 
