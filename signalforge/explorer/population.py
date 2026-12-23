@@ -1082,7 +1082,8 @@ def publish_population(
                         expected if expected is not None else authentic_prior,
                     )
                     if expected is not None and actual["status"] != "AVAILABLE":
-                        raise AdapterUnavailable()
+                        if not reconcile_only or actual.get("reason_code") != "NOT_PERSISTED":
+                            raise AdapterUnavailable()
                 check()
                 _reconcile_pending(engine, store, study_id)
                 checkpoint("RECONCILED")
