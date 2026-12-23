@@ -179,3 +179,43 @@ def test_required_original_parent_coverage_rejects_omissions(omitted):
             windows,
         )
     _require_original_parent_coverage(parents, ())
+
+
+@pytest.mark.parametrize("audit", [None, "a" * 64, "b" * 64])
+def test_structural_wrapper_preserves_audit_binding(monkeypatch, audit):
+    from signalforge.explorer import population_cohort as cohort
+
+    calls = []
+
+    def verify(*args, **kwargs):
+        calls.append((args, kwargs))
+        return "FICTIONAL_POPULATION_T1_INTERNAL_V1"
+
+    monkeypatch.setattr(cohort, "_verify_v2_structure", verify)
+    validator = object()
+    blobs = {
+        "scenario-result.json": b"result",
+        "source-quality.json": b"source",
+        "strict-reference.json": b"strict",
+    }
+    cohort._structural(blobs, validator, historical_audit_sha256=audit)
+    assert calls == [(
+        (b"result", b"source", b"strict"),
+        {"science_scope": "SCENARIO_V2_IS",
+         "historical_audit_sha256": audit, "_population": validator},
+    )]
+
+
+def test_structural_wrapper_does_not_suppress_verifier_failure(monkeypatch):
+    from signalforge.explorer import population_cohort as cohort
+
+    def deny(*args, **kwargs):
+        raise AdapterUnavailable()
+
+    monkeypatch.setattr(cohort, "_verify_v2_structure", deny)
+    with pytest.raises(AdapterUnavailable):
+        cohort._structural(
+            {"scenario-result.json": b"", "source-quality.json": b"",
+             "strict-reference.json": b""},
+            object(), historical_audit_sha256="a" * 64,
+        )
