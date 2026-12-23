@@ -179,3 +179,129 @@ def test_required_original_parent_coverage_rejects_omissions(omitted):
             windows,
         )
     _require_original_parent_coverage(parents, ())
+
+
+@pytest.mark.parametrize("audit", [None, "a" * 64, "b" * 64])
+def test_structural_wrapper_preserves_audit_binding(monkeypatch, audit):
+    from signalforge.explorer import population_cohort as cohort
+
+    calls = []
+
+    def verify(*args, **kwargs):
+        calls.append((args, kwargs))
+        return "FICTIONAL_POPULATION_T1_INTERNAL_V1"
+
+    monkeypatch.setattr(cohort, "_verify_v2_structure", verify)
+    validator = object()
+    blobs = {
+        "scenario-result.json": b"result",
+        "source-quality.json": b"source",
+        "strict-reference.json": b"strict",
+    }
+    cohort._structural(blobs, validator, historical_audit_sha256=audit)
+    assert calls == [(
+        (b"result", b"source", b"strict"),
+        {"science_scope": "SCENARIO_V2_IS",
+         "historical_audit_sha256": audit, "_population": validator},
+    )]
+
+
+def test_structural_wrapper_does_not_suppress_verifier_failure(monkeypatch):
+    from signalforge.explorer import population_cohort as cohort
+
+    def deny(*args, **kwargs):
+        raise AdapterUnavailable()
+
+    monkeypatch.setattr(cohort, "_verify_v2_structure", deny)
+    with pytest.raises(AdapterUnavailable):
+        cohort._structural(
+            {"scenario-result.json": b"", "source-quality.json": b"",
+             "strict-reference.json": b""},
+            object(), historical_audit_sha256="a" * 64,
+        )
+
+
+@pytest.mark.parametrize("authentic", [True, False])
+def test_cohort_routes_checked_audit_to_both_passes(monkeypatch, authentic):
+    """Exercise the actual caller with invented lane metadata and stubbed IO."""
+    from types import SimpleNamespace as NS
+
+    from signalforge.explorer import population_cohort as c
+    from signalforge.explorer.population_canonical import OpaqueNumber
+
+    raw = _pins()
+    if not authentic:
+        raw.update(schema_id="sf367-population-fictional-pins-v1",
+                   classification="FICTIONAL", anchor_case=None, source_key=None,
+                   study_provenance_sha256=None, manifest_sha256=None)
+    pins = PopulationPins.model_validate(raw)
+    audit = "d" * 64
+    start = "2025-10-31T00:00:00+00:00"
+    split = "2026-07-01T00:00:00+00:00"
+    finish = c.saved_evidence.OOS_END.isoformat()
+    lanes = tuple(NS(name=str(i), policy=p.path, profile=p.profile,
+                     components=NS(scenario_result=NS(sha256=p.result_sha256),
+                                   actionable_decisions=NS(sha256=p.oracle_sha256)),
+                     records=NS(model_dump=lambda: {}))
+                  for i, p in enumerate(pins.lanes))
+    scope = NS(sets=lanes, source_binding=NS(independent_audit_sha256=audit),
+               model_dump=lambda **kw: {}, is_start=start, is_end=split,
+               disclosure=NS(lanes=tuple(NS(policy=p.path, profile=p.profile, fields=())
+                                         for p in pins.lanes)))
+    calls = []
+    progress = []
+    monkeypatch.setattr(c, "_validate", lambda rows: None)
+    monkeypatch.setattr(c, "_digest", lambda rows: pins.inventory_sha256)
+    # Distinguish the initial selection digest from subsequent custody digests.
+    digests = iter([pins.selection_sha256] + ["c" * 64] * 4)
+    monkeypatch.setattr(c, "digest", lambda value: next(digests))
+    monkeypatch.setattr(c.saved_evidence, "check_anchors", lambda s: calls.append("anchors"))
+
+    def authenticate(s, lane, reader, used):
+        for values in used:
+            values.update((lane.name + "a", lane.name + "b"))
+        return {"scenario-result.json": lane.name, "actionable-decisions.json": "oracle"}
+
+    monkeypatch.setattr(c.saved_evidence, "authenticate_lane", authenticate)
+
+    class Validator:
+        economic_phase = False
+
+        def __init__(self, *args):
+            pass
+
+        def decode(self, value):
+            if value == "oracle":
+                return {"expected_5m_decisions": OpaqueNumber("int", b'"0"')}
+            lane = lanes[int(value)]
+            assumptions = (c.ScenarioAssumptionSet.btc_ohlc_path_v1()
+                           if lane.policy == "BTC_OHLC_PATH_V1"
+                           else c.ScenarioAssumptionSet.btc_olhc_path_v1())
+            fills = (c.HistoricalExecutionAssumptionProfile.reference_raw()
+                     if lane.profile == "REFERENCE_RAW"
+                     else c.HistoricalExecutionAssumptionProfile.adverse_raw())
+            return {"manifest": {
+                "strategy": {"synthetic_fixture_identity":
+                             None if authentic else "synthetic-test"},
+                "session_and_window": {"is_start": start, "oos_start": split,
+                                       "measured_end": finish},
+                "assumptions": {**assumptions.mapping(),
+                                "semantic_hash": assumptions.semantic_hash},
+                "fills": fills.semantic_mapping(),
+            }, "result": {"scenario_run_id": pins.lanes[int(value)].run_id, "outcomes": []}}
+
+    monkeypatch.setattr(c, "_IntegratedScope", Validator)
+    monkeypatch.setattr(c, "validate_shapes", lambda e: None)
+    monkeypatch.setattr(c, "canonical_bytes", lambda v: b"configuration")
+    monkeypatch.setattr("signalforge.config.identity.canonical_config_json",
+                        lambda v: "configuration")
+    monkeypatch.setattr(c.saved_evidence, "_common_identity", lambda *args: ("same", set()))
+    monkeypatch.setattr(c.saved_evidence, "_retain_is", lambda *args: {"outcomes": []})
+    monkeypatch.setattr(c, "cross_lane_decision_causes", lambda *args, **kw: {})
+    monkeypatch.setattr(c, "_structural", lambda raw, validator, **kw: calls.append(
+        (validator.economic_phase, kw["historical_audit_sha256"])))
+    c.prepare_cohort(scope, None, pins, (), maximum_component_bytes=32,
+                     check=lambda: None, progress=lambda *args: progress.append(args))
+    expected = audit if authentic else None
+    assert calls == ["anchors"] + [(False, expected)] * 4 + [(True, expected)] * 4
+    assert progress[-1] == ("IS_NUMERICAL_VALIDATION", 4, 4)
