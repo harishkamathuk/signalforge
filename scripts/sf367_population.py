@@ -33,6 +33,7 @@ def main():
         print("SF367_STOPPED diagnostic_initialisation_failed", flush=True)
         return 1
     engine = None
+    interrupted_failure = None
     status, code, error = "STOPPED", 1, None
     try:
         log.stage("CLEAN_TREE_CHECK")
@@ -45,6 +46,7 @@ def main():
         from signalforge.explorer.artifact import ArtifactStore, digest, encoded, read_private
         from signalforge.explorer.chart_import import admitted_chart, registered_receipt
         from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
+        from signalforge.explorer.diagnostics import Category, OperationalFailure
         from signalforge.explorer.population import (
             check_population_revocation,
             prepare_authentic_population,
@@ -55,6 +57,8 @@ def main():
         from signalforge.explorer.scope import strict_json
         from signalforge.persistence.research_inventory import _digest, _load
         from signalforge.persistence.research_provenance import StudyProvenance
+
+        interrupted_failure = (OperationalFailure, Category.INTERRUPTED)
 
         grant_bytes = f"{AUTHORITY}\n{revision}\n".encode()
 
@@ -205,7 +209,12 @@ def main():
     except KeyboardInterrupt as exc:
         status, code, error = "INTERRUPTED", 2, exc
     except Exception as exc:
-        status, code, error = "STOPPED", 1, exc
+        if (interrupted_failure is not None
+                and isinstance(exc, interrupted_failure[0])
+                and exc.category == interrupted_failure[1]):
+            status, code, error = "INTERRUPTED", 2, exc
+        else:
+            status, code, error = "STOPPED", 1, exc
     finally:
         try:
             if engine is not None:

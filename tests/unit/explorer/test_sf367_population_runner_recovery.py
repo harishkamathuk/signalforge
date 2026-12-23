@@ -488,3 +488,41 @@ def test_uncertain_commit_recovery_required_reports_stopped(dispatch):
     assert (status, code) == ("STOPPED", 1)
     assert isinstance(error, population.PopulationRecoveryRequired)
     assert dispatch["engine"].disposed
+
+
+def test_operational_interrupted_in_prepare_reports_interrupted(harness, monkeypatch, tmp_path):
+    """Ctrl+C translated by trusted_local_resources to OperationalFailure(INTERRUPTED) exits 2."""
+    from signalforge.explorer.diagnostics import Category, OperationalFailure
+
+    state = _prepare_existing_fixture(harness, monkeypatch, tmp_path)
+
+    def interrupt_prepare(*args, **kwargs):
+        raise OperationalFailure(Category.INTERRUPTED)
+
+    monkeypatch.setattr(population, "prepare_authentic_population", interrupt_prepare)
+    assert run("prepare") == 2
+    status, code, error = terminal()
+    assert (status, code) == ("INTERRUPTED", 2)
+    assert isinstance(error, OperationalFailure)
+    assert error.category == Category.INTERRUPTED
+    assert state["engine"].disposed
+
+
+def test_non_interrupt_operational_failure_in_prepare_reports_stopped(
+    harness, monkeypatch, tmp_path,
+):
+    """Non-interrupt OperationalFailure (e.g., RESOURCE_EXHAUSTED) still reports STOPPED/1."""
+    from signalforge.explorer.diagnostics import Category, OperationalFailure
+
+    state = _prepare_existing_fixture(harness, monkeypatch, tmp_path)
+
+    def fail_prepare(*args, **kwargs):
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
+
+    monkeypatch.setattr(population, "prepare_authentic_population", fail_prepare)
+    assert run("prepare") == 1
+    status, code, error = terminal()
+    assert (status, code) == ("STOPPED", 1)
+    assert isinstance(error, OperationalFailure)
+    assert error.category == Category.RESOURCE_EXHAUSTED
+    assert state["engine"].disposed

@@ -301,18 +301,21 @@ def prepare_cohort(
             is_start=utc(scope.is_start),
             oos_start=utc(scope.is_end),
         )
+        # Index outcomes by opportunity_id per lane, failing closed on duplicates.
+        outcomes_by_id: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+        for lane_key, envelope in envelopes.items():
+            lane_index: dict[str, dict[str, Any]] = {}
+            for row in envelope["result"]["outcomes"]:
+                oid_key = row["opportunity_id"]
+                if oid_key in lane_index:
+                    raise AdapterUnavailable()
+                lane_index[oid_key] = row
+            outcomes_by_id[lane_key] = lane_index
         # Reconcile the immutable admitted categorical inventory without prices/R.
         progress("INVENTORY_RECONCILIATION", 0, len(rows))
         for index, (stamp, path, profile, category) in enumerate(rows, 1):
             membership, oid = ledger[stamp][path, profile]
-            outcome = next(
-                (
-                    r
-                    for r in envelopes[path, profile]["result"]["outcomes"]
-                    if r["opportunity_id"] == oid
-                ),
-                None,
-            )
+            outcome = outcomes_by_id[path, profile].get(oid) if oid is not None else None
             actual = (
                 "BLOCKED" if membership == "BLOCKED" else _category(outcome, scopes[path, profile])
             )
@@ -334,7 +337,7 @@ def prepare_cohort(
                 blobs[lane.name], validator,
                 historical_audit_sha256=historical_audit_sha256,
             )
-            by_id = {r["opportunity_id"]: r for r in envelopes[key]["result"]["outcomes"]}
+            by_id = outcomes_by_id[key]
             outcomes = retained[key]["outcomes"]
             if not isinstance(outcomes, list):
                 raise AdapterUnavailable()
