@@ -29,6 +29,9 @@ class Log:
     def emit(self, event, **fields):
         self.emitted.append(event)
 
+    def progress(self, stage, done, total):
+        pass
+
     def gate_passed(self):
         self.gates += 1
 
@@ -150,3 +153,100 @@ def test_diagnostic_finalisation_failure_is_nonzero_and_reported(harness, monkey
     monkeypatch.setattr(runner, "RunLog", BrokenFinish)
     assert runner.main() == 1
     assert "diagnostic_finalisation_failed" in capsys.readouterr().out
+
+
+class FakeEngine:
+    def __init__(self):
+        self.disposed = False
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def dispose(self):
+        self.disposed = True
+
+
+@pytest.fixture
+def dispatch(harness, monkeypatch):
+    """Runner with the database-facing collaborators replaced by recording fakes."""
+    import sqlalchemy as sa
+
+    from signalforge.explorer import chart_import
+    from signalforge.persistence import research_inventory, research_provenance
+
+    state = {"existing": object(), "calls": [], "publish_error": None}
+    engine = FakeEngine()
+
+    def publish(eng, store, sid, **kwargs):
+        state["calls"].append(("publish", kwargs["reconcile_only"]))
+        if state["publish_error"] is not None:
+            raise state["publish_error"]
+
+    def prepare(*args, **kwargs):
+        state["calls"].append(("prepare",))
+
+    monkeypatch.setattr(population, "check_population_revocation", lambda store: None)
+    monkeypatch.setattr(population, "publish_population", publish)
+    monkeypatch.setattr(population, "prepare_authentic_population", prepare)
+    monkeypatch.setattr(
+        population, "registered_population", lambda *a: (None, state["existing"]),
+    )
+    monkeypatch.setattr(sa, "create_engine", lambda *a, **k: engine)
+    monkeypatch.setattr(chart_import, "admitted_chart", lambda *a: ("study", None, None))
+    monkeypatch.setattr(research_inventory, "_load", lambda *a: ([], None, "qual", b"{}"))
+    monkeypatch.setattr(
+        research_provenance.StudyProvenance, "model_validate_json", lambda raw: object(),
+    )
+    monkeypatch.setenv("SF367_DATABASE_URL", "postgresql+psycopg://u:p@localhost/d")
+    state["engine"] = engine
+    return state
+
+
+def run(mode):
+    sys.argv = ["sf367_population", mode]
+    return runner.main()
+
+
+def test_prepare_with_existing_registration_does_not_prepare(dispatch):
+    assert run("prepare") == 0
+    assert terminal()[:2] == ("ALREADY_REGISTERED", 0)
+    assert dispatch["calls"] == []
+    assert dispatch["engine"].disposed
+
+
+@pytest.mark.parametrize("mode", ["publish", "reconcile"])
+def test_publish_and_reconcile_require_registration(dispatch, mode):
+    dispatch["existing"] = None
+    assert run(mode) == 1
+    status, code, error = terminal()
+    assert (status, code) == ("STOPPED", 1)
+    assert error is not None
+    assert dispatch["calls"] == []
+    assert dispatch["engine"].disposed
+
+
+@pytest.mark.parametrize("mode,reconcile_only,status", [
+    ("publish", False, "PUBLICATION_COMPLETED"),
+    ("reconcile", True, "RECONCILED"),
+])
+def test_publish_and_reconcile_dispatch(dispatch, mode, reconcile_only, status):
+    assert run(mode) == 0
+    assert terminal()[:2] == (status, 0)
+    assert dispatch["calls"] == [("publish", reconcile_only)]
+    assert dispatch["engine"].disposed
+
+
+@pytest.mark.parametrize("mode", ["publish", "reconcile"])
+def test_interrupted_publication_is_not_completion(dispatch, mode):
+    dispatch["publish_error"] = KeyboardInterrupt()
+    assert run(mode) == 2
+    status, code, error = terminal()
+    assert (status, code) == ("INTERRUPTED", 2)
+    assert isinstance(error, KeyboardInterrupt)
+    assert dispatch["engine"].disposed
