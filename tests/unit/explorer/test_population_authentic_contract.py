@@ -227,6 +227,7 @@ def test_cohort_routes_checked_audit_to_both_passes(monkeypatch, authentic):
     from types import SimpleNamespace as NS
 
     from signalforge.explorer import population_cohort as c
+    from signalforge.explorer.population_canonical import OpaqueNumber
 
     raw = _pins()
     if not authentic:
@@ -271,7 +272,7 @@ def test_cohort_routes_checked_audit_to_both_passes(monkeypatch, authentic):
 
         def decode(self, value):
             if value == "oracle":
-                return {"expected_5m_decisions": c.decode_test_number}
+                return {"expected_5m_decisions": OpaqueNumber("int", b'"0"')}
             lane = lanes[int(value)]
             assumptions = (c.ScenarioAssumptionSet.btc_ohlc_path_v1()
                            if lane.policy == "BTC_OHLC_PATH_V1"
@@ -289,11 +290,6 @@ def test_cohort_routes_checked_audit_to_both_passes(monkeypatch, authentic):
                 "fills": fills.semantic_mapping(),
             }, "result": {"scenario_run_id": pins.lanes[int(value)].run_id, "outcomes": []}}
 
-    from signalforge.explorer.population_canonical import decode
-
-    monkeypatch.setattr(c, "decode_test_number",
-                        decode(b'["int","0"]', maximum_bytes=32, check=lambda: None),
-                        raising=False)
     monkeypatch.setattr(c, "_IntegratedScope", Validator)
     monkeypatch.setattr(c, "validate_shapes", lambda e: None)
     monkeypatch.setattr(c, "canonical_bytes", lambda v: b"configuration")
