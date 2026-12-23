@@ -39,6 +39,7 @@ def prepare_parents(
     allow_volume: bool,
     windows: tuple[tuple[str, str], ...] | None = None,
     resource_check: Callable[[], None] | None = None,
+    progress: Callable[[str, int, int], None] = lambda stage, done, total: None,
 ) -> tuple[tuple[Candle, ...], dict[str, object]]:
     """Admit each complete IS intersection through the existing sealed reader.
 
@@ -54,7 +55,8 @@ def prepare_parents(
     previous = None
     candles: list[Candle] = []
     lineage: list[dict[str, object]] = []
-    for parent in parents:
+    progress("PARENT_PREPARATION", 0, len(parents))
+    for index, parent in enumerate(parents, 1):
         binding = parent.binding
         binding.validate()
         pins = (
@@ -105,6 +107,7 @@ def prepare_parents(
             }
         )
         previous = right
+        progress("PARENT_PREPARATION", index, len(parents))
     check()
     proof: dict[str, object] = {
         "schema": "sf367-population-parent-set-v1",
