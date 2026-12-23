@@ -10,6 +10,7 @@ from sqlalchemy.engine import Connection
 from signalforge.explorer.artifact import (
     MAX_RECEIPT,
     ArtifactStore,
+    QualificationStatus,
     Receipt,
     Registration,
     digest,
@@ -113,6 +114,102 @@ def projection_for_key(
     selection = RepresentativeSelection.model_validate(receipt.provenance["selection"])
     return (registered_projection(store, case, identity, representative=True)
             if key == selection.selected_decision_end else None)
+
+
+def _snapshot_case_digests(
+    store: ArtifactStore, case: str,
+) -> tuple[str, str, str, str, str]:
+    """Capture immutable file digests for registration, status, receipt and view."""
+    key = store._key(case)
+    reg_raw = read_private(store.root / "registrations" / (key + ".json"), 4096)
+    reg = Registration.model_validate(metadata(reg_raw))
+    status_raw = read_private(store.root / "status" / (key + ".json"), 4096)
+    obj = private_dir(store.root / "objects" / reg.object_key)
+    receipt_raw = read_private(obj / "receipt.json", MAX_RECEIPT)
+    view_raw = read_private(obj / "view.json", 256 * 1024)
+    receipt_sha = digest(receipt_raw)
+    view_sha = digest(view_raw)
+    if receipt_sha != reg.receipt_sha256 or view_sha != reg.payload_sha256:
+        raise AdapterUnavailable()
+    return (reg.object_key, digest(reg_raw), digest(status_raw), receipt_sha, view_sha)
+
+
+def _verify_case_digests(
+    store: ArtifactStore, case: str, expected: tuple[str, str, str, str, str],
+) -> None:
+    """Verify live registration, status, receipt and underlying view bytes match."""
+    object_key, reg_sha, status_sha, receipt_sha, view_sha = expected
+    key = store._key(case)
+    reg_raw = read_private(store.root / "registrations" / (key + ".json"), 4096)
+    if digest(reg_raw) != reg_sha:
+        raise AdapterUnavailable()
+    status_raw = read_private(store.root / "status" / (key + ".json"), 4096)
+    if digest(status_raw) != status_sha:
+        raise AdapterUnavailable()
+    obj = private_dir(store.root / "objects" / object_key)
+    if (digest(read_private(obj / "receipt.json", MAX_RECEIPT)) != receipt_sha
+            or digest(read_private(obj / "view.json", 256 * 1024)) != view_sha):
+        raise AdapterUnavailable()
+
+
+class AnchorLookup:
+    """Operation-local authenticated anchor and optional representative lookup.
+
+    Authenticates the anchor (and optional representative) once at operation
+    entry, then verifies live authority, revocation, qualification, and exact
+    registration/status/receipt/view digests on every decision before returning
+    None for non-matching keys or running live projection_for_key for matching
+    keys. Never persisted across operations.
+    """
+
+    def __init__(
+        self, store: ArtifactStore, case: str, identity: StudyProvenance,
+    ) -> None:
+        self._store = store
+        self._case = case
+        self._identity = identity
+        # Capture file digests before full authentication and re-verify after,
+        # binding the authenticated decision_end to the exact same snapshot.
+        self._original_snapshot = _snapshot_case_digests(store, case)
+        original = registered_projection(store, case, identity)
+        _verify_case_digests(store, case, self._original_snapshot)
+        self._original_key = str(original["decision_end"])
+        self._extra_case = representative_case(store, case)
+        self._extra_reg_path = store.root / "registrations" / (self._extra_case + ".json")
+        self._extra_exists = os.path.lexists(self._extra_reg_path)
+        self._extra_key: str | None = None
+        self._extra_snapshot: tuple[str, str, str, str, str] | None = None
+        if self._extra_exists:
+            self._extra_snapshot = _snapshot_case_digests(store, self._extra_case)
+            rep = registered_projection(store, case, identity, representative=True)
+            _verify_case_digests(store, self._extra_case, self._extra_snapshot)
+            self._extra_key = str(rep["decision_end"])
+
+    def lookup(self, key: str) -> dict[str, Any] | None:
+        """Verify live anchor/representative integrity and resolve key."""
+        if (authority_identity(self._store, self._case)
+                != self._identity.status_authority_sha256):
+            raise AdapterUnavailable()
+        if (os.path.lexists(self._store.root / "projection.revoked")
+                or os.path.lexists(self._store.root / "view.revoked")):
+            raise AdapterUnavailable()
+        qstatus = QualificationStatus.model_validate(metadata(read_private(
+            self._store.root / "qualifications" / (self._identity.qualification_id + ".json"),
+            4096,
+        )))
+        if (qstatus.qualification_sha256 != self._identity.qualification_id
+                or qstatus.state != "VALID"):
+            raise AdapterUnavailable()
+        _verify_case_digests(self._store, self._case, self._original_snapshot)
+        if os.path.lexists(self._extra_reg_path) != self._extra_exists:
+            raise AdapterUnavailable()
+        if self._extra_exists:
+            if self._extra_snapshot is None:
+                raise AdapterUnavailable()
+            _verify_case_digests(self._store, self._extra_case, self._extra_snapshot)
+        if key == self._original_key or (self._extra_exists and key == self._extra_key):
+            return projection_for_key(self._store, self._case, self._identity, key)
+        return None
 
 
 def registered_projection(

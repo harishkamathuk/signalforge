@@ -411,7 +411,15 @@ def test_sf424_register_population_no_consecutive_duplicate_guard(monkeypatch, t
     monkeypatch.setattr(
         population.StudyProvenance, "model_validate_json", lambda raw: object(),
     )
-    monkeypatch.setattr(population, "projection_for_key", lambda *a, **k: None)
+    class _NoopAnchorLookup:
+        def __init__(self, *a: object, **k: object) -> None:
+            pass
+
+        def lookup(self, _key: str) -> None:
+            return None
+
+    monkeypatch.setattr(population, "AnchorLookup", _NoopAnchorLookup)
+    monkeypatch.setattr(population, "_write_entries_index", lambda *a, **k: None)
     monkeypatch.setattr(
         population, "read_chart",
         lambda *a, **k: {"status": "UNAVAILABLE", "reason_code": "UNSUPPORTED"},
@@ -542,7 +550,15 @@ def test_sf424_prepare_population_actual_callback_wiring_deduplicates_guard(monk
     )
     monkeypatch.setattr(population, "_check_parent_projection", lambda *a, **k: None)
     monkeypatch.setattr(population, "population_pins_payload", lambda p: {"stub": h})
-    monkeypatch.setattr(population, "projection_for_key", lambda *a, **k: None)
+    class _NoopAnchorLookup:
+        def __init__(self, *a: object, **k: object) -> None:
+            pass
+
+        def lookup(self, _key: str) -> None:
+            return None
+
+    monkeypatch.setattr(population, "AnchorLookup", _NoopAnchorLookup)
+    monkeypatch.setattr(population, "_write_entries_index", lambda *a, **k: None)
     monkeypatch.setattr(
         population, "read_chart",
         lambda *a, **k: {"status": "UNAVAILABLE", "reason_code": "UNSUPPORTED"},
