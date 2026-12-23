@@ -189,10 +189,13 @@ def prepare_cohort(
     retained: dict[LaneKey, dict[str, object]] = {}
     try:
         # Custody for every lane finishes before parsing/economic checks on any.
+        # Full authority/inventory guard runs at both lane entry and lane exit;
+        # per-chunk checks inside reader enforce live authority and resources.
         progress("LANE_CUSTODY", 0, len(scope.sets))
         for index, lane in enumerate(scope.sets, 1):
             check()
             blobs[lane.name] = saved_evidence.authenticate_lane(scope, lane, reader, used)
+            check()
             progress("LANE_CUSTODY", index, len(scope.sets))
         if len(blobs) != 4 or any(len(v) != 8 for v in used):
             raise AdapterUnavailable()

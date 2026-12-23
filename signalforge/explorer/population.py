@@ -4,6 +4,7 @@ Existing immutable artifact, qualification lock and chart tables are reused.
 Authentic populations and the proposed scientific verdict remain inoperative.
 """
 
+import hashlib
 import os
 import re
 import secrets
@@ -12,6 +13,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 
+import sqlalchemy as sa
 from pydantic import Field, model_validator
 from sqlalchemy.engine import Connection, Engine
 
@@ -28,8 +30,8 @@ from signalforge.explorer.artifact import (
     write_new,
 )
 from signalforge.explorer.chart_import import (
+    AnchorLookup,
     current_qualification,
-    projection_for_key,
     registered_receipt,
 )
 from signalforge.explorer.contracts import AdapterUnavailable, Candle, Lanes, StrictModel
@@ -63,10 +65,47 @@ from signalforge.persistence.research_chart import (
     read_chart,
 )
 from signalforge.persistence.research_inventory import Projection, _digest, _load
-from signalforge.persistence.research_provenance import StudyProvenance
+from signalforge.persistence.research_provenance import StudyProvenance, parse_provenance
 
 SCHEMA = "sf367-population-chart-fixture-v1"
 AUTHENTIC_SCHEMA = "sf367-population-chart-authentic-v1"
+MAX_ENTRIES_INDEX = 4 * 1024 * 1024
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+_EntriesCache = dict[str, tuple[bytes, tuple[str, ...], dict[str, str]]]
+_StatSig = tuple[int, int, int, int, int]
+_VerifiedResolved = dict[str, tuple[_StatSig, _StatSig]]
+
+_LIVE_DB_GUARD_SQL = sa.text("""
+SELECT
+    s.qualification_id,
+    s.projection_sha256,
+    s.decision_count,
+    s.classification,
+    s.provenance,
+    s.provenance_sha256,
+    q.valid,
+    (SELECT count(*) FROM research_decisions d WHERE d.study_id = s.study_id)
+        AS actual_decisions,
+    (SELECT count(*) FROM research_outcomes o WHERE o.study_id = s.study_id)
+        AS actual_outcomes,
+    (SELECT count(*) FROM research_studies s2
+     WHERE s2.qualification_id = s.qualification_id
+       AND s2.classification = 'AUTHENTIC')
+        AS authentic_study_count,
+    (SELECT encode(sha256(convert_to(
+        coalesce(string_agg(
+            to_char(o.decision_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US+00:00')
+            || '|' || o.path || '|' || o.profile || '|' || o.category,
+            chr(10) ORDER BY o.decision_end, o.path COLLATE "C", o.profile COLLATE "C"
+        ), ''),
+        'UTF8'
+    )), 'hex') FROM research_outcomes o WHERE o.study_id = s.study_id)
+        AS outcomes_sha256
+FROM research_studies s
+JOIN research_qualifications q ON q.qualification_id = s.qualification_id
+WHERE s.study_id = :study_id
+""")
 
 
 def artifact_schema(pins: PopulationPins) -> str:
@@ -230,6 +269,199 @@ def check_population_revocation(store: ArtifactStore) -> None:
         raise AdapterUnavailable()
 
 
+def _entries_index_path(store: ArtifactStore, root_case: str) -> Path:
+    return store.root / "registrations" / (store._key(root_case) + ".entries.json")
+
+
+def _write_entries_index(
+    store: ArtifactStore,
+    root_case: str,
+    entries: list[list[str]],
+    expected_sha256: str,
+) -> None:
+    """Persist the manifest-pinned entries index durably before committing MANIFEST."""
+    raw = encoded(entries)
+    if digest(raw) != expected_sha256:
+        raise AdapterUnavailable()
+    if len(raw) > MAX_ENTRIES_INDEX:
+        raise OperationalFailure(Category.RESOURCE_EXHAUSTED)
+    path = _entries_index_path(store, root_case)
+    if os.path.lexists(path):
+        if read_private(path, MAX_ENTRIES_INDEX) != raw:
+            raise AdapterUnavailable()
+    else:
+        write_new(path, raw)
+        sync_dir(path.parent)
+
+
+def _load_entries_index(
+    store: ArtifactStore,
+    root_case: str,
+    expected_sha256: str,
+    expected_keys: list[str],
+    entries_cache: _EntriesCache | None = None,
+) -> dict[str, str]:
+    """Authenticate the manifest-pinned entries index live from disk."""
+    path = _entries_index_path(store, root_case)
+    if not os.path.lexists(path):
+        raise AdapterUnavailable()
+    raw = read_private(path, MAX_ENTRIES_INDEX)
+    if digest(raw) != expected_sha256:
+        raise AdapterUnavailable()
+    keys_tuple = tuple(expected_keys)
+    if entries_cache is not None:
+        cached = entries_cache.get(expected_sha256)
+        if cached is not None and cached[0] == raw and cached[1] == keys_tuple:
+            return cached[2]
+    parsed = metadata(raw)
+    if not isinstance(parsed, list) or encoded(parsed) != raw:
+        raise AdapterUnavailable()
+    entries_map: dict[str, str] = {}
+    parsed_keys: list[str] = []
+    for item in parsed:
+        if (
+            not isinstance(item, list)
+            or len(item) != 2
+            or not isinstance(item[0], str)
+            or not isinstance(item[1], str)
+            or _HEX64_RE.fullmatch(item[1]) is None
+            or item[0] in entries_map
+        ):
+            raise AdapterUnavailable()
+        parsed_keys.append(item[0])
+        entries_map[item[0]] = item[1]
+    if parsed_keys != expected_keys:
+        raise AdapterUnavailable()
+    if entries_cache is not None:
+        entries_cache[expected_sha256] = (raw, keys_tuple, entries_map)
+    return entries_map
+
+
+def _rows_sql_sha256(rows: Projection) -> str:
+    """Compute the exact SHA-256 matching PostgreSQL's _LIVE_DB_GUARD_SQL aggregation."""
+    body = "\n".join(
+        f"{utc(stamp).strftime('%Y-%m-%dT%H:%M:%S.%f+00:00')}|{path}|{profile}|{category}"
+        for stamp, path, profile, category in rows
+    )
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _live_guard(connection: Connection, store: ArtifactStore, pins: PopulationPins) -> None:
+    """Verify live authority, qualification, anchor integrity and revocation without table scan.
+
+    Used on per-1 MiB custody chunks while full _guard brackets lane entry,
+    lane exit, and registration.
+    """
+    current_qualification(connection, pins.study_id, pins.qualification_id)
+    if pins.classification == "AUTHENTIC":
+        if (
+            pins.anchor_case is None
+            or pins.authority_sha256 != authority_identity(store, pins.anchor_case)
+        ):
+            raise AdapterUnavailable()
+        require_current_qualification(store, pins.anchor_case, pins.qualification_id)
+    else:
+        if (
+            pins.anchor_case is not None
+            or pins.authority_sha256
+            != fictional_authority_identity(store, pins.study_id, pins.qualification_id)
+        ):
+            raise AdapterUnavailable()
+        path = store.root / "qualifications" / (pins.qualification_id + ".json")
+        if os.path.lexists(path):
+            state = QualificationStatus.model_validate(metadata(read_private(path, 4096)))
+            if state.qualification_sha256 != pins.qualification_id or state.state != "VALID":
+                raise AdapterUnavailable()
+    check_population_revocation(store)
+
+
+def _live_db_guard(
+    connection: Connection,
+    store: ArtifactStore,
+    pins: PopulationPins,
+    *,
+    expected_rows: Projection,
+    expected_outcomes_sha256: str | None = None,
+    expected_provenance_raw: str | None = None,
+) -> None:
+    """Verify live DB inventory, qualification and store authority in one SQL snapshot.
+
+    On PostgreSQL, computes a single-statement cryptographic SHA-256 over all
+    research_outcomes rows alongside decision/outcome counts and study/qualification
+    metadata, detecting any same-cardinality in-place mutation of unrelated rows
+    without transferring all rows to Python. Falls back to full _guard on
+    non-PostgreSQL connections.
+    """
+    if getattr(getattr(connection, "dialect", None), "name", None) != "postgresql":
+        rows = _guard(connection, store, pins)
+        if rows != expected_rows:
+            raise AdapterUnavailable()
+        return
+    outcomes_sha = (
+        expected_outcomes_sha256
+        if expected_outcomes_sha256 is not None
+        else _rows_sql_sha256(expected_rows)
+    )
+    expected_decision_count = len({r[0] for r in expected_rows})
+    expected_outcome_count = len(expected_rows)
+    row = connection.execute(_LIVE_DB_GUARD_SQL, {"study_id": pins.study_id}).one_or_none()
+    if (
+        row is None
+        or row.valid is not True
+        or row.qualification_id != pins.qualification_id
+        or row.projection_sha256 != pins.inventory_sha256
+        or row.decision_count != expected_decision_count
+        or row.actual_decisions != expected_decision_count
+        or row.actual_outcomes != expected_outcome_count
+        or row.outcomes_sha256 != outcomes_sha
+        or row.classification != pins.classification
+    ):
+        raise AdapterUnavailable()
+    if pins.classification == "AUTHENTIC":
+        if (
+            row.provenance is None
+            or row.provenance_sha256 is None
+            or pins.anchor_case is None
+            or row.authentic_study_count != 1
+        ):
+            raise AdapterUnavailable()
+        if expected_provenance_raw is not None:
+            if (
+                row.provenance != expected_provenance_raw
+                or row.provenance_sha256 != digest(expected_provenance_raw.encode())
+            ):
+                raise AdapterUnavailable()
+        else:
+            identity = parse_provenance(row.provenance, row.provenance_sha256)
+            if (
+                identity.study_id() != pins.study_id
+                or identity.qualification_id != pins.qualification_id
+                or tuple(identity.lanes) != pins.lanes
+                or pins.study_provenance_sha256 != digest(identity.canonical().encode())
+                or pins.source_key != source_key_for_authentic(identity)
+                or pins.authority_sha256 != identity.status_authority_sha256
+            ):
+                raise AdapterUnavailable()
+        if pins.authority_sha256 != authority_identity(store, pins.anchor_case):
+            raise AdapterUnavailable()
+        require_current_qualification(store, pins.anchor_case, pins.qualification_id)
+    else:
+        if (
+            row.provenance is not None
+            or row.provenance_sha256 is not None
+            or pins.anchor_case is not None
+            or pins.authority_sha256
+            != fictional_authority_identity(store, pins.study_id, pins.qualification_id)
+        ):
+            raise AdapterUnavailable()
+        path = store.root / "qualifications" / (pins.qualification_id + ".json")
+        if os.path.lexists(path):
+            state = QualificationStatus.model_validate(metadata(read_private(path, 4096)))
+            if state.qualification_sha256 != pins.qualification_id or state.state != "VALID":
+                raise AdapterUnavailable()
+    check_population_revocation(store)
+
+
 def _guard(connection: Connection, store: ArtifactStore, pins: PopulationPins) -> Projection:
     """Revalidate complete inventory, current qualification and mode-bound authority.
 
@@ -276,7 +508,14 @@ def _register(
     pins: PopulationPins,
     revision: str,
     parent_proof: dict[str, object],
+    *,
+    entries_index_sha256: str | None = None,
 ) -> str:
+    manifest_extra: dict[str, object] = {}
+    if artifact.kind == "MANIFEST":
+        manifest_extra["parent_proof"] = parent_proof
+        if entries_index_sha256 is not None:
+            manifest_extra["entries_index_sha256"] = entries_index_sha256
     receipt = Receipt.model_validate(
         {
             "schema": (
@@ -297,7 +536,7 @@ def _register(
             "provenance": {
                 "pins": population_pins_payload(pins),
                 "assurance": population_assurance(pins.classification),
-                **({"parent_proof": parent_proof} if artifact.kind == "MANIFEST" else {}),
+                **manifest_extra,
             },
         }
     )
@@ -359,6 +598,17 @@ def register_population(
             pins_digest = digest(encoded(population_pins_payload(pins)))
             _check_parent_projection(parent_proof, candles, scope, pins)
             by_decision = _index_rows_by_decision(rows)
+            expected_outcomes_sha = _rows_sql_sha256(rows)
+            anchor_lookup: AnchorLookup | None = None
+            provenance_raw: str | None = None
+            if pins.classification == "AUTHENTIC":
+                _, _, _, provenance_raw = _load(connection, pins.study_id)
+                if provenance_raw is None or pins.anchor_case is None:
+                    raise AdapterUnavailable()
+                anchor_lookup = AnchorLookup(
+                    store, pins.anchor_case, StudyProvenance.model_validate_json(provenance_raw),
+                )
+            entries_cache: _EntriesCache = {}
             entries = []
             total = len(cohort.causes)
             progress("DECISION_REGISTRATION", 0, total)
@@ -367,23 +617,23 @@ def register_population(
                 if pins.classification == "AUTHENTIC":
                     assert authentic_bulk_gate is not None
                     authentic_bulk_gate()
-                _guard(connection, store, pins)
+                _live_db_guard(
+                    connection, store, pins,
+                    expected_rows=rows,
+                    expected_outcomes_sha256=expected_outcomes_sha,
+                    expected_provenance_raw=provenance_raw,
+                )
                 previous, previous_record = registered_population(
                     store,
                     pins.study_id,
                     rows,
                     pins.qualification_id,
                     decision,
+                    entries_cache=entries_cache,
                 )
-                authentic_prior = None
-                if pins.classification == "AUTHENTIC":
-                    _, _, _, provenance = _load(connection, pins.study_id)
-                    if provenance is None or pins.anchor_case is None:
-                        raise AdapterUnavailable()
-                    authentic_prior = projection_for_key(
-                        store, pins.anchor_case,
-                        StudyProvenance.model_validate_json(provenance), decision,
-                    )
+                authentic_prior = (
+                    anchor_lookup.lookup(decision) if anchor_lookup is not None else None
+                )
                 prior = read_chart(
                     connection, pins.study_id, decision, rows, pins.classification,
                     previous if previous is not None else authentic_prior,
@@ -462,6 +712,7 @@ def register_population(
                 entries.append([decision, receipt_sha])
                 if index % 100 == 0 or index == total:
                     progress("DECISION_REGISTRATION", index, total)
+            entries_sha = digest(encoded(entries))
             manifest = PopulationArtifact.model_validate(
                 {
                     "schema": artifact_schema(pins),
@@ -469,7 +720,7 @@ def register_population(
                     "pins_sha256": pins_digest,
                     "inventory_sha256": pins.inventory_sha256,
                     "parent_set_sha256": parent_digest,
-                    "entries_sha256": digest(encoded(entries)),
+                    "entries_sha256": entries_sha,
                     "disposition": "REGISTERED_INVENTORY_COMPLETE",
                     "reason": "NONE",
                 }
@@ -480,7 +731,12 @@ def register_population(
                 authentic_bulk_gate()
             _guard(connection, store, pins)
             progress("MANIFEST_REGISTRATION", 0, 1)
-            _register(store, population_case(pins.study_id), manifest, pins, revision, parent_proof)
+            root_case = population_case(pins.study_id)
+            _write_entries_index(store, root_case, entries, entries_sha)
+            _register(
+                store, root_case, manifest, pins, revision, parent_proof,
+                entries_index_sha256=entries_sha,
+            )
             progress("MANIFEST_REGISTRATION", 1, 1)
     finally:
         cohort.clear()
@@ -666,6 +922,18 @@ def _prepare_population(
                         authentic_bulk_gate()
                     _guard(connection, store, pins)
 
+                def chunk_guard() -> None:
+                    # Per-1 MiB custody chunk guard: enforces live resources,
+                    # bulk authority, DB qualification, store authority, anchor
+                    # integrity and revocation without repeating full-table scans.
+                    # Full guard() brackets lane entry and lane exit.
+                    resource_check()
+                    check()
+                    if authentic:
+                        assert authentic_bulk_gate is not None
+                        authentic_bulk_gate()
+                    _live_guard(connection, store, pins)
+
                 rows = _guard(connection, store, pins)
                 _, existing = registered_population(
                     store, pins.study_id, rows, pins.qualification_id, None,
@@ -688,7 +956,7 @@ def _prepare_population(
                     )
                     guard()
                     progress("ORIGINAL_PROVENANCE", 1, 1)
-                reader = _saved_cohort_reader(scope, custody_root, budget, guard)
+                reader = _saved_cohort_reader(scope, custody_root, budget, chunk_guard)
                 cohort = prepare_cohort(
                     scope, reader, pins, rows,
                     maximum_component_bytes=limits.max_component_bytes,
@@ -822,12 +1090,48 @@ def prepare_authentic_population(
     )
 
 
+def _verify_child_artifact(
+    store: ArtifactStore,
+    study_id: str,
+    key: str,
+    manifest: PopulationArtifact,
+    receipt: Receipt,
+    pins: PopulationPins,
+    *,
+    expected_receipt_sha256: str | None = None,
+) -> tuple[PopulationArtifact, tuple[Any, Receipt, bytes]]:
+    """Authenticate one child decision artifact and its manifest bindings."""
+    case = population_case(study_id, key)
+    reg, child_receipt, reg_raw = registered_receipt(store, case)
+    if expected_receipt_sha256 is not None and reg.receipt_sha256 != expected_receipt_sha256:
+        raise AdapterUnavailable()
+    child = PopulationArtifact.model_validate_json(store.load(case))
+    if (
+        child_receipt.provenance != {
+            "pins": receipt.provenance["pins"],
+            "assurance": population_assurance(pins.classification),
+        }
+        or child_receipt.schema_id != receipt.schema_id
+        or child.schema_id != artifact_schema(pins)
+        or child.pins_sha256 != manifest.pins_sha256
+        or child.decision != key
+        or child.inventory_sha256 != manifest.inventory_sha256
+        or child.parent_set_sha256 != manifest.parent_set_sha256
+        or child.kind != "DECISION"
+    ):
+        raise AdapterUnavailable()
+    return child, (reg, child_receipt, reg_raw)
+
+
 def registered_population(
     store: ArtifactStore,
     study_id: str,
     rows: Projection,
     qualification_id: str,
     decision: str | None,
+    *,
+    verify_children: bool = True,
+    entries_cache: _EntriesCache | None = None,
 ) -> tuple[dict[str, Any] | None, PopulationArtifact | None]:
     """Reconstruct selected expected projection without any original evidence IO."""
     root = population_case(study_id)
@@ -872,33 +1176,49 @@ def registered_population(
         or pins.inventory_sha256 != _digest(rows)
         or manifest.kind != "MANIFEST"
         or manifest.pins_sha256 != digest(encoded(population_pins_payload(pins)))
+        or manifest.entries_sha256 is None
     ):
         raise AdapterUnavailable()
-    entries = []
+    expected_keys = sorted({r[0] for r in rows})
+    has_index = "entries_index_sha256" in receipt.provenance
+    entries_map: dict[str, str] | None = None
+    if has_index:
+        # New manifests pin an additive entries index; missing, corrupt or
+        # inconsistent index files must fail closed rather than fall back.
+        if receipt.provenance.get("entries_index_sha256") != manifest.entries_sha256:
+            raise AdapterUnavailable()
+        entries_map = _load_entries_index(
+            store, root, manifest.entries_sha256, expected_keys, entries_cache=entries_cache,
+        )
     selected = None
     selected_reg = None
-    for key in sorted({r[0] for r in rows}):
-        case = population_case(study_id, key)
-        reg, child_receipt, reg_raw = registered_receipt(store, case)
-        child = PopulationArtifact.model_validate_json(store.load(case))
-        if (
-            child_receipt.provenance != {
-                "pins": receipt.provenance["pins"],
-                "assurance": population_assurance(pins.classification),
-            }
-            or child_receipt.schema_id != receipt.schema_id
-            or child.schema_id != artifact_schema(pins)
-            or child.pins_sha256 != manifest.pins_sha256
-            or child.decision != key
-            or child.inventory_sha256 != manifest.inventory_sha256
-            or child.parent_set_sha256 != manifest.parent_set_sha256
-            or child.kind != "DECISION"
-        ):
+    if entries_map is not None and decision is not None:
+        expected_receipt_sha = entries_map.get(decision)
+        if expected_receipt_sha is None:
             raise AdapterUnavailable()
-        entries.append([key, reg.receipt_sha256])
-        if key == decision:
-            selected, selected_reg = child, (reg, child_receipt, reg_raw)
-    if digest(encoded(entries)) != manifest.entries_sha256 or store.load(root) != root_raw:
+        selected, selected_reg = _verify_child_artifact(
+            store, study_id, decision, manifest, receipt, pins,
+            expected_receipt_sha256=expected_receipt_sha,
+        )
+    elif entries_map is not None and decision is None and not verify_children:
+        # Used by /v2/chart/status on indexed manifests: manifest + entries
+        # completeness and live authority/revocation are authenticated without
+        # opening all D child artifacts.
+        pass
+    else:
+        entries = []
+        for key in expected_keys:
+            expected_receipt_sha = entries_map[key] if entries_map is not None else None
+            child, child_reg = _verify_child_artifact(
+                store, study_id, key, manifest, receipt, pins,
+                expected_receipt_sha256=expected_receipt_sha,
+            )
+            entries.append([key, child_reg[0].receipt_sha256])
+            if key == decision:
+                selected, selected_reg = child, child_reg
+        if digest(encoded(entries)) != manifest.entries_sha256:
+            raise AdapterUnavailable()
+    if store.load(root) != root_raw:
         raise AdapterUnavailable()
     check_population_revocation(store)
     if decision is None:
@@ -952,12 +1272,35 @@ def _pending(store: ArtifactStore, study_id: str, key: str, expected: dict[str, 
     return path
 
 
-def _reconcile_pending(engine: Engine, store: ArtifactStore, study_id: str) -> None:
+def _stat_sig(path: Path) -> _StatSig:
+    st = os.lstat(path)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _reconcile_pending(
+    engine: Engine,
+    store: ArtifactStore,
+    study_id: str,
+    *,
+    verified_resolved: _VerifiedResolved | None = None,
+    verified_rows: Projection | None = None,
+    expected_outcomes_sha256: str | None = None,
+    expected_provenance_raw: str | None = None,
+    entries_cache: _EntriesCache | None = None,
+) -> None:
     """Resolve every uncertain attempt from a fresh exact DB/artifact comparison."""
     for path in sorted((store.root / "logs").glob("sf367-" + study_id + "-*.json")):
         if path.name.endswith(".resolved.json"):
             continue
         resolved = path.with_suffix(".resolved.json")
+        if verified_resolved is not None and path.name in verified_resolved:
+            # Skip DB re-verification only when both marker and .resolved.json
+            # remain intact and unchanged since verified in this locked run.
+            if (
+                os.path.lexists(resolved)
+                and (_stat_sig(path), _stat_sig(resolved)) == verified_resolved[path.name]
+            ):
+                continue
         marker = metadata(read_private(path, 4096))
         if not isinstance(marker, dict) or set(marker) != {
             "study_id",
@@ -977,22 +1320,44 @@ def _reconcile_pending(engine: Engine, store: ArtifactStore, study_id: str) -> N
             ):
                 raise AdapterUnavailable()
         with engine.connect() as connection:
-            rows, _, qid, raw = _load(connection, study_id)
             if marker["study_id"] != study_id:
                 raise AdapterUnavailable()
             pins = _pins_for_study(store, study_id)
-            if (raw is not None) != (pins.classification == "AUTHENTIC"):
-                raise AdapterUnavailable()
-            _guard(connection, store, pins)
+            if verified_rows is not None and expected_outcomes_sha256 is not None:
+                _live_db_guard(
+                    connection, store, pins,
+                    expected_rows=verified_rows,
+                    expected_outcomes_sha256=expected_outcomes_sha256,
+                    expected_provenance_raw=expected_provenance_raw,
+                )
+                rows = verified_rows
+                qid = pins.qualification_id
+            else:
+                rows, _, qid, raw = _load(connection, study_id)
+                if (raw is not None) != (pins.classification == "AUTHENTIC"):
+                    raise AdapterUnavailable()
+                _guard(connection, store, pins)
             key = str(marker["decision"])
-            expected, _ = registered_population(store, study_id, rows, qid, key)
+            expected, _ = registered_population(
+                store, study_id, rows, qid, key, entries_cache=entries_cache,
+            )
             if expected is None or digest(encoded(expected)) != marker["projection_sha256"]:
                 raise AdapterUnavailable()
             result = read_chart(
                 connection, study_id, key, rows, pins.classification, expected
             )
-            _guard(connection, store, pins)
-            registered_population(store, study_id, rows, qid, key)
+            if verified_rows is not None and expected_outcomes_sha256 is not None:
+                _live_db_guard(
+                    connection, store, pins,
+                    expected_rows=verified_rows,
+                    expected_outcomes_sha256=expected_outcomes_sha256,
+                    expected_provenance_raw=expected_provenance_raw,
+                )
+            else:
+                _guard(connection, store, pins)
+            registered_population(
+                store, study_id, rows, qid, key, entries_cache=entries_cache,
+            )
         state = "COMMITTED" if result["status"] == "AVAILABLE" else "NOT_COMMITTED"
         if prior is not None:
             if prior["state"] == "COMMITTED" and state != "COMMITTED":
@@ -1000,6 +1365,8 @@ def _reconcile_pending(engine: Engine, store: ArtifactStore, study_id: str) -> N
         else:
             write_new(resolved, encoded({"marker_sha256": digest(encoded(marker)), "state": state}))
             sync_dir(resolved.parent)
+        if verified_resolved is not None:
+            verified_resolved[path.name] = (_stat_sig(path), _stat_sig(resolved))
 
 
 def _pins_for_study(store: ArtifactStore, study_id: str) -> PopulationPins:
@@ -1041,13 +1408,29 @@ def publish_population(
         if pins.classification == "AUTHENTIC":
             assert authentic_bulk_gate is not None
             authentic_bulk_gate()
-        _reconcile_pending(engine, store, study_id)
+        entries_cache: _EntriesCache = {}
+        verified_resolved: _VerifiedResolved = {}
+        _reconcile_pending(
+            engine, store, study_id,
+            verified_resolved=verified_resolved,
+            entries_cache=entries_cache,
+        )
         with engine.connect() as connection:
             rows, _, qid, raw = _load(connection, study_id)
             _guard(connection, store, pins)
-            _, manifest = registered_population(store, study_id, rows, qid, None)
+            _, manifest = registered_population(
+                store, study_id, rows, qid, None, entries_cache=entries_cache,
+            )
             if manifest is None:
                 raise AdapterUnavailable()
+        expected_outcomes_sha = _rows_sql_sha256(rows)
+        anchor_lookup: AnchorLookup | None = None
+        if pins.classification == "AUTHENTIC" and pins.anchor_case is not None:
+            if raw is None:
+                raise AdapterUnavailable()
+            anchor_lookup = AnchorLookup(
+                store, pins.anchor_case, StudyProvenance.model_validate_json(raw),
+            )
         keys = sorted({r[0] for r in rows})
         stage = "RECONCILIATION" if reconcile_only else "PUBLICATION"
         progress(stage, 0, len(keys))
@@ -1059,21 +1442,20 @@ def publish_population(
                     assert authentic_bulk_gate is not None
                     authentic_bulk_gate()
                 with engine.begin() as connection:
-                    fresh, _, fresh_qid, raw = _load(connection, study_id)
-                    if fresh != rows or fresh_qid != qid:
-                        raise AdapterUnavailable()
-                    _guard(connection, store, pins)
-                    expected, record = registered_population(store, study_id, rows, qid, key)
+                    _live_db_guard(
+                        connection, store, pins,
+                        expected_rows=rows,
+                        expected_outcomes_sha256=expected_outcomes_sha,
+                        expected_provenance_raw=raw,
+                    )
+                    expected, record = registered_population(
+                        store, study_id, rows, qid, key, entries_cache=entries_cache,
+                    )
                     if record is None:
                         raise AdapterUnavailable()
-                    authentic_prior = None
-                    if pins.classification == "AUTHENTIC" and pins.anchor_case is not None:
-                        if raw is None:
-                            raise AdapterUnavailable()
-                        authentic_prior = projection_for_key(
-                            store, pins.anchor_case,
-                            StudyProvenance.model_validate_json(raw), key,
-                        )
+                    authentic_prior = (
+                        anchor_lookup.lookup(key) if anchor_lookup is not None else None
+                    )
                     prior = read_chart(
                         connection, study_id, key, rows, pins.classification,
                         expected if expected is not None else authentic_prior,
@@ -1087,8 +1469,15 @@ def publish_population(
                     elif prior["status"] == "AVAILABLE":
                         raise AdapterUnavailable()
                     check()
-                    _guard(connection, store, pins)
-                    registered_population(store, study_id, rows, qid, key)
+                    _live_db_guard(
+                        connection, store, pins,
+                        expected_rows=rows,
+                        expected_outcomes_sha256=expected_outcomes_sha,
+                        expected_provenance_raw=raw,
+                    )
+                    registered_population(
+                        store, study_id, rows, qid, key, entries_cache=entries_cache,
+                    )
                     phase = "COMMIT_UNCERTAIN"
                     if expected is not None and not reconcile_only:
                         _pending(store, study_id, key, expected)
@@ -1098,30 +1487,44 @@ def publish_population(
                     if pins.classification == "AUTHENTIC":
                         assert authentic_bulk_gate is not None
                         authentic_bulk_gate()
-                        _guard(connection, store, pins)
+                        _live_db_guard(
+                            connection, store, pins,
+                            expected_rows=rows,
+                            expected_outcomes_sha256=expected_outcomes_sha,
+                            expected_provenance_raw=raw,
+                        )
                     check_population_revocation(store)
                 phase = "COMMITTED_UNVERIFIED"
                 checkpoint(phase)
                 with engine.connect() as connection:
-                    _guard(connection, store, pins)
-                    fresh, _, _, provenance = _load(connection, study_id)
-                    expected, record = registered_population(store, study_id, fresh, qid, key)
-                    authentic_prior = None
-                    if (pins.classification == "AUTHENTIC"
-                            and pins.anchor_case is not None and provenance is not None):
-                        authentic_prior = projection_for_key(
-                            store, pins.anchor_case,
-                            StudyProvenance.model_validate_json(provenance), key,
-                        )
+                    _live_db_guard(
+                        connection, store, pins,
+                        expected_rows=rows,
+                        expected_outcomes_sha256=expected_outcomes_sha,
+                        expected_provenance_raw=raw,
+                    )
+                    expected, record = registered_population(
+                        store, study_id, rows, qid, key, entries_cache=entries_cache,
+                    )
+                    authentic_prior = (
+                        anchor_lookup.lookup(key) if anchor_lookup is not None else None
+                    )
                     actual = read_chart(
-                        connection, study_id, key, fresh, pins.classification,
+                        connection, study_id, key, rows, pins.classification,
                         expected if expected is not None else authentic_prior,
                     )
                     if expected is not None and actual["status"] != "AVAILABLE":
                         if not reconcile_only or actual.get("reason_code") != "NOT_PERSISTED":
                             raise AdapterUnavailable()
                 check()
-                _reconcile_pending(engine, store, study_id)
+                _reconcile_pending(
+                    engine, store, study_id,
+                    verified_resolved=verified_resolved,
+                    verified_rows=rows,
+                    expected_outcomes_sha256=expected_outcomes_sha,
+                    expected_provenance_raw=raw,
+                    entries_cache=entries_cache,
+                )
                 checkpoint("RECONCILED")
                 check_population_revocation(store)
                 if index % 100 == 0 or index == len(keys):

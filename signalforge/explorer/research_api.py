@@ -134,8 +134,9 @@ class ResearchAPI:
                 population_record = None
                 if self.store is not None:
                     from signalforge.explorer.population import (
-                        _guard,
+                        _live_db_guard,
                         _pins_for_study,
+                        _rows_sql_sha256,
                         check_population_revocation,
                         population_case,
                         registered_population,
@@ -149,13 +150,19 @@ class ResearchAPI:
                         self.store.root / "registrations"
                         / (population_case(self.study_id) + ".json")
                     )
+                    outcomes_sha = _rows_sql_sha256(rows) if population_manifest_exists else None
                     if population_manifest_exists:
                         pins = _pins_for_study(self.store, self.study_id)
                         if pins.classification != self.mode:
                             raise AdapterUnavailable()
-                        _guard(connection, self.store, pins)
+                        _live_db_guard(
+                            connection, self.store, pins,
+                            expected_rows=rows,
+                            expected_outcomes_sha256=outcomes_sha,
+                        )
                     expected, population_record = registered_population(
                         self.store, self.study_id, rows, qid, key,
+                        verify_children=(key is not None),
                     )
                     if (population_record is not None
                             and population_record.disposition != "PRESERVED"):
@@ -189,9 +196,14 @@ class ResearchAPI:
             current_qualification(connection, self.study_id, qid)
             if population_record is not None and self.store is not None:
                 pins = _pins_for_study(self.store, self.study_id)
-                _guard(connection, self.store, pins)
+                _live_db_guard(
+                    connection, self.store, pins,
+                    expected_rows=rows,
+                    expected_outcomes_sha256=outcomes_sha,
+                )
                 registered_expected, registered_record = registered_population(
                     self.store, self.study_id, rows, qid, key,
+                    verify_children=(key is not None),
                 )
                 if (registered_record != population_record
                         or registered_expected != (
