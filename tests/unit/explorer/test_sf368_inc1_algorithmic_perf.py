@@ -9,7 +9,7 @@ import pytest
 from signalforge.explorer import population
 from signalforge.explorer import population_source as ps
 from signalforge.explorer.boundary_source import BoundaryBinding, BoundaryProjection
-from signalforge.explorer.contracts import IS_START, AdapterUnavailable, Candle
+from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable, Candle
 from signalforge.explorer.scope import LANES, utc
 from signalforge.persistence import research_chart as rc
 
@@ -95,6 +95,22 @@ def test_sf423_prepare_parents_window_sweep_matches_reference_exactly(monkeypatc
     assert actual_proof["projection_sha256"] == ps.digest(
         ps.encoded([c.model_dump() for c in expected_candles])
     )
+    expected_proof = {
+        "schema": "sf367-population-parent-set-v1",
+        "bindings_sha256": pin,
+        "parents": [
+            {
+                "parent": ps._record(p),
+                "is_semantic_sha256": proj.is_semantic_sha256,
+                "private_lineage_sha256": proj.private_lineage_sha256,
+            }
+            for p, proj in ((p1, proj1), (p2, proj2))
+        ],
+        "projection_sha256": ps.digest(ps.encoded([c.model_dump() for c in expected_candles])),
+    }
+    expected_aggregate = ps.digest(ps.encoded(expected_proof))
+    assert actual_proof["aggregate_sha256"] == expected_aggregate
+    assert actual_proof == {**expected_proof, "aggregate_sha256": expected_aggregate}
 
 
 def test_sf423_prepare_parents_denies_malformed_window_and_non_monotonic_candles(monkeypatch):
@@ -177,7 +193,9 @@ class _FakePGConnection:
         self._returned_candles = returned_candles
         self.candle_inserts = 0
         self.candle_selects = 0
+        self.candle_batch_sizes: list[int] = []
         self.inserted_candles: list[dict[str, Any]] = []
+        self.savepoint_aborted = False
 
     def in_transaction(self) -> bool:
         return True
@@ -188,7 +206,9 @@ class _FakePGConnection:
     def __enter__(self):
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            self.savepoint_aborted = True
         return False
 
     def scalar(self, stmt):
@@ -201,12 +221,15 @@ class _FakePGConnection:
         sql = str(stmt)
         if sql.startswith("INSERT INTO") and "chart_candles" in sql:
             self.candle_inserts += 1
+            batch_count = 0
             for group in getattr(stmt, "_multi_values", ()):
                 for row in group:
                     if isinstance(row, dict):
+                        batch_count += 1
                         self.inserted_candles.append(
                             {k.name if hasattr(k, "name") else k: v for k, v in row.items()}
                         )
+            self.candle_batch_sizes.append(batch_count)
             return _FakeResult([])
         if sql.startswith("SELECT") and "chart_candles" in sql:
             self.candle_selects += 1
@@ -290,6 +313,44 @@ def test_sf427_publish_chart_fails_closed_on_candle_conflict_or_missing_row(monk
     )
     with pytest.raises(AdapterUnavailable):
         rc.publish_chart(conn, study_id, proj)
+    assert conn.savepoint_aborted is True
+
+
+@pytest.mark.parametrize("tamper_second_batch", [False, True])
+def test_sf427_publish_chart_multi_batch_over_500_candles_and_savepoint_rollback(
+    monkeypatch, tamper_second_batch,
+):
+    """REV-01: >500 candles splits into 500+5 batches and aborts savepoint on batch-2 conflict."""
+    study_id, qid = "a" * 64, "c" * 64
+    proj = _fake_projection(study_id, 505)
+    rows = tuple((proj["decision_end"], p, f, "EXPIRED") for p, f in sorted(LANES))
+    expected_rows = [rc._candle_row(proj, c) for c in proj["candles"]]
+    returned = [dict(r) for r in expected_rows]
+    if tamper_second_batch:
+        returned[502]["close_text"] = "999"
+    conn = _FakePGConnection(study_id, qid, returned_candles=returned)
+
+    monkeypatch.setattr(rc, "_load", lambda c, sid: (rows, None, qid, None))
+    read_calls = iter([
+        {"status": "UNAVAILABLE", "reason_code": "NOT_PERSISTED"},
+        {"status": "AVAILABLE", "view": {}},
+    ])
+    monkeypatch.setattr(rc, "read_chart", lambda *a, **k: next(read_calls))
+
+    if tamper_second_batch:
+        with pytest.raises(AdapterUnavailable):
+            rc.publish_chart(conn, study_id, proj)
+        assert conn.candle_inserts == 2
+        assert conn.candle_batch_sizes == [500, 5]
+        assert conn.candle_selects == 1
+        assert conn.savepoint_aborted is True
+    else:
+        assert rc.publish_chart(conn, study_id, proj) is True
+        assert conn.candle_inserts == 2
+        assert conn.candle_batch_sizes == [500, 5]
+        assert conn.candle_selects == 1
+        assert conn.inserted_candles == expected_rows
+        assert conn.savepoint_aborted is False
 
 
 def test_sf424_index_rows_by_decision_preserves_mapping_and_denies_duplicates():
@@ -368,3 +429,166 @@ def test_sf424_register_population_no_consecutive_duplicate_guard(monkeypatch, t
     assert counts["bulk"] == 5
     # Entry (1) + 3 decisions (3) + pre-manifest (1) = 5 resource checks.
     assert counts["resource"] == 5
+
+
+def test_sf424_prepare_population_actual_callback_wiring_deduplicates_guard(monkeypatch, tmp_path):
+    """REV-02: exercise actual _prepare_population -> register_population callback wiring."""
+    from contextlib import contextmanager, nullcontext
+
+    from signalforge.explorer import boundary_source, runtime_identity, service
+    from signalforge.research import delta_historical_dataset_acquisition as acq
+
+    h = "a" * 64
+    chunks = [c for c in acq.build_sf088_chunk_plan() if c.start < IS_END]
+    c0 = chunks[0]
+    parent = ps.Parent(
+        f"pass-1/chunk-{c0.index:06d}.json",
+        BoundaryBinding(
+            schema="sf367-boundary-is-source-admission-v1",
+            study_identity_sha256=h, qualification_sha256=h, authority_sha256=h,
+            evidence_manifest_sha256=h, independent_audit_sha256=h, diagnostic_sha256=h,
+            parent_raw_sha256=h, chunk_identity=c0.identity,
+            chunk_start=c0.start, chunk_end=c0.end, size_policy="OBSERVED_RESOURCE_ONLY",
+        ),
+    )
+    parents = (parent,)
+    parent_pin = ps.parent_set_pin(parents)
+    stamps = [(IS_START + timedelta(minutes=5 * (i + 1))).isoformat() for i in range(3)]
+    rows = tuple((s, p, f, "UNSUPPORTED") for s in stamps for p, f in sorted(LANES))
+    causes = {s: {(p, f): ("CREATED", f"o-{i}") for p, f in sorted(LANES)}
+              for i, s in enumerate(stamps)}
+    pins = SimpleNamespace(
+        classification="AUTHENTIC", study_id=h, qualification_id=h,
+        inventory_sha256=h, parent_bindings_sha256=parent_pin, anchor_case="x",
+    )
+    cohort = SimpleNamespace(pins=pins, rows=rows, causes=causes, lanes={}, clear=lambda: None)
+    parent_proof = {"schema": "sf367-population-parent-set-v1", "bindings_sha256": parent_pin}
+    parent_proof["aggregate_sha256"] = population.digest(population.encoded(parent_proof))
+
+    counts = {"guard": 0, "bulk": 0, "resource": 0, "caller_check": 0}
+    in_register = False
+    reg_counts = {"guard": 0, "bulk": 0, "resource": 0, "caller_check": 0}
+
+    def fake_guard(*a, **k):
+        counts["guard"] += 1
+        if in_register:
+            reg_counts["guard"] += 1
+        return rows
+
+    def fake_bulk():
+        counts["bulk"] += 1
+        if in_register:
+            reg_counts["bulk"] += 1
+
+    def fake_resource():
+        counts["resource"] += 1
+        if in_register:
+            reg_counts["resource"] += 1
+
+    def fake_caller_check():
+        counts["caller_check"] += 1
+        if in_register:
+            reg_counts["caller_check"] += 1
+
+    @contextmanager
+    def fake_trusted_resources(meter):
+        yield fake_resource
+
+    real_register_pop = population.register_population
+
+    def tracked_register_pop(*args, **kwargs):
+        nonlocal in_register
+        in_register = True
+        try:
+            return real_register_pop(*args, **kwargs)
+        finally:
+            in_register = False
+
+    class FakeEngine:
+        def connect(self):
+            return nullcontext(object())
+
+    store_root = tmp_path / "store"
+    custody_root = tmp_path / "custody"
+    source_root = tmp_path / "source"
+    diag_path = tmp_path / "diag" / "d.json"
+    evid_path = tmp_path / "evid" / "e.json"
+    for d in (store_root, custody_root, source_root, diag_path.parent, evid_path.parent):
+        d.mkdir(parents=True, exist_ok=True)
+
+    scope = SimpleNamespace(
+        limits=SimpleNamespace(max_component_bytes=1024, accepted_raw_modes=(0o600,)),
+        disclosure=SimpleNamespace(allow_context_volume=True),
+        candle_binding=SimpleNamespace(volume_unit="CONTRACT_COUNT"),
+    )
+
+    monkeypatch.setattr(boundary_source, "trusted_local_resources", fake_trusted_resources)
+    monkeypatch.setattr(runtime_identity, "require_disjoint", lambda *a, **k: None)
+    monkeypatch.setattr(population, "publication_lock", lambda root: nullcontext())
+    monkeypatch.setattr(population, "_guard", fake_guard)
+    monkeypatch.setattr(population, "registered_population", lambda *a, **k: (None, None))
+    monkeypatch.setattr(population, "_load", lambda *a, **k: (rows, None, h, b"{}"))
+    monkeypatch.setattr(population.StudyProvenance, "model_validate_json", lambda raw: object())
+    monkeypatch.setattr(population, "_verify_original_parent_manifest", lambda *a, **k: None)
+    monkeypatch.setattr(service, "_saved_cohort_reader", lambda *a, **k: object())
+    monkeypatch.setattr(
+        "signalforge.explorer.population_cohort.prepare_cohort", lambda *a, **k: cohort,
+    )
+    monkeypatch.setattr(population, "required_windows", lambda *a, **k: ())
+    monkeypatch.setattr(population, "_require_original_parent_coverage", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "signalforge.explorer.population_source.prepare_parents",
+        lambda *a, **k: ((), parent_proof),
+    )
+    monkeypatch.setattr(population, "_check_parent_projection", lambda *a, **k: None)
+    monkeypatch.setattr(population, "population_pins_payload", lambda p: {"stub": h})
+    monkeypatch.setattr(population, "projection_for_key", lambda *a, **k: None)
+    monkeypatch.setattr(
+        population, "read_chart",
+        lambda *a, **k: {"status": "UNAVAILABLE", "reason_code": "UNSUPPORTED"},
+    )
+    monkeypatch.setattr(population, "_register", lambda *a, **k: h)
+    monkeypatch.setattr(population, "register_population", tracked_register_pop)
+
+    population._prepare_population(
+        FakeEngine(), SimpleNamespace(root=store_root), scope, pins,
+        custody_root, source_root, parents,
+        revision="b" * 40, check=fake_caller_check, authentic_bulk_gate=fake_bulk,
+        diagnostic_report=diag_path, evidence_report=evid_path,
+    )
+    # Inside register_population (3 decisions): 1 entry + 3 decisions + 1 pre-manifest = 5 each.
+    # Pre-fix check=guard caused 10 _guard and 10 bulk calls inside register_population.
+    assert reg_counts["guard"] == 5
+    assert reg_counts["bulk"] == 5
+    assert reg_counts["resource"] == 5
+    assert reg_counts["caller_check"] == 5
+
+
+class _CountingRows(tuple):
+    """Tuple subclass counting full iterations to prove O(1) scans of rows."""
+
+    def __new__(cls, items):
+        obj = super().__new__(cls, items)
+        obj.iterations = 0
+        obj.yields = 0
+        return obj
+
+    def __iter__(self):
+        self.iterations += 1
+        for item in super().__iter__():
+            self.yields += 1
+            yield item
+
+
+def test_sf424_row_index_deterministic_scan_count(monkeypatch):
+    """REV-04: required_windows scans cohort.rows once (O(R)), not once per decision (O(D*R))."""
+    stamps = [(IS_START + timedelta(minutes=5 * (i + 1))).isoformat() for i in range(25)]
+    raw_rows = tuple((s, p, f, "UNSUPPORTED") for s in stamps for p, f in sorted(LANES))
+    counting_rows = _CountingRows(raw_rows)
+    causes = {s: {(p, f): ("CREATED", f"o-{i}") for p, f in sorted(LANES)}
+              for i, s in enumerate(stamps)}
+    cohort = SimpleNamespace(rows=counting_rows, causes=causes, lanes={})
+    assert population.required_windows(cohort, SimpleNamespace()) == ()
+    # Pre-fix scanned all 100 rows 25 times (2,500 yields); indexed version scans once (100 yields).
+    assert counting_rows.iterations == 1
+    assert counting_rows.yields == len(raw_rows)
