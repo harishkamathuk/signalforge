@@ -220,6 +220,7 @@ def test_prepare_with_existing_registration_requires_core_pin_and_provenance_val
     state = _prepare_existing_fixture(harness, monkeypatch, tmp_path)
     assert run("prepare") == 0
     assert terminal()[:2] == ("ALREADY_REGISTERED", 0)
+    assert state["guard_passed"] >= 2
     assert "PREPARE_REGISTRATION" in Log.instances[0].stages
     assert "REGISTRATION_READBACK" in Log.instances[0].stages
     assert state["engine"].disposed
@@ -232,6 +233,8 @@ def test_prepare_with_existing_registration_denies_pin_mismatch(harness, monkeyp
     status, code, error = terminal()
     assert (status, code) == ("STOPPED", 1)
     assert error is not None
+    assert state["guard_passed"] == 1
+    assert state["registered_calls"] == 2
     assert "PREPARE_REGISTRATION" in Log.instances[0].stages
     assert "REGISTRATION_READBACK" not in Log.instances[0].stages
     assert state["engine"].disposed
@@ -246,6 +249,9 @@ def test_prepare_with_existing_registration_denies_provenance_mismatch(
     status, code, error = terminal()
     assert (status, code) == ("STOPPED", 1)
     assert error is not None
+    assert state["guard_entered"] == 1
+    assert state["guard_passed"] == 0
+    assert state["registered_calls"] == 1
     assert "PREPARE_REGISTRATION" in Log.instances[0].stages
     assert "REGISTRATION_READBACK" not in Log.instances[0].stages
     assert state["engine"].disposed
@@ -254,6 +260,7 @@ def test_prepare_with_existing_registration_denies_provenance_mismatch(
 def _prepare_existing_fixture(
     harness, monkeypatch, tmp_path, *, stored_pins_sha=None, authority_override=None,
 ):
+    import contextlib
     from types import SimpleNamespace
 
     import sqlalchemy as sa
@@ -383,10 +390,30 @@ def _prepare_existing_fixture(
     )
     existing_manifest = SimpleNamespace(pins_sha256=actual_stored_sha)
     engine = FakeEngine()
+    state = {"engine": engine, "guard_entered": 0, "guard_passed": 0, "registered_calls": 0}
+    real_guard = population._guard
+
+    def tracked_guard(*args, **kwargs):
+        state["guard_entered"] += 1
+        result = real_guard(*args, **kwargs)
+        state["guard_passed"] += 1
+        return result
+
+    def tracked_registered(*args, **kwargs):
+        state["registered_calls"] += 1
+        return (None, existing_manifest)
+
+    @contextlib.contextmanager
+    def shared_pytest_resources(meter):
+        # Actual single-thread trusted_local_resources guard is verified in an
+        # isolated subprocess in test_sf367_population_log.py; avoid coupling
+        # this unit test to background threads left by other tests in pytest.
+        yield lambda: None
 
     def forbid_reread(*args, **kwargs):
         raise AssertionError("existing valid/invalid prepare must not reread original payloads")
 
+    monkeypatch.setattr(boundary_source, "trusted_local_resources", shared_pytest_resources)
     monkeypatch.setattr(sa, "create_engine", lambda *a, **k: engine)
     monkeypatch.setattr(chart_import, "admitted_chart", lambda *a: (sid, None, None))
     monkeypatch.setattr(
@@ -405,6 +432,7 @@ def _prepare_existing_fixture(
     monkeypatch.setattr(representative, "manifest_pin", lambda *a: (manifest_sha, None, None))
     monkeypatch.setattr(research_inventory, "_load", lambda *a: (rows, None, qid, raw_identity))
     monkeypatch.setattr(population, "_load", lambda *a: (rows, None, qid, raw_identity))
+    monkeypatch.setattr(population, "_guard", tracked_guard)
     monkeypatch.setattr(population, "current_qualification", lambda *a: None)
     monkeypatch.setattr(
         population, "authority_identity",
@@ -413,13 +441,11 @@ def _prepare_existing_fixture(
     monkeypatch.setattr(population, "reconcile_inventory", lambda *a: sid)
     monkeypatch.setattr(population, "require_current_qualification", lambda *a: None)
     monkeypatch.setattr(population, "check_population_revocation", lambda *a: None)
-    monkeypatch.setattr(
-        population, "registered_population", lambda *a: (None, existing_manifest),
-    )
+    monkeypatch.setattr(population, "registered_population", tracked_registered)
     monkeypatch.setattr(population, "_verify_original_parent_manifest", forbid_reread)
     monkeypatch.setattr(service, "_saved_cohort_reader", forbid_reread)
     monkeypatch.setenv("SF367_DATABASE_URL", "postgresql+psycopg://u:p@localhost/d")
-    return {"engine": engine}
+    return state
 
 
 @pytest.mark.parametrize("mode", ["publish", "reconcile"])
