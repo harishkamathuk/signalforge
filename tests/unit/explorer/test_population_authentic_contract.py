@@ -156,7 +156,7 @@ def test_authentic_entry_cannot_admit_without_source_parents_or_bulk_process():
 def test_required_original_parent_coverage_rejects_omissions(omitted):
     from types import SimpleNamespace
 
-    from signalforge.explorer.contracts import IS_START, IS_END
+    from signalforge.explorer.contracts import IS_END, IS_START
     from signalforge.explorer.population import _require_original_parent_coverage
     from signalforge.research.delta_historical_dataset_acquisition import (
         build_sf088_chunk_plan,
