@@ -1001,6 +1001,7 @@ def publish_population(
     check: Callable[[], None] = lambda: None,
     checkpoint: Callable[[str], None] = lambda phase: None,
     authentic_bulk_gate: Callable[[], None] | None = None,
+    progress: Callable[[str, int, int], None] = lambda stage, done, total: None,
 ) -> None:
     """Per-decision atomic publication and fresh reconciliation; no automatic retry.
 
@@ -1027,7 +1028,10 @@ def publish_population(
             _, manifest = registered_population(store, study_id, rows, qid, None)
             if manifest is None:
                 raise AdapterUnavailable()
-        for key in sorted({r[0] for r in rows}):
+        keys = sorted({r[0] for r in rows})
+        stage = "RECONCILIATION" if reconcile_only else "PUBLICATION"
+        progress(stage, 0, len(keys))
+        for index, key in enumerate(keys, 1):
             phase = "PRECOMMIT"
             try:
                 check()
@@ -1100,6 +1104,8 @@ def publish_population(
                 _reconcile_pending(engine, store, study_id)
                 checkpoint("RECONCILED")
                 check_population_revocation(store)
+                if index % 100 == 0 or index == len(keys):
+                    progress(stage, index, len(keys))
             except BaseException:
                 if phase != "PRECOMMIT":
                     raise PopulationRecoveryRequired(phase) from None
