@@ -283,7 +283,9 @@ export function ConnectedDiagnostics({
     ['Connection mode', authentic ? 'CONNECTED AUTHENTIC (owner-private)' : 'CONNECTED FICTIONAL'],
     ['Transport & evidence status', statusText],
     ['Bound study alias', snapshot ? snapshot.study.study_id : 'Not established'],
-    ['Research window', 'IS only (2025-10-31T00:00:00+00:00 to 2026-07-01T00:00:00+00:00)'],
+    ['Research window', snapshot
+      ? `IS only (${snapshot.study.is_start} to ${snapshot.study.is_end})`
+      : 'IS only — window not established'],
     ['Execution validity', 'execution_valid=false · SCENARIO_CONDITIONED'],
     ['Out-of-sample (OOS) data', 'SEALED · NOT_APPROVED'],
     ['Modeled R & aggregate economics', 'WITHHELD · NOT_APPROVED'],

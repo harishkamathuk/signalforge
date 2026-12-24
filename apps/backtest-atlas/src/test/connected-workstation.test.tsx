@@ -281,4 +281,74 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     await act(async () => { await Promise.resolve(); });
     expect(screen.getByRole('alert')).toHaveTextContent('Invalid connected selection.');
   });
+
+  it('derives diagnostics window from snapshot and withdraws study dates when snapshot is null (REV-01 & REV-03)', async () => {
+    const { rerender } = render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const nav = screen.getByRole('navigation', { name: 'Connected workspace navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Overview' }));
+    expect(screen.getByLabelText('Study overview')).toBeInTheDocument();
+
+    // Withdraw snapshot (e.g. lease expiry / disconnect) while on a supporting view.
+    mockHook.state.snapshot = null;
+    mockHook.state.failure = new ConnectedFailure('DISCONNECTED', true);
+    rerender(<ConnectedEntry authentic />);
+    expect(screen.queryByLabelText('Study overview')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Disconnected or response deadline exceeded.');
+
+    // Diagnostics view must not show hardcoded IS dates when snapshot is null.
+    fireEvent.click(within(nav).getByRole('button', { name: 'Data & Diagnostics' }));
+    expect(screen.getByText('IS only — window not established')).toBeInTheDocument();
+    expect(screen.queryByText(/2025-10-31T00:00:00\+00:00/)).not.toBeInTheDocument();
+  });
+
+  it('separates validity boundaries from chronological timeline events and switches scenarios cleanly (REV-02 & REV-03)', async () => {
+    render(<ConnectedChart chart={makeChartView(true)} />);
+    await act(async () => { await Promise.resolve(); });
+
+    const timeline = screen.getByLabelText('Decision timeline');
+    const eventItems = within(timeline).getAllByRole('listitem');
+    expect(eventItems.map(item => item.textContent)).not.toContainEqual(expect.stringContaining('Valid until boundary'));
+    expect(within(timeline).getByLabelText('Validity boundaries')).toHaveTextContent('Valid until boundary:');
+
+    // Switch to BLOCKED scenario (Adverse OLHC) and back to Reference OHLC.
+    const grid = screen.getByLabelText('Four-scenario comparison');
+    fireEvent.click(within(grid).getByRole('button', { name: 'Adverse OLHC' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(within(grid).getByRole('button', { name: 'Adverse OLHC' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText(/Gross modeled R/)).not.toBeInTheDocument();
+    expect(within(timeline).queryByLabelText('Validity boundaries')).not.toBeInTheDocument();
+
+    fireEvent.click(within(grid).getByRole('button', { name: 'Reference OHLC' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Gross modeled R · WITHHELD / NOT_APPROVED')).toBeInTheDocument();
+  });
+
+  it('applies and clears filters in Trading Decisions view (REV-03)', async () => {
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    fireEvent.change(screen.getByLabelText('UTC timestamp search'), { target: { value: '2025-11-01' } });
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'BLOCKED' } });
+    fireEvent.change(screen.getByLabelText('Sort'), { target: { value: 'oldest' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+    expect(mockHook.state.change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: 'sort=oldest&limit=50&search=2025-11-01&path=BTC_OHLC_PATH_V1&profile=REFERENCE_RAW&category=BLOCKED',
+        cursor: null,
+        decision: null,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(mockHook.state.change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: 'sort=newest&limit=50',
+        cursor: null,
+        decision: null,
+      }),
+    );
+  });
 });

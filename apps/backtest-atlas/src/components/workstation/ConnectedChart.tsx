@@ -113,14 +113,6 @@ function ConnectedTimeline({ view, lane }: { view: ChartView; lane: Lane }) {
       detail: `${lane.state} · ${lane.reason}`,
       dot: lane.state === 'EXPIRED' ? 'bg-pending' : lane.reason === 'TARGET' ? 'bg-positive' : 'bg-negative',
     });
-    steps.push({
-      title: 'Valid until boundary',
-      bucket: lane.valid_until_boundary,
-      detail: lane.strategy_cutoff_boundary
-        ? `Cutoff ${lane.strategy_cutoff_boundary}`
-        : 'No strategy cutoff boundary',
-      dot: 'bg-muted-foreground',
-    });
   }
   const lifecycleLabel = lane.membership === 'BLOCKED'
     ? 'SIGNAL → BLOCKED'
@@ -144,6 +136,18 @@ function ConnectedTimeline({ view, lane }: { view: ChartView; lane: Lane }) {
         </li>
       ))}
     </ol>
+    {lane.membership === 'CREATED' && (
+      <dl aria-label="Validity boundaries" className="flex flex-wrap gap-x-6 gap-y-1 border-t bg-secondary/20 px-4 py-2 text-[10px] text-muted-foreground">
+        <div className="flex items-center gap-1.5">
+          <dt className="font-medium text-foreground">Valid until boundary:</dt>
+          <dd className="font-mono">{lane.valid_until_boundary}</dd>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <dt className="font-medium text-foreground">Strategy cutoff boundary:</dt>
+          <dd className="font-mono">{lane.strategy_cutoff_boundary ?? 'None'}</dd>
+        </div>
+      </dl>
+    )}
     <p className="border-t px-4 py-2 text-[10px] text-muted-foreground">
       Events are assigned to one-minute buckets. Ordering within a minute is a modeling assumption, not an observed timestamp.
     </p>
@@ -212,9 +216,11 @@ function ConnectedScenarioGrid({
               className="mt-2 border-t pt-1.5 text-[9px] text-muted-foreground"
               title="Elapsed one-minute buckets, not an exact intraminute timestamp"
             >
-              Duration: {durationMin !== null
-                ? `~${durationMin} min · modeled buckets`
-                : 'Not applicable · no modeled fill'}
+              Duration: {lane.membership === 'BLOCKED' || lane.state === 'EXPIRED'
+                ? 'Not applicable · no modeled fill'
+                : durationMin !== null
+                  ? `~${durationMin} min · modeled buckets`
+                  : 'Unavailable · bucket duration not determinable'}
             </div>
           </Button>
         );
