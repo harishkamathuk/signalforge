@@ -1131,8 +1131,18 @@ def registered_population(
     decision: str | None,
     *,
     entries_cache: _EntriesCache | None = None,
+    verify_all_children: bool = True,
 ) -> tuple[dict[str, Any] | None, PopulationArtifact | None]:
-    """Reconstruct selected expected projection without any original evidence IO."""
+    """Reconstruct selected expected projection without any original evidence IO.
+
+    When ``decision`` is ``None`` on an indexed population and
+    ``verify_all_children`` is ``False``, verifies live authority,
+    qualification, revocation, manifest, parent proof, inventory digest and
+    the manifest-pinned entries index without loading individual child
+    artifacts. Capability readiness does not certify individual child integrity;
+    per-decision retrieval, legacy non-indexed manifests and default callers
+    continue to verify child artifacts.
+    """
     root = population_case(study_id)
     if not os.path.lexists(store.root / "registrations" / (root + ".json")):
         if os.path.lexists(store.root / "status" / (root + ".json")):
@@ -1199,6 +1209,11 @@ def registered_population(
             store, study_id, decision, manifest, receipt, pins,
             expected_receipt_sha256=expected_receipt_sha,
         )
+    elif entries_map is not None and decision is None and not verify_all_children:
+        # SF-444: capability status on indexed populations verifies manifest,
+        # entries index (hash, canonical encoding, exact inventory keys),
+        # live authority, qualification and revocation without loading children.
+        pass
     else:
         entries = []
         for key in expected_keys:

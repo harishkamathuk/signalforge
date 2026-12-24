@@ -134,8 +134,10 @@ def test_pg_indexed_prepare_publish_reconcile_and_api_end_to_end(
     assert injected["done"] is True
     assert concurrent_marker_path.with_suffix(".resolved.json").exists()
 
-    # ResearchAPI /v2/chart/status preserves full-child verification while
-    # single-decision chart requests load only the requested child.
+    # SF-444: ResearchAPI /v2/chart/status verifies manifest, entries index,
+    # live DB inventory, qualification, authority and revocation at both
+    # boundaries with zero child artifact loads, while single-decision chart
+    # requests load only the requested child.
     api = ResearchAPI(engine, "inc2-study", store=store, fictional_id=pins.study_id)
     loaded: list[str] = []
     real_load = store.load
@@ -149,9 +151,7 @@ def test_pg_indexed_prepare_publish_reconcile_and_api_end_to_end(
     status, body = api.request("/v2/chart/status")
     assert status == 200
     assert json.loads(body)["ready"] is True
-    assert set(c for c in loaded if c != root_case) == {
-        population_case(pins.study_id, k) for k in keys
-    }
+    assert [c for c in loaded if c != root_case] == []
 
     loaded.clear()
     status, body = api.request(f"/v2/studies/inc2-study/decisions/{keys[0]}/chart")
@@ -162,12 +162,24 @@ def test_pg_indexed_prepare_publish_reconcile_and_api_end_to_end(
     assert set(child_loads) == {population_case(pins.study_id, keys[0])}
     assert len(child_loads) == 2
 
-    # Corrupting an unrelated child denies /v2/chart/status (existing completeness contract).
+    # SF-444: Corrupting an individual child leaves /v2/chart/status capability
+    # ready (200), but retrieving that child fails closed (503) and default
+    # full-population verification (verify_all_children=True) still denies.
     from signalforge.explorer.chart_import import registered_receipt
 
     unrelated_case = population_case(pins.study_id, keys[-1])
     unrelated_reg, _, _ = registered_receipt(store, unrelated_case)
     (store.root / "objects" / unrelated_reg.object_key / "view.json").write_bytes(b"{}")
+    status, _ = api.request("/v2/chart/status")
+    assert status == 200
+    status, _ = api.request(f"/v2/studies/inc2-study/decisions/{keys[-1]}/chart")
+    assert status == 503
+    with pytest.raises(AdapterUnavailable):
+        registered_population(store, pins.study_id, rows, pins.qualification_id, None)
+
+    # Corrupting the manifest-pinned entries index denies /v2/chart/status (503).
+    entries_path = pop_mod._entries_index_path(store, root_case)
+    entries_path.write_bytes(b"[]")
     status, _ = api.request("/v2/chart/status")
     assert status == 503
 
