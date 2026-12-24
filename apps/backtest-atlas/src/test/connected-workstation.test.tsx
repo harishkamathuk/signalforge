@@ -1,0 +1,354 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fixture from '../../../../tests/fixtures/sf367/chart-v1.json';
+import { ConnectedChart } from '@/components/workstation/ConnectedChart';
+import { ConnectedEntry } from '@/components/workstation/ConnectedWorkspace';
+import { chartPacket } from '@/research/chart-contract';
+import { ConnectedFailure, type ConnectedRequest, type ConnectedSnapshot } from '@/research/connected-client';
+import type { Decision } from '@/research/connected-contract';
+
+const mockHook = vi.hoisted(() => {
+  const initialRequest: ConnectedRequest = {
+    mode: 'AUTHENTIC',
+    study: 'btc-is-study',
+    decision: null,
+    query: 'sort=newest&limit=50',
+    cursor: null,
+  };
+  return {
+    state: {
+      request: initialRequest,
+      snapshot: null as ConnectedSnapshot | null,
+      failure: null as ConnectedFailure | null,
+      active: true,
+      notice: '',
+      change: vi.fn(),
+      refresh: vi.fn(),
+      setNotice: vi.fn(),
+    },
+  };
+});
+
+vi.mock('@/research/use-connected-workspace', () => ({
+  useConnectedWorkspace: () => mockHook.state,
+}));
+
+const chartHarness = vi.hoisted(() => {
+  const addSeries = vi.fn(() => ({
+    setData: vi.fn(),
+    createPriceLine: vi.fn(),
+  }));
+  const fitContent = vi.fn();
+  const setVisibleLogicalRange = vi.fn();
+  const applyOptions = vi.fn();
+  const remove = vi.fn();
+  const makeChart = () => ({
+    addSeries,
+    panes: vi.fn(() => [{}, { setHeight: vi.fn() }]),
+    timeScale: vi.fn(() => ({
+      fitContent,
+      getVisibleLogicalRange: () => ({ from: 0, to: 10 }),
+      setVisibleLogicalRange,
+    })),
+    applyOptions,
+    remove,
+    subscribeCrosshairMove: vi.fn(),
+  });
+  const library = {
+    createChart: vi.fn(makeChart),
+    CandlestickSeries: 'CandlestickSeries',
+    HistogramSeries: 'HistogramSeries',
+    PriceScaleMode: { Normal: 0 },
+    CrosshairMode: { Normal: 0 },
+    LineStyle: { Dashed: 2 },
+    createSeriesMarkers: vi.fn(),
+  };
+  return { addSeries, fitContent, setVisibleLogicalRange, applyOptions, remove, library };
+});
+
+vi.mock('@/components/explorer/loadChartLibrary', () => ({
+  loadChartLibrary: vi.fn(() => Promise.resolve(chartHarness.library)),
+}));
+
+function makeChartView(withVolume: boolean) {
+  const parsed = chartPacket.parse(structuredClone(fixture));
+  if (parsed.chart.status !== 'AVAILABLE') throw new Error('Expected available chart fixture');
+  if (withVolume) {
+    parsed.chart.view.units.volume_unit = 'CONTRACT_COUNT';
+    parsed.chart.view.candles = parsed.chart.view.candles.map((c, idx) => ({ ...c, volume: 100 + idx }));
+  } else {
+    parsed.chart.view.units.volume_unit = 'UNAVAILABLE';
+    parsed.chart.view.candles = parsed.chart.view.candles.map(c => ({ ...c, volume: null }));
+  }
+  return parsed.chart;
+}
+
+function makeSnapshot(withChart = true): ConnectedSnapshot {
+  const d1: Decision = {
+    decision_id: fixture.decision_id,
+    decision_end_utc: fixture.decision_id,
+    scenarios: [
+      { path: 'BTC_OHLC_PATH_V1', profile: 'REFERENCE_RAW', category: 'TARGET', membership: 'CREATED' },
+      { path: 'BTC_OLHC_PATH_V1', profile: 'REFERENCE_RAW', category: 'STOP', membership: 'CREATED' },
+      { path: 'BTC_OHLC_PATH_V1', profile: 'ADVERSE_RAW', category: 'EXPIRED', membership: 'CREATED' },
+      { path: 'BTC_OLHC_PATH_V1', profile: 'ADVERSE_RAW', category: 'BLOCKED', membership: 'BLOCKED' },
+    ],
+  };
+  const d2: Decision = {
+    decision_id: '2025-11-01T00:10:00+00:00',
+    decision_end_utc: '2025-11-01T00:10:00+00:00',
+    scenarios: [
+      { path: 'BTC_OHLC_PATH_V1', profile: 'REFERENCE_RAW', category: 'BLOCKED', membership: 'BLOCKED' },
+      { path: 'BTC_OLHC_PATH_V1', profile: 'REFERENCE_RAW', category: 'BLOCKED', membership: 'BLOCKED' },
+      { path: 'BTC_OHLC_PATH_V1', profile: 'ADVERSE_RAW', category: 'BLOCKED', membership: 'BLOCKED' },
+      { path: 'BTC_OLHC_PATH_V1', profile: 'ADVERSE_RAW', category: 'BLOCKED', membership: 'BLOCKED' },
+    ],
+  };
+  return {
+    study: {
+      study_id: 'btc-is-study',
+      is_start: '2025-10-31T00:00:00+00:00',
+      is_end: '2026-07-01T00:00:00+00:00',
+      unique_actionable: 4690,
+      strategy_id: 'btc_momentum_baseline_v0',
+      strategy_version: '0.1.0-experimental',
+      scenarios: [
+        { path: 'BTC_OHLC_PATH_V1', profile: 'REFERENCE_RAW' },
+        { path: 'BTC_OLHC_PATH_V1', profile: 'REFERENCE_RAW' },
+        { path: 'BTC_OHLC_PATH_V1', profile: 'ADVERSE_RAW' },
+        { path: 'BTC_OLHC_PATH_V1', profile: 'ADVERSE_RAW' },
+      ],
+      metadata_availability: { status: 'UNAVAILABLE', reason_code: 'NOT_PERSISTED' },
+    },
+    inventory: {
+      schema: 'sf335-research-inventory-v1',
+      window: 'IS',
+      execution_valid: false,
+      certainty: 'SCENARIO_CONDITIONED',
+      unique_actionable: 4690,
+      lifecycle_candidates_not_chart_qualified: 4617,
+      exact_split_decisions: 1,
+      scenarios: [
+        { path: 'BTC_OHLC_PATH_V1', profile: 'REFERENCE_RAW', actionable: 4690, created: 2000, completed_modeled: 1500, blocked: 2690, target: 900, stop: 600, expired: 400, censored: 50, unsupported: 50 },
+        { path: 'BTC_OLHC_PATH_V1', profile: 'REFERENCE_RAW', actionable: 4690, created: 2000, completed_modeled: 1500, blocked: 2690, target: 850, stop: 650, expired: 400, censored: 50, unsupported: 50 },
+        { path: 'BTC_OHLC_PATH_V1', profile: 'ADVERSE_RAW', actionable: 4690, created: 1900, completed_modeled: 1400, blocked: 2790, target: 700, stop: 700, expired: 400, censored: 50, unsupported: 50 },
+        { path: 'BTC_OLHC_PATH_V1', profile: 'ADVERSE_RAW', actionable: 4690, created: 1900, completed_modeled: 1400, blocked: 2790, target: 650, stop: 750, expired: 400, censored: 50, unsupported: 50 },
+      ],
+    },
+    page: {
+      schema: 'sf-research-api-v1',
+      data_mode: 'AUTHENTIC',
+      execution_valid: false,
+      certainty: 'SCENARIO_CONDITIONED',
+      window: 'IS',
+      study_id: 'btc-is-study',
+      decisions: [d1, d2],
+      total: 4690,
+      offset: 0,
+      limit: 50,
+      has_more: true,
+      next_offset: 50,
+      continuation: 'a'.repeat(64),
+    },
+    detail: {
+      schema: 'sf-research-api-v1',
+      data_mode: 'AUTHENTIC',
+      execution_valid: false,
+      certainty: 'SCENARIO_CONDITIONED',
+      window: 'IS',
+      study_id: 'btc-is-study',
+      decision: d1,
+      detailed_lifecycle: { status: 'UNAVAILABLE', reason_code: 'NOT_PERSISTED' },
+      economics: { status: 'WITHHELD', reason_code: 'NOT_APPROVED' },
+      chart: { status: 'UNAVAILABLE', reason_code: 'UNSUPPORTED' },
+    },
+    chart: withChart ? makeChartView(true) : { status: 'UNAVAILABLE', reason_code: 'UNSUPPORTED' },
+    populationReview: 'AUTHENTIC',
+  };
+}
+
+beforeEach(() => {
+  window.history.replaceState({}, '', '/?mode=connected-authentic');
+  mockHook.state.change.mockReset();
+  mockHook.state.refresh.mockReset();
+  mockHook.state.setNotice.mockReset();
+  mockHook.state.snapshot = makeSnapshot(true);
+  mockHook.state.failure = null;
+  mockHook.state.active = true;
+  mockHook.state.notice = '';
+  chartHarness.addSeries.mockClear();
+  chartHarness.fitContent.mockClear();
+  chartHarness.setVisibleLogicalRange.mockClear();
+  chartHarness.applyOptions.mockClear();
+  chartHarness.library.createChart.mockClear();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
+  it('renders authentic workstation shell with zero fictional fallback, 4-scenario badges, and prev/next navigation', async () => {
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.getByText('CONNECTED AUTHENTIC · IS ONLY')).toBeInTheDocument();
+    expect(screen.queryByText(/Switch to fixture mode/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/24 fictional records/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Authentic population integration — NOT VERIFIED/)).toBeInTheDocument();
+    expect(screen.getByText('TGT')).toBeInTheDocument();
+    expect(screen.getByText('STP')).toBeInTheDocument();
+    expect(screen.getByText('EXP')).toBeInTheDocument();
+
+    // Next decision button advances within loaded page.
+    fireEvent.click(screen.getByRole('button', { name: 'Next decision' }));
+    expect(mockHook.state.change).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: '2025-11-01T00:10:00+00:00' }),
+    );
+  });
+
+  it('renders chart toolbar controls, conditional volume pane, 4-scenario grid and bucket-level timeline', async () => {
+    render(<ConnectedChart chart={makeChartView(true)} />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(chartHarness.library.createChart).toHaveBeenCalledTimes(1);
+    expect(chartHarness.addSeries).toHaveBeenCalledWith('CandlestickSeries', expect.any(Object));
+    expect(chartHarness.addSeries).toHaveBeenCalledWith('HistogramSeries', expect.any(Object), 1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    expect(chartHarness.setVisibleLogicalRange).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset chart' }));
+    expect(chartHarness.fitContent).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle crosshair' }));
+    expect(chartHarness.applyOptions).toHaveBeenCalled();
+
+    expect(screen.getByLabelText('Four-scenario comparison')).toBeInTheDocument();
+    expect(screen.getByLabelText('Decision timeline')).toBeInTheDocument();
+    expect(screen.getByText(/Events are assigned to one-minute buckets/)).toBeInTheDocument();
+  });
+
+  it('omits volume histogram series when volume_unit is UNAVAILABLE', async () => {
+    render(<ConnectedChart chart={makeChartView(false)} />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(chartHarness.addSeries).toHaveBeenCalledWith('CandlestickSeries', expect.any(Object));
+    expect(chartHarness.addSeries).not.toHaveBeenCalledWith('HistogramSeries', expect.any(Object), 1);
+    expect(screen.getAllByText(/Volume UNAVAILABLE/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('switches across all four in-shell supporting views from ConnectedSnapshot without changing pathname', async () => {
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    expect(screen.getByLabelText('Study overview')).toBeInTheDocument();
+    expect(screen.getAllByText(/Withheld — NOT_APPROVED/).length).toBeGreaterThanOrEqual(4);
+    expect(window.location.pathname).toBe('/');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scenario Analysis' }));
+    expect(screen.getByLabelText('Scenario analysis')).toBeInTheDocument();
+    expect(screen.getByText(/not supplied by v1 API/)).toBeInTheDocument();
+    // Clicking Inspect jumps back to Trading Decisions for that decision.
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect' }));
+    expect(mockHook.state.change).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: fixture.decision_id }),
+    );
+    expect(screen.getByLabelText('Trading decisions')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Backtest Studies' }));
+    expect(screen.getByLabelText('Backtest studies')).toBeInTheDocument();
+    expect(screen.getAllByText('btc_momentum_baseline_v0 · 0.1.0-experimental').length).toBeGreaterThanOrEqual(2);
+
+    const nav = screen.getByRole('navigation', { name: 'Connected workspace navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Data & Diagnostics' }));
+    expect(screen.getByLabelText('Data and diagnostics')).toBeInTheDocument();
+    expect(screen.getByText(/SEALED · NOT_APPROVED/)).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/');
+  });
+
+  it('fails closed on denied/disconnected state and on invalid query parameters', async () => {
+    mockHook.state.snapshot = null;
+    mockHook.state.failure = new ConnectedFailure('EVIDENCE_UNAVAILABLE', true);
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Evidence denied or unavailable. No data is displayed.');
+    expect(screen.queryByLabelText('Connected decisions')).not.toBeInTheDocument();
+    cleanup();
+
+    window.history.replaceState({}, '', '/?mode=connected-authentic&extra=1');
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid connected selection.');
+  });
+
+  it('derives diagnostics window from snapshot and withdraws study dates when snapshot is null (REV-01 & REV-03)', async () => {
+    const { rerender } = render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const nav = screen.getByRole('navigation', { name: 'Connected workspace navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Overview' }));
+    expect(screen.getByLabelText('Study overview')).toBeInTheDocument();
+
+    // Withdraw snapshot (e.g. lease expiry / disconnect) while on a supporting view.
+    mockHook.state.snapshot = null;
+    mockHook.state.failure = new ConnectedFailure('DISCONNECTED', true);
+    rerender(<ConnectedEntry authentic />);
+    expect(screen.queryByLabelText('Study overview')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Disconnected or response deadline exceeded.');
+
+    // Diagnostics view must not show hardcoded IS dates when snapshot is null.
+    fireEvent.click(within(nav).getByRole('button', { name: 'Data & Diagnostics' }));
+    expect(screen.getByText('IS only — window not established')).toBeInTheDocument();
+    expect(screen.queryByText(/2025-10-31T00:00:00\+00:00/)).not.toBeInTheDocument();
+  });
+
+  it('separates validity boundaries from chronological timeline events and switches scenarios cleanly (REV-02 & REV-03)', async () => {
+    render(<ConnectedChart chart={makeChartView(true)} />);
+    await act(async () => { await Promise.resolve(); });
+
+    const timeline = screen.getByLabelText('Decision timeline');
+    const eventItems = within(timeline).getAllByRole('listitem');
+    expect(eventItems.map(item => item.textContent)).not.toContainEqual(expect.stringContaining('Valid until boundary'));
+    expect(within(timeline).getByLabelText('Validity boundaries')).toHaveTextContent('Valid until boundary:');
+
+    // Switch to BLOCKED scenario (Adverse OLHC) and back to Reference OHLC.
+    const grid = screen.getByLabelText('Four-scenario comparison');
+    fireEvent.click(within(grid).getByRole('button', { name: 'Adverse OLHC' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(within(grid).getByRole('button', { name: 'Adverse OLHC' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText(/Gross modeled R/)).not.toBeInTheDocument();
+    expect(within(timeline).queryByLabelText('Validity boundaries')).not.toBeInTheDocument();
+
+    fireEvent.click(within(grid).getByRole('button', { name: 'Reference OHLC' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Gross modeled R · WITHHELD / NOT_APPROVED')).toBeInTheDocument();
+  });
+
+  it('applies and clears filters in Trading Decisions view (REV-03)', async () => {
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    fireEvent.change(screen.getByLabelText('UTC timestamp search'), { target: { value: '2025-11-01' } });
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'BLOCKED' } });
+    fireEvent.change(screen.getByLabelText('Sort'), { target: { value: 'oldest' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+    expect(mockHook.state.change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: 'sort=oldest&limit=50&search=2025-11-01&path=BTC_OHLC_PATH_V1&profile=REFERENCE_RAW&category=BLOCKED',
+        cursor: null,
+        decision: null,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(mockHook.state.change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: 'sort=newest&limit=50',
+        cursor: null,
+        decision: null,
+      }),
+    );
+  });
+});

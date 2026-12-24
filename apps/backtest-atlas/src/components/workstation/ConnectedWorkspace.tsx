@@ -1,8 +1,33 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  GitCompareArrows,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { toneBar, toneText } from '../explorer/tone';
 import { ConnectedChart } from './ConnectedChart';
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { categories, laneLabel, paths, profiles } from '@/research/connected-contract';
+import { ConnectedShell, type ConnectedView } from './ConnectedShell';
+import {
+  ConnectedDiagnostics,
+  ConnectedOverview,
+  ConnectedScenarioAnalysis,
+  ConnectedStudies,
+} from './ConnectedSupportingPages';
+import {
+  categories,
+  laneLabel,
+  paths,
+  profiles,
+  type Category,
+  type Decision,
+} from '@/research/connected-contract';
 import { type ConnectedRequest, type ConnectedSnapshot, type FailureCode } from '@/research/connected-client';
 import { useConnectedWorkspace } from '@/research/use-connected-workspace';
+import { cn } from '@/lib/utils';
 
 const defaultQuery = 'sort=newest&limit=50';
 const labels: Record<FailureCode, string> = {
@@ -15,12 +40,33 @@ const labels: Record<FailureCode, string> = {
   INVALID_SELECTION: 'Invalid or unknown explicit study or decision.',
   STALE_CONTINUATION: 'Continuation invalidated.',
 };
-const control = 'rounded border bg-background px-2 py-1.5 text-sm';
-const action = 'rounded border bg-secondary px-3 py-2 text-sm disabled:opacity-40';
+const control = 'h-8 w-full min-w-0 rounded border bg-background px-2 text-xs';
+
+type Tone = 'positive' | 'negative' | 'pending' | 'neutral';
+
+function categoryTone(category: Category): Tone {
+  if (category === 'TARGET') return 'positive';
+  if (category === 'STOP') return 'negative';
+  if (category === 'EXPIRED' || category === 'CENSORED') return 'pending';
+  return 'neutral';
+}
+
+function categoryPill(category: Category): string {
+  switch (category) {
+    case 'TARGET': return 'TGT';
+    case 'STOP': return 'STP';
+    case 'EXPIRED': return 'EXP';
+    case 'BLOCKED': return 'BLK';
+    case 'CENSORED': return 'CNS';
+    case 'UNSUPPORTED': return 'UNS';
+  }
+}
 
 export function ConnectedEntry({ authentic }: { authentic: boolean }) {
   const [initial, setInitial] = useState<ConnectedRequest | null>(null);
   const [invalid, setInvalid] = useState(false);
+  const [view, setView] = useState<ConnectedView>('decisions');
+
   useEffect(() => {
     // Read literal browser URL parameters, not fixture URL coercion/fallbacks.
     const q = new URLSearchParams(window.location.search);
@@ -32,25 +78,41 @@ export function ConnectedEntry({ authentic }: { authentic: boolean }) {
     }
     setInitial({ mode: authentic ? 'AUTHENTIC' : 'FICTIONAL', study: q.get('study'), decision: q.get('decision'), query: defaultQuery, cursor: null });
   }, [authentic]);
-  if (invalid) return <ConnectedFrame authentic={authentic}><p role="alert">Invalid connected selection.</p></ConnectedFrame>;
-  return initial ? <ConnectedWorkspace initial={initial} /> : <ConnectedFrame authentic={authentic}><p role="status">Connecting…</p></ConnectedFrame>;
-}
 
-function ConnectedFrame({ children, authentic }: { children: ReactNode; authentic: boolean }) {
-  return <main className="dark min-h-screen bg-background text-foreground p-4 lg:p-7">
-    <header className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b pb-4">
-      <div><h1 className="text-2xl font-semibold">SignalForge — Backtest Atlas</h1>
-        <p className="text-sm text-primary">{authentic ? 'CONNECTED AUTHENTIC' : 'CONNECTED FICTIONAL'} · IS only</p>
-      </div>
-      {!authentic && <a className={action} href="/">Switch to fixture mode</a>}
-    </header>
-    <p className="mb-4 text-xs text-muted-foreground">{authentic ? 'Saved IS research · SCENARIO_CONDITIONED · execution_valid=false' : 'Fictional PostgreSQL research, not historical observations or executable trading evidence.'}</p>
-    {children}
-  </main>;
+  if (invalid) {
+    return (
+      <ConnectedShell
+        authentic={authentic}
+        view={view}
+        onView={setView}
+        snapshot={null}
+        statusText="Invalid selection"
+        active={false}
+      >
+        <main className="p-6"><p role="alert" className="text-sm text-negative">Invalid connected selection.</p></main>
+      </ConnectedShell>
+    );
+  }
+  if (!initial) {
+    return (
+      <ConnectedShell
+        authentic={authentic}
+        view={view}
+        onView={setView}
+        snapshot={null}
+        statusText="Connecting…"
+        active={false}
+      >
+        <main className="p-6"><p role="status" className="text-sm text-muted-foreground">Connecting…</p></main>
+      </ConnectedShell>
+    );
+  }
+  return <ConnectedWorkspace initial={initial} />;
 }
 
 function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
   const { request, snapshot, failure, active, notice, change, refresh, setNotice } = useConnectedWorkspace(initial);
+  const [view, setView] = useState<ConnectedView>('decisions');
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -59,6 +121,14 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
   const [profile, setProfile] = useState('REFERENCE_RAW');
   const [sort, setSort] = useState('newest');
   const [limit, setLimit] = useState('50');
+
+  const authentic = initial.mode === 'AUTHENTIC';
+  const statusText = snapshot
+    ? 'Transport ready · Evidence ready'
+    : failure
+      ? (failure.transportReady ? 'Transport was ready · Evidence not available' : 'Transport not established')
+      : active ? 'Revalidating…' : 'Disconnected or inactive';
+
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const q = new URLSearchParams({ sort, limit });
@@ -66,122 +136,395 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
     if (from !== '') q.set('from', from);
     if (to !== '') q.set('to', to);
     if (category !== 'all') {
-      q.set('path', path); q.set('profile', profile); q.set('category', category);
+      q.set('path', path);
+      q.set('profile', profile);
+      q.set('category', category);
     }
     setNotice('');
     change({ ...request, query: q.toString(), cursor: null, decision: null });
   }
+
+  function clearFilters() {
+    setSearch('');
+    setFrom('');
+    setTo('');
+    setCategory('all');
+    setPath('BTC_OHLC_PATH_V1');
+    setProfile('REFERENCE_RAW');
+    setSort('newest');
+    setLimit('50');
+    setNotice('');
+    change({ ...request, query: defaultQuery, cursor: null, decision: null });
+  }
+
   function select(id: string) {
     setNotice('');
     change({ ...request, decision: id });
   }
+
+  function inspectFromSupporting(id: string) {
+    setView('decisions');
+    select(id);
+  }
+
   function nextPage() {
     if (snapshot?.page.next_offset == null || snapshot.page.continuation === null) return;
     setNotice('');
-    change({ ...request, decision: null, cursor: {
-      offset: snapshot.page.next_offset, continuation: snapshot.page.continuation,
-    } });
+    change({
+      ...request,
+      decision: null,
+      cursor: { offset: snapshot.page.next_offset, continuation: snapshot.page.continuation },
+    });
   }
+
   function firstPage() {
     setNotice('');
     change({ ...request, cursor: null, decision: null });
   }
+
   function resetSelection() {
     setNotice('');
     change({ ...request, study: null, decision: null, cursor: null });
   }
-  return <ConnectedFrame authentic={initial.mode === 'AUTHENTIC'}>
-    <div className="flex flex-wrap items-center gap-3 mb-4">
-      <button className={action} onClick={refresh} disabled={!active}>Revalidate</button>
-      <button className={action} onClick={resetSelection}>Clear requested selection</button>
-      <span role="status">{snapshot ? 'Transport ready · Evidence ready' : failure
-        ? (failure.transportReady ? 'Transport was ready · Evidence not available' : 'Transport not established')
-        : active ? 'Revalidating…' : 'Disconnected or inactive'}</span>
-    </div>
-    {notice && <p className="mb-3 text-sm" role="status">{notice}</p>}
-    {failure && <p className="mb-3 text-sm" role="alert">{initial.mode === 'AUTHENTIC' && failure.code === 'NOT_CONFIGURED'
-      ? 'Research server is not configured.' : labels[failure.code]}</p>}
-    <form onSubmit={apply} className="flex flex-wrap items-end gap-3 border rounded p-3 mb-4">
-      <label className="grid gap-1 text-xs">UTC timestamp search<input aria-label="UTC timestamp search" className={control} value={search} maxLength={25} onChange={e => setSearch(e.target.value)} /></label>
-      <label className="grid gap-1 text-xs">From UTC date<input aria-label="From UTC date" className={control} type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
-      <label className="grid gap-1 text-xs">To UTC date<input aria-label="To UTC date" className={control} type="date" value={to} onChange={e => setTo(e.target.value)} /></label>
-      <label className="grid gap-1 text-xs">Category<select aria-label="Category" className={control} value={category} onChange={e => setCategory(e.target.value)}>
-        <option value="all">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}
-      </select></label>
-      <label className="grid gap-1 text-xs">Modeled path<select aria-label="Modeled path" className={control} disabled={category === 'all'} value={path} onChange={e => setPath(e.target.value)}>
-        {paths.map(p => <option key={p}>{p}</option>)}
-      </select></label>
-      <label className="grid gap-1 text-xs">Profile<select aria-label="Profile" className={control} disabled={category === 'all'} value={profile} onChange={e => setProfile(e.target.value)}>
-        {profiles.map(p => <option key={p}>{p}</option>)}
-      </select></label>
-      <label className="grid gap-1 text-xs">Sort<select aria-label="Sort" className={control} value={sort} onChange={e => setSort(e.target.value)}>
-        <option value="newest">Newest</option><option value="oldest">Oldest</option>
-      </select></label>
-      <label className="grid gap-1 text-xs">Page size<select aria-label="Page size" className={control} value={limit} onChange={e => setLimit(e.target.value)}>
-        {[1, 10, 50, 100].map(n => <option key={n} value={n}>{n}</option>)}
-      </select></label>
-      <button type="submit" className={action}>Apply filters</button>
-    </form>
-    {snapshot && <>
-      <InventoryView snapshot={snapshot} />
-      <section aria-label="Connected decisions" className="mt-5 border rounded p-3">
-        <h2 className="text-lg font-semibold">Trading decisions</h2>
-        <p className="text-xs text-muted-foreground my-2">Matching common decisions: {snapshot.page.total} · Page offset: {snapshot.page.offset}</p>
-        {snapshot.page.decisions.length === 0 ? <p role="status">No matching decisions.</p> :
-          <div className="grid gap-2">{snapshot.page.decisions.map(d => <button className={action + ' text-left break-all'}
-            key={d.decision_id} aria-label={'Select connected decision ' + d.decision_id}
-            aria-pressed={snapshot.detail?.decision.decision_id === d.decision_id}
-            onClick={() => select(d.decision_id)}>{d.decision_id}</button>)}</div>}
-        <div className="flex flex-wrap gap-2 mt-3">
-          <button className={action} disabled={snapshot.page.offset === 0} onClick={firstPage}>First page</button>
-          <button className={action} disabled={!snapshot.page.has_more} onClick={nextPage}>Next page</button>
+
+  const hasActiveFilter = Boolean(search || from || to || category !== 'all' || sort !== 'newest' || limit !== '50');
+  const selectedId = snapshot?.detail?.decision.decision_id ?? '';
+  const pageDecisions = snapshot?.page.decisions ?? [];
+  const position = pageDecisions.findIndex(d => d.decision_id === selectedId);
+  const stepDecision = (delta: number) => {
+    const next = pageDecisions[position + delta];
+    if (next) select(next.decision_id);
+  };
+
+  return (
+    <ConnectedShell
+      authentic={authentic}
+      view={view}
+      onView={setView}
+      snapshot={snapshot}
+      statusText={statusText}
+      active={active}
+      onRefresh={refresh}
+      onResetSelection={resetSelection}
+    >
+      {(notice || failure) && (
+        <div className="border-b bg-sidebar px-5 py-3 lg:px-7">
+          {notice && <p className="text-xs text-pending" role="status">{notice}</p>}
+          {failure && (
+            <p className="text-xs font-medium text-negative" role="alert">
+              {authentic && failure.code === 'NOT_CONFIGURED'
+                ? 'Research server is not configured.'
+                : labels[failure.code]}
+            </p>
+          )}
         </div>
-      </section>
-      <DecisionView snapshot={snapshot} />
-    </>}
-  </ConnectedFrame>;
+      )}
+
+      {view === 'diagnostics' ? (
+        <ConnectedDiagnostics
+          snapshot={snapshot}
+          authentic={authentic}
+          statusText={statusText}
+          active={active}
+          onRefresh={refresh}
+        />
+      ) : !snapshot ? (
+        <main className="p-6 text-sm text-muted-foreground" role="status">
+          {failure ? 'No evidence is displayed while disconnected or denied.' : 'Loading connected research session…'}
+        </main>
+      ) : view === 'overview' ? (
+        <ConnectedOverview snapshot={snapshot} authentic={authentic} onView={setView} />
+      ) : view === 'scenario-analysis' ? (
+        <ConnectedScenarioAnalysis
+          snapshot={snapshot}
+          authentic={authentic}
+          onInspectDecision={inspectFromSupporting}
+        />
+      ) : view === 'studies' ? (
+        <ConnectedStudies snapshot={snapshot} authentic={authentic} onView={setView} />
+      ) : (
+        <main aria-label="Trading decisions" className="min-w-0">
+          <section
+            aria-label="Connected inventory"
+            className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-b bg-card px-5 py-2.5 text-xs"
+          >
+            <span className="font-semibold">Study: {snapshot.study.study_id}</span>
+            <span className="font-mono text-muted-foreground">Unique actionable decisions: {snapshot.inventory.unique_actionable}</span>
+            <span className="font-mono text-muted-foreground">Lifecycle candidates (not chart qualified): {snapshot.inventory.lifecycle_candidates_not_chart_qualified}</span>
+            <span className="font-mono text-muted-foreground">Exact split decisions: {snapshot.inventory.exact_split_decisions}</span>
+          </section>
+          <div className="decision-browser">
+            <section className="decision-list flex min-w-0 flex-col border-r bg-sidebar" aria-label="Connected decisions">
+              <div className="flex items-center justify-between border-b px-4 py-3">
+                <h2 className="text-xs font-semibold">
+                  Decision inventory
+                  <span className="ml-1.5 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                    {snapshot.page.total}
+                  </span>
+                </h2>
+                <SlidersHorizontal className="size-3.5 text-muted-foreground" />
+              </div>
+
+              <p className="border-b bg-secondary/30 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                {authentic
+                  ? `Saved IS research · ${snapshot.inventory.unique_actionable} unique actionable · SCENARIO_CONDITIONED`
+                  : `Fictional PostgreSQL research · ${snapshot.inventory.unique_actionable} unique actionable`}
+              </p>
+
+              <form onSubmit={apply} className="space-y-2.5 border-b p-3">
+                <label className="relative block">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
+                  <input
+                    aria-label="UTC timestamp search"
+                    placeholder="UTC timestamp prefix…"
+                    className="h-8 w-full rounded border bg-background pl-8 pr-2 font-mono text-xs outline-none focus:border-primary"
+                    value={search}
+                    maxLength={25}
+                    onChange={e => setSearch(e.target.value)}
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="grid gap-1 text-[10px] text-muted-foreground">
+                    Category
+                    <select aria-label="Category" className={control} value={category} onChange={e => setCategory(e.target.value)}>
+                      <option value="all">All categories</option>
+                      {categories.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-[10px] text-muted-foreground">
+                    Sort
+                    <select aria-label="Sort" className={control} value={sort} onChange={e => setSort(e.target.value)}>
+                      <option value="newest">Newest</option>
+                      <option value="oldest">Oldest</option>
+                    </select>
+                  </label>
+                </div>
+
+                {category !== 'all' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="grid gap-1 text-[10px] text-muted-foreground">
+                      Modeled path
+                      <select aria-label="Modeled path" className={control} value={path} onChange={e => setPath(e.target.value)}>
+                        {paths.map(p => <option key={p} value={p}>{p}</option>)}
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-[10px] text-muted-foreground">
+                      Profile
+                      <select aria-label="Profile" className={control} value={profile} onChange={e => setProfile(e.target.value)}>
+                        {profiles.map(p => <option key={p} value={p}>{p}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="grid gap-1 text-[10px] text-muted-foreground">
+                    From UTC date
+                    <input aria-label="From UTC date" type="date" className={control} value={from} onChange={e => setFrom(e.target.value)} />
+                  </label>
+                  <label className="grid gap-1 text-[10px] text-muted-foreground">
+                    To UTC date
+                    <input aria-label="To UTC date" type="date" className={control} value={to} onChange={e => setTo(e.target.value)} />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-end justify-between gap-2">
+                  <label className="grid gap-1 text-[10px] text-muted-foreground">
+                    Page size
+                    <select aria-label="Page size" className="h-8 rounded border bg-background px-2 text-xs" value={limit} onChange={e => setLimit(e.target.value)}>
+                      {[1, 10, 50, 100].map(n => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {hasActiveFilter && (
+                      <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-[10px] text-primary" onClick={clearFilters}>
+                        <X className="size-3" />Clear
+                      </Button>
+                    )}
+                    <Button type="submit" size="sm" className="h-8 text-xs">Apply filters</Button>
+                  </div>
+                </div>
+              </form>
+
+              <div className="border-b px-3 py-2 font-mono text-[10px] text-muted-foreground">
+                Matching common decisions: {snapshot.page.total} · Page offset: {snapshot.page.offset}
+              </div>
+
+              <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b bg-sidebar px-3 py-2">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  aria-label="Previous decision"
+                  title="Previous decision"
+                  disabled={position <= 0}
+                  onClick={() => stepDecision(-1)}
+                >
+                  <ArrowLeft className="size-3.5" />
+                </Button>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {position >= 0 ? `${position + 1} / ${pageDecisions.length}` : `0 / ${pageDecisions.length}`}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  aria-label="Next decision"
+                  title="Next decision"
+                  disabled={position < 0 || position >= pageDecisions.length - 1}
+                  onClick={() => stepDecision(1)}
+                >
+                  <ArrowRight className="size-3.5" />
+                </Button>
+              </div>
+
+              <div className="decision-rows overflow-y-auto">
+                {pageDecisions.length === 0 ? (
+                  <p role="status" className="px-4 py-8 text-center text-xs text-muted-foreground">
+                    No matching decisions.
+                  </p>
+                ) : (
+                  pageDecisions.map(d => (
+                    <ConnectedDecisionRow
+                      key={d.decision_id}
+                      decision={d}
+                      selected={d.decision_id === selectedId}
+                      onSelect={() => select(d.decision_id)}
+                    />
+                  ))
+                )}
+              </div>
+
+              <div className="mt-auto flex items-center justify-between gap-2 border-t p-3">
+                <Button variant="outline" size="sm" className="h-8 text-xs" disabled={snapshot.page.offset === 0} onClick={firstPage}>
+                  First page
+                </Button>
+                <Button variant="outline" size="sm" className="h-8 text-xs" disabled={!snapshot.page.has_more} onClick={nextPage}>
+                  Next page
+                </Button>
+              </div>
+            </section>
+
+            <ConnectedDecisionDetail snapshot={snapshot} />
+          </div>
+        </main>
+      )}
+    </ConnectedShell>
+  );
 }
 
-function InventoryView({ snapshot }: { snapshot: ConnectedSnapshot }) {
-  const inv = snapshot.inventory;
-  return <section aria-label="Connected inventory" className="border rounded p-3">
-    <h2 className="text-lg font-semibold">Study: {snapshot.study.study_id}</h2>
-    <p className="text-xs text-muted-foreground">UTC window: {snapshot.study.is_start} to {snapshot.study.is_end} · Instrument and strategy metadata unavailable.</p>
-    <p className="mt-2">Unique actionable decisions: {inv.unique_actionable}</p>
-    <p>Lifecycle candidates (not chart qualified): {inv.lifecycle_candidates_not_chart_qualified}</p>
-    <p>Exact split decisions: {inv.exact_split_decisions}</p>
-    <div className="overflow-x-auto mt-3"><table className="text-xs w-full text-left">
-      <thead><tr>{['Scenario', 'Actionable', 'Created', 'Completed modeled', 'Blocked', 'Target', 'Stop', 'Expired', 'Censored', 'Unsupported'].map(t => <th className="p-2" key={t}>{t}</th>)}</tr></thead>
-      <tbody>{inv.scenarios.map(s => <tr key={s.path + s.profile} className="border-t">
-        <th className="p-2">{laneLabel(s)}</th>{[s.actionable, s.created, s.completed_modeled, s.blocked, s.target, s.stop, s.expired, s.censored, s.unsupported].map((n, i) => <td key={i} className="p-2 tabular-nums">{n}</td>)}
-      </tr>)}</tbody>
-    </table></div>
-    <p className="mt-2 text-xs text-muted-foreground">Each scenario has its own denominator. Scenario counts are not four independent studies.</p>
-  </section>;
+function ConnectedDecisionRow({
+  decision,
+  selected,
+  onSelect,
+}: {
+  decision: Decision;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const disagrees = new Set(decision.scenarios.map(s => s.category)).size > 1;
+  return (
+    <Button
+      variant="ghost"
+      aria-label={'Select connected decision ' + decision.decision_id}
+      aria-pressed={selected}
+      onClick={onSelect}
+      className={cn(
+        'decision-row h-auto w-full flex-col items-stretch gap-0 whitespace-normal rounded-none border-b border-l-2 border-l-transparent px-3.5 py-3 text-left font-normal',
+        selected && 'selected-decision border-l-primary bg-accent',
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="break-all font-mono text-[11px] font-medium">
+          {decision.decision_id.slice(0, 10)} · {decision.decision_id.slice(11, 16)} UTC
+        </span>
+        {disagrees && (
+          <span title="Scenarios disagree" className="shrink-0 text-pending">
+            <GitCompareArrows className="size-3" />
+          </span>
+        )}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {decision.scenarios.map(s => {
+          const tone = categoryTone(s.category);
+          return (
+            <span
+              key={s.path + s.profile}
+              title={`${laneLabel(s)}: ${s.category}`}
+              aria-label={`${laneLabel(s)}: ${s.category}`}
+              className={cn(
+                'inline-flex h-[18px] min-w-8 items-center justify-center rounded-sm bg-secondary px-1.5 text-[9px] font-medium',
+                toneText[tone],
+              )}
+            >
+              <span className={cn('mr-1 size-1 rounded-full', toneBar[tone])} />
+              {categoryPill(s.category)}
+            </span>
+          );
+        })}
+      </div>
+    </Button>
+  );
 }
 
-function DecisionView({ snapshot }: { snapshot: ConnectedSnapshot }) {
+function ConnectedDecisionDetail({ snapshot }: { snapshot: ConnectedSnapshot }) {
   const detail = snapshot.detail;
-  if (!detail) return <p className="mt-4 text-sm">Select an exact decision to compare four scenario outcomes.</p>;
-  return <article aria-label={'Connected decision ' + detail.decision.decision_id} className="mt-5 border rounded p-3">
-    <h2 className="text-lg font-semibold break-all">{detail.decision.decision_id}</h2>
-    <p className="text-xs text-muted-foreground">SCENARIO_CONDITIONED · execution_valid=false</p>
-    {snapshot.populationReview && <p role="note" className="mt-2 text-xs">{snapshot.populationReview === "AUTHENTIC" ? "Authentic population integration — NOT VERIFIED" : "Fictional population integration review only"} · scientific adoption PROPOSED. OOS SEALED; OOS economic consistency and full-window R NOT_VERIFIED. Modeled R withheld.</p>}
-    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-3">
-      {detail.decision.scenarios.map(s => <section aria-label={laneLabel(s)} key={s.path + s.profile} className="rounded border p-3">
-        <h3 className="font-semibold">{laneLabel(s)}</h3>
-        <p>{s.category}</p><p className="text-xs text-muted-foreground">{s.membership}</p>
-      </section>)}
-    </div>
-    {snapshot.chart && <ConnectedChart chart={snapshot.chart} />}
-    <details open={snapshot.chart?.status !== 'AVAILABLE'} className="mt-4 text-sm">
-      <summary>Categorical API (v1) disclosures</summary>
-      <dl className="grid gap-1 mt-2">
-      <dt>Chart</dt><dd>{detail.chart.status} / {detail.chart.reason_code}</dd>
-      <dt>Detailed lifecycle</dt><dd>{detail.detailed_lifecycle.status} / {detail.detailed_lifecycle.reason_code}</dd>
-      <dt>Economics</dt><dd>{detail.economics.status} / {detail.economics.reason_code}</dd>
-    </dl>
-    </details>
-    <p className="mt-2 text-xs text-muted-foreground">Categories do not establish detailed reasons, observed fills, durations or returns.</p>
-  </article>;
+  if (!detail) {
+    return (
+      <div className="flex min-h-[360px] flex-col items-center justify-center gap-2 p-8 text-center">
+        <p className="text-sm font-medium">Select an exact decision to compare four scenario outcomes.</p>
+        <p className="text-xs text-muted-foreground">
+          {snapshot.inventory.unique_actionable} unique actionable IS decisions · SCENARIO_CONDITIONED · execution_valid=false
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <article aria-label={'Connected decision ' + detail.decision.decision_id} className="min-w-0 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+        <div>
+          <h2 className="break-all font-mono text-base font-semibold">{detail.decision.decision_id}</h2>
+          <p className="mt-1 text-xs text-muted-foreground">SCENARIO_CONDITIONED · execution_valid=false · IS only</p>
+        </div>
+        <span className="rounded border bg-secondary px-2 py-1 font-mono text-[10px] text-muted-foreground">
+          Study: {snapshot.study.study_id}
+        </span>
+      </div>
+
+      {snapshot.populationReview && (
+        <p role="note" className="mt-3 rounded border border-pending/40 bg-pending-soft/30 px-3 py-2 text-xs">
+          {snapshot.populationReview === 'AUTHENTIC'
+            ? 'Authentic population integration — NOT VERIFIED'
+            : 'Fictional population integration review only'} · scientific adoption PROPOSED. OOS SEALED; OOS economic consistency and full-window R NOT_VERIFIED. Modeled R withheld.
+        </p>
+      )}
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {detail.decision.scenarios.map(s => (
+          <section aria-label={laneLabel(s)} key={s.path + s.profile} className="rounded border bg-card p-3">
+            <h3 className="text-xs font-semibold">{laneLabel(s)}</h3>
+            <p className={cn('mt-1 text-sm font-medium', toneText[categoryTone(s.category)])}>{s.category}</p>
+            <p className="text-xs text-muted-foreground">{s.membership}</p>
+          </section>
+        ))}
+      </div>
+
+      {snapshot.chart && <ConnectedChart chart={snapshot.chart} />}
+
+      <details open={snapshot.chart?.status !== 'AVAILABLE'} className="mt-5 rounded border bg-card p-3 text-xs">
+        <summary className="cursor-pointer font-medium">Categorical API (v1) disclosures</summary>
+        <dl className="mt-2 grid gap-1 text-muted-foreground">
+          <div className="flex gap-2"><dt className="font-medium text-foreground">Chart:</dt><dd>{detail.chart.status} / {detail.chart.reason_code}</dd></div>
+          <div className="flex gap-2"><dt className="font-medium text-foreground">Detailed lifecycle:</dt><dd>{detail.detailed_lifecycle.status} / {detail.detailed_lifecycle.reason_code}</dd></div>
+          <div className="flex gap-2"><dt className="font-medium text-foreground">Economics:</dt><dd>{detail.economics.status} / {detail.economics.reason_code}</dd></div>
+        </dl>
+      </details>
+
+      <p className="mt-3 text-[11px] text-muted-foreground">
+        Categories do not establish detailed reasons, observed fills, durations or returns.
+      </p>
+    </article>
+  );
 }
