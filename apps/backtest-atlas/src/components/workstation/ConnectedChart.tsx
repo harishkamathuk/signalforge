@@ -196,20 +196,15 @@ function ConnectedScenarioGrid({
             <div className="mt-2 flex items-start justify-between gap-3">
               <span className={cn('text-xs font-medium', toneText[tone])}>{laneHeadline(lane)}</span>
               <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {lane.membership === 'CREATED' ? `R ${describe(lane.r)}` : 'No fill'}
+                {lane.membership === 'CREATED' ? 'R withheld' : 'No fill'}
               </span>
             </div>
             {lane.membership === 'CREATED' ? (
-              <dl className="mt-3 grid grid-cols-4 gap-2 border-t pt-2 text-[9px]">
-                {fields.map(([key, label]) => (
-                  <div key={key} className="min-w-0">
-                    <dt className="text-muted-foreground">{label}</dt>
-                    <dd className="mt-0.5 break-words font-mono text-[10px]">{describe(lane[key])}</dd>
-                  </div>
-                ))}
-              </dl>
+              <p className="mt-2 border-t pt-1.5 font-mono text-[10px] text-muted-foreground">
+                Entry: {describe(lane.entry_price)} · Exit: {describe(lane.exit_price)}
+              </p>
             ) : (
-              <p className="mt-3 border-t pt-2 text-[10px] text-muted-foreground">
+              <p className="mt-2 border-t pt-1.5 text-[10px] text-muted-foreground">
                 {lane.reason} · {lane.blocking_state}
               </p>
             )}

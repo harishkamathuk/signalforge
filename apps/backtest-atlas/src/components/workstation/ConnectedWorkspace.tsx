@@ -244,8 +244,17 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
         <ConnectedStudies snapshot={snapshot} authentic={authentic} onView={setView} />
       ) : (
         <main aria-label="Trading decisions" className="min-w-0">
+          <section
+            aria-label="Connected inventory"
+            className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-b bg-card px-5 py-2.5 text-xs"
+          >
+            <span className="font-semibold">Study: {snapshot.study.study_id}</span>
+            <span className="font-mono text-muted-foreground">Unique actionable decisions: {snapshot.inventory.unique_actionable}</span>
+            <span className="font-mono text-muted-foreground">Lifecycle candidates (not chart qualified): {snapshot.inventory.lifecycle_candidates_not_chart_qualified}</span>
+            <span className="font-mono text-muted-foreground">Exact split decisions: {snapshot.inventory.exact_split_decisions}</span>
+          </section>
           <div className="decision-browser">
-            <aside className="decision-list flex min-w-0 flex-col border-r bg-sidebar" aria-label="Connected decisions">
+            <section className="decision-list flex min-w-0 flex-col border-r bg-sidebar" aria-label="Connected decisions">
               <div className="flex items-center justify-between border-b px-4 py-3">
                 <h2 className="text-xs font-semibold">
                   Decision inventory
@@ -338,9 +347,8 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
                 </div>
               </form>
 
-              <div className="flex items-center justify-between border-b px-3 py-2 font-mono text-[10px] text-muted-foreground">
-                <span>Matching: {snapshot.page.total}</span>
-                <span>Offset: {snapshot.page.offset}</span>
+              <div className="border-b px-3 py-2 font-mono text-[10px] text-muted-foreground">
+                Matching common decisions: {snapshot.page.total} · Page offset: {snapshot.page.offset}
               </div>
 
               <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b bg-sidebar px-3 py-2">
@@ -396,7 +404,7 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
                   Next page
                 </Button>
               </div>
-            </aside>
+            </section>
 
             <ConnectedDecisionDetail snapshot={snapshot} />
           </div>
@@ -493,31 +501,17 @@ function ConnectedDecisionDetail({ snapshot }: { snapshot: ConnectedSnapshot }) 
         </p>
       )}
 
-      {snapshot.chart ? (
-        <ConnectedChart chart={snapshot.chart} />
-      ) : (
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {detail.decision.scenarios.map(s => (
-            <section aria-label={laneLabel(s)} key={s.path + s.profile} className="rounded border bg-card p-3">
-              <h3 className="text-xs font-semibold">{laneLabel(s)}</h3>
-              <p className={cn('mt-1 text-sm font-medium', toneText[categoryTone(s.category)])}>{s.category}</p>
-              <p className="text-xs text-muted-foreground">{s.membership}</p>
-            </section>
-          ))}
-        </div>
-      )}
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {detail.decision.scenarios.map(s => (
+          <section aria-label={laneLabel(s)} key={s.path + s.profile} className="rounded border bg-card p-3">
+            <h3 className="text-xs font-semibold">{laneLabel(s)}</h3>
+            <p className={cn('mt-1 text-sm font-medium', toneText[categoryTone(s.category)])}>{s.category}</p>
+            <p className="text-xs text-muted-foreground">{s.membership}</p>
+          </section>
+        ))}
+      </div>
 
-      {snapshot.chart?.status === 'UNAVAILABLE' && (
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {detail.decision.scenarios.map(s => (
-            <section aria-label={laneLabel(s)} key={s.path + s.profile} className="rounded border bg-card p-3">
-              <h3 className="text-xs font-semibold">{laneLabel(s)}</h3>
-              <p className={cn('mt-1 text-sm font-medium', toneText[categoryTone(s.category)])}>{s.category}</p>
-              <p className="text-xs text-muted-foreground">{s.membership}</p>
-            </section>
-          ))}
-        </div>
-      )}
+      {snapshot.chart && <ConnectedChart chart={snapshot.chart} />}
 
       <details open={snapshot.chart?.status !== 'AVAILABLE'} className="mt-5 rounded border bg-card p-3 text-xs">
         <summary className="cursor-pointer font-medium">Categorical API (v1) disclosures</summary>
