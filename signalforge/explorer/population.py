@@ -1281,11 +1281,18 @@ def _reconcile_pending(
     expected_outcomes_sha256: str | None = None,
     expected_provenance_raw: str | None = None,
     entries_cache: _EntriesCache | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> None:
     """Resolve every uncertain attempt from a fresh exact DB/artifact comparison."""
-    for path in sorted((store.root / "logs").glob("sf367-" + study_id + "-*.json")):
-        if path.name.endswith(".resolved.json"):
-            continue
+    marker_paths = [
+        path
+        for path in sorted((store.root / "logs").glob("sf367-" + study_id + "-*.json"))
+        if not path.name.endswith(".resolved.json")
+    ]
+    total = len(marker_paths)
+    if progress is not None and total > 0:
+        progress("MARKER_RECONCILIATION", 0, total)
+    for index, path in enumerate(marker_paths, 1):
         resolved = path.with_suffix(".resolved.json")
         if verified_resolved is not None and path.name in verified_resolved:
             # Skip DB re-verification only when both marker and .resolved.json
@@ -1294,6 +1301,8 @@ def _reconcile_pending(
                 os.path.lexists(resolved)
                 and (_stat_sig(path), _stat_sig(resolved)) == verified_resolved[path.name]
             ):
+                if progress is not None and (index % 100 == 0 or index == total):
+                    progress("MARKER_RECONCILIATION", index, total)
                 continue
         marker = metadata(read_private(path, 4096))
         if not isinstance(marker, dict) or set(marker) != {
@@ -1361,6 +1370,8 @@ def _reconcile_pending(
             sync_dir(resolved.parent)
         if verified_resolved is not None:
             verified_resolved[path.name] = (_stat_sig(path), _stat_sig(resolved))
+        if progress is not None and (index % 100 == 0 or index == total):
+            progress("MARKER_RECONCILIATION", index, total)
 
 
 def _pins_for_study(store: ArtifactStore, study_id: str) -> PopulationPins:
@@ -1404,11 +1415,9 @@ def publish_population(
             authentic_bulk_gate()
         entries_cache: _EntriesCache = {}
         verified_resolved: _VerifiedResolved = {}
-        _reconcile_pending(
-            engine, store, study_id,
-            verified_resolved=verified_resolved,
-            entries_cache=entries_cache,
-        )
+        # Establish full inventory, full _guard and SQL outcomes digest once at
+        # entry so entry marker reconciliation uses _live_db_guard instead of
+        # repeating 5x full 18,760-row _load scans per existing marker.
         with engine.connect() as connection:
             rows, _, qid, raw = _load(connection, study_id)
             _guard(connection, store, pins)
@@ -1418,6 +1427,15 @@ def publish_population(
             if manifest is None:
                 raise AdapterUnavailable()
         expected_outcomes_sha = _rows_sql_sha256(rows)
+        _reconcile_pending(
+            engine, store, study_id,
+            verified_resolved=verified_resolved,
+            verified_rows=rows,
+            expected_outcomes_sha256=expected_outcomes_sha,
+            expected_provenance_raw=raw,
+            entries_cache=entries_cache,
+            progress=progress,
+        )
         anchor_lookup: AnchorLookup | None = None
         if pins.classification == "AUTHENTIC" and pins.anchor_case is not None:
             if raw is None:
@@ -1511,14 +1529,15 @@ def publish_population(
                         if not reconcile_only or actual.get("reason_code") != "NOT_PERSISTED":
                             raise AdapterUnavailable()
                 check()
-                _reconcile_pending(
-                    engine, store, study_id,
-                    verified_resolved=verified_resolved,
-                    verified_rows=rows,
-                    expected_outcomes_sha256=expected_outcomes_sha,
-                    expected_provenance_raw=raw,
-                    entries_cache=entries_cache,
-                )
+                if not reconcile_only:
+                    _reconcile_pending(
+                        engine, store, study_id,
+                        verified_resolved=verified_resolved,
+                        verified_rows=rows,
+                        expected_outcomes_sha256=expected_outcomes_sha,
+                        expected_provenance_raw=raw,
+                        entries_cache=entries_cache,
+                    )
                 checkpoint("RECONCILED")
                 check_population_revocation(store)
                 if index % 100 == 0 or index == len(keys):
@@ -1527,3 +1546,17 @@ def publish_population(
                 if phase != "PRECOMMIT":
                     raise PopulationRecoveryRequired(phase) from None
                 raise
+        if reconcile_only:
+            # Read-only reconciliation writes no _pending markers in the loop;
+            # run one exit marker pass under publication_lock to catch any
+            # concurrently introduced or tampered markers without D directory scans.
+            check()
+            _reconcile_pending(
+                engine, store, study_id,
+                verified_resolved=verified_resolved,
+                verified_rows=rows,
+                expected_outcomes_sha256=expected_outcomes_sha,
+                expected_provenance_raw=raw,
+                entries_cache=entries_cache,
+            )
+            check_population_revocation(store)

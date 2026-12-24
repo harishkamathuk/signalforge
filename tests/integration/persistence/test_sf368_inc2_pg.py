@@ -35,6 +35,7 @@ from signalforge.explorer.population import (
     registered_population,
 )
 from signalforge.explorer.research_api import ResearchAPI
+from signalforge.explorer.scope import utc
 from signalforge.persistence.research_models import charts, outcomes
 
 
@@ -67,17 +68,18 @@ def test_pg_live_db_guard_matches_sql_sha_and_catches_same_cardinality_mutation(
                 current = conn.scalar(
                     sa.select(outcomes.c.category).where(
                         outcomes.c.study_id == pins.study_id,
-                        outcomes.c.decision_end == unrelated_stamp,
+                        outcomes.c.decision_end == utc(unrelated_stamp),
                         outcomes.c.path == "BTC_OHLC_PATH_V1",
                         outcomes.c.profile == "REFERENCE_RAW",
                     )
                 )
+                assert current is not None
                 replacement = "STOP" if current != "STOP" else "TARGET"
                 conn.execute(
                     outcomes.update()
                     .where(
                         outcomes.c.study_id == pins.study_id,
-                        outcomes.c.decision_end == unrelated_stamp,
+                        outcomes.c.decision_end == utc(unrelated_stamp),
                         outcomes.c.path == "BTC_OHLC_PATH_V1",
                         outcomes.c.profile == "REFERENCE_RAW",
                     )
@@ -205,3 +207,101 @@ def test_pg_interrupted_registration_after_entries_index_resumes_and_denies_tamp
     assert (store.root / "registrations" / (root_case + ".json")).exists()
     _, manifest = registered_population(store, pins.study_id, rows, pins.qualification_id, None)
     assert manifest is not None and manifest.disposition == "REGISTERED_INVENTORY_COMPLETE"
+
+
+def test_pg_sf440_reconcile_only_uses_live_db_guard_at_entry_and_catches_mid_entry_mutation(
+    population, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, store, _, pins, _, _, _, rows = population
+    prepare(population)
+    publish_population(engine, store, pins.study_id)
+
+    keys = sorted({r[0] for r in rows})
+    marker_paths = [
+        p for p in sorted((store.root / "logs").glob(f"sf367-{pins.study_id}-*.json"))
+        if not p.name.endswith(".resolved.json")
+    ]
+    assert len(marker_paths) >= 2
+
+    # 1. Fresh reconcile_only=True emits MARKER_RECONCILIATION + RECONCILIATION
+    # and runs full _load only at entry (not per marker), while catching a
+    # concurrently introduced unresolved marker at exit.
+    load_count = 0
+    real_load = pop_mod._load
+
+    def counting_load(conn, sid):
+        nonlocal load_count
+        load_count += 1
+        return real_load(conn, sid)
+
+    monkeypatch.setattr(pop_mod, "_load", counting_load)
+    concurrent_marker = store.root / "logs" / f"sf367-{pins.study_id}-{'c' * 32}.json"
+    injected = {"done": False}
+
+    def inject_concurrent(phase: str) -> None:
+        if phase == "RECONCILED" and not injected["done"]:
+            injected["done"] = True
+            expected, _ = registered_population(
+                store, pins.study_id, rows, pins.qualification_id, keys[0],
+            )
+            assert expected is not None
+            write_new(
+                concurrent_marker,
+                encoded({
+                    "study_id": pins.study_id,
+                    "decision": keys[0],
+                    "projection_sha256": digest(encoded(expected)),
+                }),
+            )
+
+    events: list[tuple[str, int, int]] = []
+    publish_population(
+        engine, store, pins.study_id,
+        reconcile_only=True,
+        checkpoint=inject_concurrent,
+        progress=lambda s, d, t: events.append((s, d, t)),
+    )
+    # _load runs at entry + inside entry _guard only (not 5x per marker).
+    assert load_count <= 3
+    assert events[0] == ("MARKER_RECONCILIATION", 0, len(marker_paths))
+    assert ("MARKER_RECONCILIATION", len(marker_paths), len(marker_paths)) in events
+    assert ("RECONCILIATION", 0, len(keys)) in events
+    assert events[-1] == ("RECONCILIATION", len(keys), len(keys))
+    assert concurrent_marker.with_suffix(".resolved.json").exists()
+
+    # 2. Same-cardinality in-place mutation of an unrelated outcome mid-entry
+    # marker reconciliation fails closed immediately via _live_db_guard.
+    mutated = {"done": False}
+    real_read_chart = pop_mod.read_chart
+
+    def mutate_during_first_marker(conn, sid, key, r, cls, exp):
+        result = real_read_chart(conn, sid, key, r, cls, exp)
+        if not mutated["done"]:
+            mutated["done"] = True
+            with engine.begin() as mut_conn:
+                current = mut_conn.scalar(
+                    sa.select(outcomes.c.category).where(
+                        outcomes.c.study_id == pins.study_id,
+                        outcomes.c.decision_end == utc(keys[-1]),
+                        outcomes.c.path == "BTC_OHLC_PATH_V1",
+                        outcomes.c.profile == "REFERENCE_RAW",
+                    )
+                )
+                assert current is not None
+                replacement = "STOP" if current != "STOP" else "TARGET"
+                mut_conn.execute(
+                    outcomes.update()
+                    .where(
+                        outcomes.c.study_id == pins.study_id,
+                        outcomes.c.decision_end == utc(keys[-1]),
+                        outcomes.c.path == "BTC_OHLC_PATH_V1",
+                        outcomes.c.profile == "REFERENCE_RAW",
+                    )
+                    .values(category=replacement)
+                )
+        return result
+
+    monkeypatch.setattr(pop_mod, "read_chart", mutate_during_first_marker)
+    with pytest.raises(AdapterUnavailable):
+        publish_population(engine, store, pins.study_id, reconcile_only=True)
+    assert mutated["done"] is True
