@@ -35,6 +35,7 @@ from signalforge.explorer.population import (
     registered_population,
 )
 from signalforge.explorer.research_api import ResearchAPI
+from signalforge.explorer.scope import utc
 from signalforge.persistence.research_models import charts, outcomes
 
 
@@ -67,17 +68,18 @@ def test_pg_live_db_guard_matches_sql_sha_and_catches_same_cardinality_mutation(
                 current = conn.scalar(
                     sa.select(outcomes.c.category).where(
                         outcomes.c.study_id == pins.study_id,
-                        outcomes.c.decision_end == unrelated_stamp,
+                        outcomes.c.decision_end == utc(unrelated_stamp),
                         outcomes.c.path == "BTC_OHLC_PATH_V1",
                         outcomes.c.profile == "REFERENCE_RAW",
                     )
                 )
+                assert current is not None
                 replacement = "STOP" if current != "STOP" else "TARGET"
                 conn.execute(
                     outcomes.update()
                     .where(
                         outcomes.c.study_id == pins.study_id,
-                        outcomes.c.decision_end == unrelated_stamp,
+                        outcomes.c.decision_end == utc(unrelated_stamp),
                         outcomes.c.path == "BTC_OHLC_PATH_V1",
                         outcomes.c.profile == "REFERENCE_RAW",
                     )
@@ -280,17 +282,18 @@ def test_pg_sf440_reconcile_only_uses_live_db_guard_at_entry_and_catches_mid_ent
                 current = mut_conn.scalar(
                     sa.select(outcomes.c.category).where(
                         outcomes.c.study_id == pins.study_id,
-                        outcomes.c.decision_end == keys[-1],
+                        outcomes.c.decision_end == utc(keys[-1]),
                         outcomes.c.path == "BTC_OHLC_PATH_V1",
                         outcomes.c.profile == "REFERENCE_RAW",
                     )
                 )
+                assert current is not None
                 replacement = "STOP" if current != "STOP" else "TARGET"
                 mut_conn.execute(
                     outcomes.update()
                     .where(
                         outcomes.c.study_id == pins.study_id,
-                        outcomes.c.decision_end == keys[-1],
+                        outcomes.c.decision_end == utc(keys[-1]),
                         outcomes.c.path == "BTC_OHLC_PATH_V1",
                         outcomes.c.profile == "REFERENCE_RAW",
                     )
