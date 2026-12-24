@@ -223,7 +223,7 @@ def test_aggregation_environment_mismatch(artifacts, monkeypatch):
     assert not output.exists()
 
 
-def test_empty_shard_rejected():
+def test_empty_shard_rejected(monkeypatch):
     records = {shard: manifest(shard) for shard in gate.SHARDS}
     for record in records.values():
         record["inventory"].remove(NODES[-1])
@@ -231,6 +231,8 @@ def test_empty_shard_rejected():
             record["deselected"].remove(NODES[-1])
     records["D"]["selected"] = []
     records["D"]["reports"] = []
+    without_d = {k: v for k, v in STUB_ALLOCATION.items() if v != "D"}
+    monkeypatch.setattr(gate, "load_allocation", lambda: dict(without_d))
     with pytest.raises(ValueError, match="incorrect selection"):
         check_shards(records, IDENTITY)
 
@@ -288,7 +290,14 @@ def write_costs(tmp_path, modules, raw=None):
         path.write_text(raw)
     else:
         path.write_text(json.dumps(
-            {"provenance": {"source": "fixture"}, "modules": modules}))
+            {
+                "provenance": {
+                    "source": "fixture",
+                    "method": "per-module median",
+                    "runs": ["1"],
+                },
+                "modules": modules,
+            }))
     return path
 
 
@@ -362,23 +371,69 @@ def test_generate_missing_timing_default(tmp_path):
 
 
 @pytest.mark.parametrize("raw", [
-    '{"provenance": {"s": 1}, "modules": {"tests/unit/test_a.py": -1}}',
-    '{"provenance": {"s": 1}, "modules": {"tests/unit/test_a.py": "30"}}',
-    '{"provenance": {"s": 1}, "modules": {"tests/unit/test_a.py": true}}',
-    '{"provenance": {"s": 1}, "modules": {"scripts/test_a.py": 1}}',
-    '{"provenance": {"s": 1}, "modules": {}}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "modules": {"tests/unit/test_a.py": -1}}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "modules": {"tests/unit/test_a.py": "30"}}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "modules": {"tests/unit/test_a.py": true}}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "modules": {"scripts/test_a.py": 1}}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]}, "modules": {}}',
     '{"modules": {"tests/unit/test_a.py": 1}}',
-    '{"provenance": {"s": 1}, "modules": {"tests/unit/test_a.py": 1}, "extra": 1}',
-    '{"provenance": {"s": 1}, "provenance": {"s": 2},'
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "modules": {"tests/unit/test_a.py": 1}, "extra": 1}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "provenance": {"source": "g", "method": "m", "runs": ["2"]},'
     ' "modules": {"tests/unit/test_a.py": 1}}',
-    '{"provenance": {"s": 1}, "modules": {"tests/unit/test_a.py": null}}',
-    '{"provenance": {"s": 1}, "modules": {"tests/unit/test_a.py": NaN}}',
-    '{"provenance": {"s": 1}, "modules": {"tests/unit/test_a.py": Infinity}}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "modules": {"tests/unit/test_a.py": null}}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "modules": {"tests/unit/test_a.py": NaN}}',
+    '{"provenance": {"source": "f", "method": "m", "runs": ["1"]},'
+    ' "modules": {"tests/unit/test_a.py": Infinity}}',
 ])
 def test_generate_rejects_malformed_costs(tmp_path, raw):
     costs = write_costs(tmp_path, None, raw=raw)
     with pytest.raises(ValueError):
         gate.load_costs(costs)
+
+
+@pytest.mark.parametrize("bad_provenance", [
+    {},
+    {"source": "f"},
+    {"source": "f", "method": "m"},
+    {"source": "", "method": "m", "runs": ["1"]},
+    {"source": "f", "method": "   ", "runs": ["1"]},
+    {"source": "f", "method": "m", "runs": []},
+    {"source": "f", "method": "m", "runs": "1"},
+    {"source": "f", "method": "m", "runs": [1]},
+    {"source": "f", "method": "m", "runs": ["1", ""]},
+    {"source": "f", "method": "m", "runs": ["1", "1"]},
+])
+def test_load_costs_and_read_allocation_reject_malformed_provenance(
+    tmp_path, bad_provenance,
+):
+    costs = tmp_path / "bad_prov_costs.json"
+    costs.write_text(json.dumps(
+        {"provenance": bad_provenance, "modules": {"tests/unit/test_a.py": 1}}))
+    with pytest.raises(ValueError, match="provenance"):
+        gate.load_costs(costs)
+
+    valid_costs = write_costs(tmp_path, {
+        "tests/unit/test_a.py": 10,
+        "tests/unit/test_b.py": 5,
+        "tests/unit/test_c.py": 1,
+        "tests/unit/test_d.py": 1,
+    })
+    output = tmp_path / "allocation.json"
+    gate.generate(valid_costs, output)
+    record = json.loads(output.read_text(encoding="utf-8"))
+    record["provenance"] = bad_provenance
+    bad_manifest = tmp_path / "bad_prov_manifest.json"
+    bad_manifest.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    with pytest.raises(ValueError, match="provenance"):
+        gate.read_allocation(bad_manifest)
 
 
 def test_generate_rejects_empty_shard(tmp_path):
@@ -540,3 +595,88 @@ def test_recorder_does_not_mask_modifyitems_failure():
     # not raise "selection changed" and must leave finished=False.
     recorder.pytest_collection_finish(SimpleNamespace(items=items))
     assert recorder.finished is False
+
+
+def test_obsolete_deleted_module_rejected_in_recorder_and_check_shards():
+    from types import SimpleNamespace
+
+    # Drop tests/integration/test_example.py (shard A still has scenario_execution).
+    reduced_nodes = NODES[1:]
+    recorder = gate.Recorder("A")
+    items = [SimpleNamespace(nodeid=node) for node in reduced_nodes]
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
+    with pytest.raises(ValueError, match="obsolete test module"):
+        recorder.pytest_collection_modifyitems(config, items)
+    recorder.pytest_collection_finish(SimpleNamespace(items=items))
+    assert recorder.finished is False
+
+    records = {shard: manifest(shard) for shard in gate.SHARDS}
+    for shard, record in records.items():
+        record["inventory"] = reduced_nodes.copy()
+        record["selected"] = [n for n in reduced_nodes if partition(n) == shard]
+        record["deselected"] = [n for n in reduced_nodes if partition(n) != shard]
+        record["reports"] = [
+            [n, phase, "passed", False] for n in record["selected"] for phase in PHASES
+        ]
+    with pytest.raises(ValueError, match="obsolete test module"):
+        check_shards(records, IDENTITY)
+
+
+def test_renamed_module_rejected_in_recorder():
+    from types import SimpleNamespace
+
+    renamed_nodes = [
+        "tests/integration/test_renamed_example.py::test_one",
+        *NODES[1:],
+    ]
+    recorder = gate.Recorder("A")
+    items = [SimpleNamespace(nodeid=node) for node in renamed_nodes]
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: None))
+    with pytest.raises(ValueError, match="unknown test module"):
+        recorder.pytest_collection_modifyitems(config, items)
+    recorder.pytest_collection_finish(SimpleNamespace(items=items))
+    assert recorder.finished is False
+
+
+@pytest.mark.parametrize("field,bad_value,expected_match", [
+    ("sort", "cost ascending", "unexpected allocation sort rule"),
+    ("assign", "round-robin", "unexpected allocation assign rule"),
+    ("missing_timing_policy", "estimates, not guaranteed duration bounds",
+     "unexpected missing timing policy"),
+    ("extra_key", "unexpected", "unexpected allocation rule fields"),
+    ("sort", None, "unexpected allocation sort rule"),
+])
+def test_read_allocation_rejects_malformed_rule_metadata(
+    tmp_path, field, bad_value, expected_match,
+):
+    costs = write_costs(tmp_path, {
+        "tests/unit/test_a.py": 10,
+        "tests/unit/test_b.py": 5,
+        "tests/unit/test_c.py": 1,
+        "tests/unit/test_d.py": 1,
+    })
+    output = tmp_path / "allocation.json"
+    gate.generate(costs, output)
+    record = json.loads(output.read_text(encoding="utf-8"))
+    record["rule"][field] = bad_value
+    bad_path = tmp_path / "bad_rule.json"
+    bad_path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    with pytest.raises(ValueError, match=expected_match):
+        gate.read_allocation(bad_path)
+
+
+def test_read_allocation_rejects_missing_rule_field(tmp_path):
+    costs = write_costs(tmp_path, {
+        "tests/unit/test_a.py": 10,
+        "tests/unit/test_b.py": 5,
+        "tests/unit/test_c.py": 1,
+        "tests/unit/test_d.py": 1,
+    })
+    output = tmp_path / "allocation.json"
+    gate.generate(costs, output)
+    record = json.loads(output.read_text(encoding="utf-8"))
+    del record["rule"]["assign"]
+    bad_path = tmp_path / "missing_rule_field.json"
+    bad_path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    with pytest.raises(ValueError, match="unexpected allocation rule fields"):
+        gate.read_allocation(bad_path)

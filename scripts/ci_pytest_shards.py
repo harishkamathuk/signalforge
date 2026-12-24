@@ -29,6 +29,14 @@ import pytest
 SHARDS = ("A", "B", "C", "D")
 PHASES = ("setup", "call", "teardown")
 RULE_NAME = "lpt-1"
+RULE_SORT = "cost descending, module path ascending"
+RULE_ASSIGN = "least-loaded shard, ties by shard label A<B<C<D"
+RULE_MISSING_TIMING_POLICY = (
+    "conservative default equals the largest observed cost; "
+    "estimates, not guaranteed duration bounds"
+)
+RULE_FIELDS = {"name", "sort", "assign", "missing_timing_policy", "default_cost"}
+PROVENANCE_REQUIRED_FIELDS = {"source", "method", "runs"}
 MANIFEST_PATH = Path(__file__).with_name("ci_pytest_shard_allocation.json")
 MANIFEST_FIELDS = {"rule", "provenance", "costs", "missing_timing",
                    "allocation", "shard_totals"}
@@ -56,6 +64,26 @@ def reject_duplicate_keys(pairs):
     keys = [key for key, _ in pairs]
     require(len(set(keys)) == len(keys), "duplicate key in JSON input")
     return dict(pairs)
+
+
+def validate_provenance(provenance):
+    """Require minimum structured provenance metadata (source, method, runs)."""
+    require(isinstance(provenance, dict) and bool(provenance),
+            "provenance must be a non-empty object")
+    require(PROVENANCE_REQUIRED_FIELDS <= set(provenance),
+            "provenance missing required metadata (source, method, runs)")
+    for field in ("source", "method"):
+        value = provenance[field]
+        require(isinstance(value, str) and bool(value.strip()),
+                f"provenance.{field} must be a non-empty string")
+    runs = provenance["runs"]
+    require(
+        isinstance(runs, list)
+        and bool(runs)
+        and all(isinstance(item, str) and bool(item.strip()) for item in runs)
+        and len(set(runs)) == len(runs),
+        "provenance.runs must be a non-empty list of unique non-empty strings",
+    )
 
 
 def allocate(costs, default_cost):
@@ -87,13 +115,14 @@ def read_allocation(path=MANIFEST_PATH):
     require(isinstance(record, dict) and set(record) == MANIFEST_FIELDS,
             "unexpected allocation manifest fields")
     rule = record["rule"]
-    require(isinstance(rule, dict) and rule.get("name") == RULE_NAME,
-            "unknown allocation rule")
-    require(isinstance(rule.get("missing_timing_policy"), str)
-            and "estimates, not guaranteed duration bounds"
-            in rule["missing_timing_policy"], "missing timing policy absent")
-    require(isinstance(record["provenance"], dict) and record["provenance"],
-            "provenance must be a non-empty object")
+    require(isinstance(rule, dict) and set(rule) == RULE_FIELDS,
+            "unexpected allocation rule fields")
+    require(rule["name"] == RULE_NAME, "unknown allocation rule")
+    require(rule["sort"] == RULE_SORT, "unexpected allocation sort rule")
+    require(rule["assign"] == RULE_ASSIGN, "unexpected allocation assign rule")
+    require(rule["missing_timing_policy"] == RULE_MISSING_TIMING_POLICY,
+            "unexpected missing timing policy")
+    validate_provenance(record["provenance"])
     costs = record["costs"]
     require(isinstance(costs, dict) and costs, "costs must be a non-empty object")
     for module, cost in costs.items():
@@ -141,6 +170,27 @@ def load_allocation():
     if _ALLOCATION_CACHE is None:
         _ALLOCATION_CACHE = dict(read_allocation()["allocation"])
     return _ALLOCATION_CACHE
+
+
+def check_inventory_modules(inventory):
+    """Require exact equality between collected test modules and the manifest."""
+    collected = {
+        require_test_module(node.split("::", 1)[0], "unexpected test path")
+        for node in inventory
+    }
+    allocated = set(load_allocation())
+    unknown = sorted(collected - allocated)
+    require(
+        not unknown,
+        f"unknown test module(s): {', '.join(unknown)}; "
+        "regenerate ci_pytest_shard_allocation.json",
+    )
+    obsolete = sorted(allocated - collected)
+    require(
+        not obsolete,
+        f"obsolete test module(s) in allocation manifest: {', '.join(obsolete)}; "
+        "regenerate ci_pytest_shard_allocation.json",
+    )
 
 
 def partition(nodeid):
@@ -206,6 +256,7 @@ class Recorder:
     def pytest_collection_modifyitems(self, config, items):
         self.inventory = [item.nodeid for item in items]
         require(len(set(self.inventory)) == len(self.inventory), "duplicate collected nodeid")
+        check_inventory_modules(self.inventory)
         chosen = [item for item in items if partition(item.nodeid) == self.shard]
         omitted = [item for item in items if partition(item.nodeid) != self.shard]
         self.selected = [item.nodeid for item in chosen]
@@ -242,6 +293,7 @@ def check_manifest(record, shard, expected_identity):
     require(bool(inventory) and len(set(inventory)) == len(inventory), "bad inventory")
     expected = [node for node in inventory if partition(node) == shard]
     require(bool(expected) and record["selected"] == expected, "incorrect selection")
+    check_inventory_modules(inventory)
     omitted = [node for node in inventory if partition(node) != shard]
     require(Counter(record["deselected"]) == Counter(omitted), "unexpected deselection")
     # Require exactly one passing setup/call/teardown for every assigned item.
@@ -308,8 +360,7 @@ def load_costs(path):
                         object_pairs_hook=reject_duplicate_keys)
     require(isinstance(record, dict) and set(record) == COSTS_FIELDS,
             "unexpected costs input fields")
-    require(isinstance(record["provenance"], dict) and record["provenance"],
-            "provenance must be a non-empty object")
+    validate_provenance(record["provenance"])
     modules = record["modules"]
     require(isinstance(modules, dict) and bool(modules),
             "modules must be a non-empty object")
@@ -337,11 +388,9 @@ def generate(costs_path, output_path):
     manifest = {
         "rule": {
             "name": RULE_NAME,
-            "sort": "cost descending, module path ascending",
-            "assign": "least-loaded shard, ties by shard label A<B<C<D",
-            "missing_timing_policy": "conservative default equals the largest "
-                                    "observed cost; estimates, not guaranteed "
-                                    "duration bounds",
+            "sort": RULE_SORT,
+            "assign": RULE_ASSIGN,
+            "missing_timing_policy": RULE_MISSING_TIMING_POLICY,
             "default_cost": default_cost,
         },
         "provenance": record["provenance"],

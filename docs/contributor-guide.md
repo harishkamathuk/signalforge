@@ -137,7 +137,8 @@ fail-closed at every use: the stored allocation must be exactly what the
 recorded longest-first rule (cost descending, module path ascending;
 least-loaded shard, ties by label `A<B<C<D`) reproduces from the stored
 per-module costs. Whole-module boundaries and collection order are
-preserved; a module missing from the manifest fails collection closed.
+preserved; any mismatch between collected test modules and the manifest
+(missing or obsolete modules) fails collection closed.
 
 Generation is explicit and never part of ordinary CI execution. After
 adding, deleting or renaming a test module — or when refreshing timings
