@@ -129,6 +129,53 @@ tests and aggregate validation. The PR's exact candidate revision must pass
 applicable gates. The local whitespace command checks unstaged changes; also
 check staged changes and the committed PR diff as appropriate.
 
+## Pytest shard allocation
+
+Test modules are assigned to the four pytest shards by the checked-in
+allocation manifest `scripts/ci_pytest_shard_allocation.json`, validated
+fail-closed at every use: the stored allocation must be exactly what the
+recorded longest-first rule (cost descending, module path ascending;
+least-loaded shard, ties by label `A<B<C<D`) reproduces from the stored
+per-module costs. Whole-module boundaries and collection order are
+preserved; a module missing from the manifest fails collection closed.
+
+Generation is explicit and never part of ordinary CI execution. After
+adding, deleting or renaming a test module — or when refreshing timings
+from natural successful CI runs — regenerate the manifest from an observed
+timing-costs document and review the diff like any other source change:
+
+```bash
+python -m scripts.ci_pytest_shards generate <costs.json> \
+  scripts/ci_pytest_shard_allocation.json
+```
+
+The costs document records provenance (source runs, method) and one
+planning cost per module in JUnit seconds, or `null` for a module without
+observed timing (such as a newly added test module before CI timing data
+exist). Removing a test module requires deleting its entry from the costs
+document and regenerating the manifest. Missing timings are planned
+conservatively at the largest observed cost, are listed explicitly under
+`missing_timing`, and — like all recorded costs — are planning estimates,
+never guaranteed duration bounds. Estimated weights do not bound actual run
+duration.
+
+Rollback is a single revert of the manifest and helper: every integrity
+gate (inventory completeness and disjointness, exact executed test
+identities, coverage verification, migration safeguards, aggregate
+fail-closed validation) is independent of the allocation table.
+
+SF-430's modelled expectation is a critical-path shard of about 410s
+pytest time. The longest shard is granularity-limited by the indivisible
+whole module `tests/integration/persistence/test_sf367_population.py`
+(~410s observed), so whenever total suite duration puts ~410s above 125%
+of the mean shard duration (as on the 168-module Task 1 baseline, ~127%
+of mean; ~122.5% on the reconciled 172-module inventory), exceeding 125%
+is a recorded granularity-limited exception, not a compliance failure.
+Operational acceptance targets (median critical-path job wall <=500s,
+median maximum-shard JUnit time <=440s, median aggregate runner wall
+increase <=10%, across five natural successful develop CI runs) are
+proposed targets, not measured results.
+
 ## Reproduce the smoke example
 
 ```bash

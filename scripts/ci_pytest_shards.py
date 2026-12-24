@@ -1,10 +1,20 @@
-"""Deterministic CI-only pytest partition and fail-closed evidence verification."""
+"""Deterministic CI-only pytest partition and fail-closed evidence verification.
+
+Shard assignment is driven by a version-controlled allocation manifest,
+``ci_pytest_shard_allocation.json``, produced only by the explicit
+``generate`` subcommand from an observed timing-costs document. Generation
+never happens during ordinary CI execution: a module missing from the
+manifest fails collection closed until the manifest is regenerated and
+reviewed. Rollback is reverting the manifest (and this script) to the
+previous revision; all integrity gates are independent of the allocation.
+"""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -17,36 +27,12 @@ import coverage
 import pytest
 
 SHARDS = ("A", "B", "C", "D")
-RESEARCH = "tests/unit/research/"
-# Frozen whole-module allocation: recent CI #47874359413 identifies economic
-# reporting, guarded diagnostics and v2 custody/operator tests as hot spots.
-ECONOMIC = frozenset({
-    RESEARCH + "test_sf308_is_economic_report.py",
-    RESEARCH + "test_sf308_guarded_diagnostic.py",
-})
-V2 = frozenset({
-    RESEARCH + "test_sf308_external_revision_authority.py",
-    RESEARCH + "test_sf308_protected_v2_authority.py",
-    RESEARCH + "test_sf308_protected_v2_custody.py",
-    RESEARCH + "test_sf308_protected_v2_operator.py",
-    RESEARCH + "test_sf308_science_v2.py",
-    RESEARCH + "test_sf308_science_v2_custody.py",
-})
-# SF315 rebalance: complete JUnit module timings from CI 50307042119.
-# Move 108.669s A -> B and 103.916s D -> C; retain whole modules.
-REBALANCE_B = frozenset({
-    "tests/integration/persistence/test_sf365_import.py",
-    "tests/integration/persistence/test_sf366_api.py",
-    "tests/integration/persistence/test_migrations.py",
-    "tests/integration/persistence/test_sf367_chart.py",
-})
-REBALANCE_C = frozenset({
-    "tests/unit/research/test_sf296_prospective_guarded.py",
-    "tests/unit/explorer/test_artifact.py",
-    "tests/unit/research/test_sf308_v2_disclosure_e2e.py",
-})
-HEAVY = "tests/unit/research/test_scenario_execution.py"
 PHASES = ("setup", "call", "teardown")
+RULE_NAME = "lpt-1"
+MANIFEST_PATH = Path(__file__).with_name("ci_pytest_shard_allocation.json")
+MANIFEST_FIELDS = {"rule", "provenance", "costs", "missing_timing",
+                   "allocation", "shard_totals"}
+COSTS_FIELDS = {"provenance", "modules"}
 
 
 def require(condition, message):
@@ -54,20 +40,116 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def require_test_module(path, message):
+    require(isinstance(path, str) and path.startswith("tests/")
+            and path.endswith(".py") and "::" not in path, message)
+    return path
+
+
+def valid_cost(cost):
+    return (cost is None or (isinstance(cost, (int, float))
+                             and not isinstance(cost, bool)
+                             and math.isfinite(cost) and cost >= 0))
+
+
+def reject_duplicate_keys(pairs):
+    keys = [key for key, _ in pairs]
+    require(len(set(keys)) == len(keys), "duplicate key in JSON input")
+    return dict(pairs)
+
+
+def allocate(costs, default_cost):
+    """Deterministic longest-first whole-module assignment across four shards.
+
+    Modules sort by (cost descending, module path ascending); each module is
+    assigned to the shard with the smallest current load, ties broken by
+    shard label order A < B < C < D. Costs are planning estimates derived
+    from observed JUnit timings; they are never guaranteed duration bounds.
+    A module without observed timing uses ``default_cost``.
+    """
+    loads = {shard: 0.0 for shard in SHARDS}
+    allocation = {}
+    for module in sorted(costs, key=lambda name: (
+            -(costs[name] if costs[name] is not None else default_cost), name)):
+        cost = default_cost if costs[module] is None else costs[module]
+        shard = min(SHARDS, key=lambda label: (loads[label], label))
+        loads[shard] += cost
+        allocation[module] = shard
+    return allocation, loads
+
+
+def read_allocation(path=MANIFEST_PATH):
+    """Load and fail-closed validate a generated allocation manifest."""
+    record = json.loads(
+        Path(path).read_text(encoding="utf-8"),
+        object_pairs_hook=reject_duplicate_keys,
+    )
+    require(isinstance(record, dict) and set(record) == MANIFEST_FIELDS,
+            "unexpected allocation manifest fields")
+    rule = record["rule"]
+    require(isinstance(rule, dict) and rule.get("name") == RULE_NAME,
+            "unknown allocation rule")
+    require(isinstance(rule.get("missing_timing_policy"), str)
+            and "estimates, not guaranteed duration bounds"
+            in rule["missing_timing_policy"], "missing timing policy absent")
+    require(isinstance(record["provenance"], dict) and record["provenance"],
+            "provenance must be a non-empty object")
+    costs = record["costs"]
+    require(isinstance(costs, dict) and costs, "costs must be a non-empty object")
+    for module, cost in costs.items():
+        require_test_module(module, f"unexpected cost module {module!r}")
+        require(valid_cost(cost), f"invalid cost for {module}")
+    observed = [cost for cost in costs.values() if cost is not None]
+    require(bool(observed), "no observed timing recorded")
+    default_cost = rule.get("default_cost")
+    require(not isinstance(default_cost, bool) and default_cost == max(observed),
+            "default cost is not the largest observed cost")
+    missing = record["missing_timing"]
+    require(isinstance(missing, list)
+            and missing == sorted(m for m, c in costs.items() if c is None),
+            "missing timing inventory inconsistent")
+    allocation = record["allocation"]
+    require(isinstance(allocation, dict) and bool(allocation),
+            "allocation must be a non-empty object")
+    require(set(allocation) == set(costs), "allocation and costs disagree")
+    occupied = set()
+    for module, shard in allocation.items():
+        require(shard in SHARDS, f"invalid shard for {module}")
+        occupied.add(shard)
+    require(occupied == set(SHARDS), "empty shard in allocation")
+    # The stored allocation and shard totals must be exactly what the recorded
+    # rule produces from the stored costs; any drift fails closed.
+    recomputed, loads = allocate(costs, default_cost)
+    require(allocation == recomputed, "allocation does not match recorded rule")
+    expected_totals = {shard: round(loads[shard], 3) for shard in SHARDS}
+    totals = record["shard_totals"]
+    require(
+        isinstance(totals, dict)
+        and all(not isinstance(val, bool) for val in totals.values())
+        and totals == expected_totals,
+        "shard totals do not match recorded rule",
+    )
+    return record
+
+
+_ALLOCATION_CACHE = None
+
+
+def load_allocation():
+    """Cached validated mapping of module path to shard label."""
+    global _ALLOCATION_CACHE
+    if _ALLOCATION_CACHE is None:
+        _ALLOCATION_CACHE = dict(read_allocation()["allocation"])
+    return _ALLOCATION_CACHE
+
+
 def partition(nodeid):
     path = nodeid.split("::", 1)[0]
     require(path.startswith("tests/") and path.endswith(".py"), "unexpected test path")
-    if path in REBALANCE_B:
-        return "B"
-    if path in REBALANCE_C:
-        return "C"
-    if path.startswith("tests/integration/") or path == HEAVY:
-        return "A"
-    if path in ECONOMIC:
-        return "B"
-    if path in V2:
-        return "C"
-    return "D"
+    shard = load_allocation().get(path)
+    require(shard is not None, f"unknown test module {path}; "
+            "regenerate ci_pytest_shard_allocation.json")
+    return shard
 
 
 def environment_identity():
@@ -117,6 +199,7 @@ class Recorder:
         self.selected = []
         self.deselected = []
         self.reports = []
+        self.modified = False
         self.finished = False
 
     @pytest.hookimpl(trylast=True)
@@ -129,12 +212,19 @@ class Recorder:
         require(bool(chosen), "empty shard")
         config.hook.pytest_deselected(items=omitted)
         items[:] = chosen
+        self.modified = True
 
     def pytest_deselected(self, items):
         self.deselected.extend(item.nodeid for item in items)
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_finish(self, session):
+        # If pytest_collection_modifyitems failed (e.g. unknown test module),
+        # pytest still runs pytest_collection_finish during teardown. Avoid
+        # masking the original failure with "selection changed"; self.finished
+        # stays False so check_manifest still fails closed.
+        if not self.modified:
+            return
         require([item.nodeid for item in session.items] == self.selected, "selection changed")
         self.finished = True
 
@@ -205,6 +295,88 @@ def run(shard, output):
     print(f"Shard {shard}: {len(recorder.selected)} of {len(recorder.inventory)} tests")
 
 
+def load_costs(path):
+    """Fail-closed load of an observed timing-costs input document.
+
+    Expected shape: {"provenance": {...}, "modules": {module: seconds}}.
+    A null cost records a module without observed timing; it is planned at
+    the conservative default (the largest observed cost). Duplicate JSON
+    keys, malformed paths, negative, boolean or non-finite costs, and any
+    document without at least one observed timing are rejected.
+    """
+    record = json.loads(Path(path).read_text(encoding="utf-8"),
+                        object_pairs_hook=reject_duplicate_keys)
+    require(isinstance(record, dict) and set(record) == COSTS_FIELDS,
+            "unexpected costs input fields")
+    require(isinstance(record["provenance"], dict) and record["provenance"],
+            "provenance must be a non-empty object")
+    modules = record["modules"]
+    require(isinstance(modules, dict) and bool(modules),
+            "modules must be a non-empty object")
+    for module, cost in modules.items():
+        require_test_module(module, f"unexpected cost module {module!r}")
+        require(valid_cost(cost), f"invalid cost for {module}")
+    observed = [cost for cost in modules.values() if cost is not None]
+    require(bool(observed), "no observed timing in costs input")
+    return record, max(observed)
+
+
+def generate(costs_path, output_path):
+    """Explicitly regenerate the allocation manifest from observed timings.
+
+    Deterministic: identical costs input produces byte-identical output.
+    Reports new, deleted and missing-timing modules relative to any prior
+    manifest; the emitted allocation depends only on the costs input.
+    """
+    record, default_cost = load_costs(costs_path)
+    modules = record["modules"]
+    allocation, loads = allocate(modules, default_cost)
+    for shard in SHARDS:
+        require(any(assigned == shard for assigned in allocation.values()),
+                f"empty shard {shard}: at least four modules are required")
+    manifest = {
+        "rule": {
+            "name": RULE_NAME,
+            "sort": "cost descending, module path ascending",
+            "assign": "least-loaded shard, ties by shard label A<B<C<D",
+            "missing_timing_policy": "conservative default equals the largest "
+                                    "observed cost; estimates, not guaranteed "
+                                    "duration bounds",
+            "default_cost": default_cost,
+        },
+        "provenance": record["provenance"],
+        "costs": dict(sorted(modules.items())),
+        "missing_timing": sorted(
+            module for module, cost in modules.items() if cost is None),
+        "allocation": {module: allocation[module] for module in sorted(allocation)},
+        "shard_totals": {shard: round(loads[shard], 3) for shard in SHARDS},
+    }
+    output = Path(output_path)
+    if output.is_file():
+        try:
+            previous_record = json.loads(
+                output.read_text(encoding="utf-8"),
+                object_pairs_hook=reject_duplicate_keys,
+            )
+            previous = previous_record["allocation"]
+            if not isinstance(previous, dict):
+                raise TypeError("allocation must be an object")
+        except (ValueError, KeyError, TypeError):
+            require(False, "existing manifest unreadable; move it aside or "
+                    "regenerate into a clean path")
+        added = sorted(set(allocation) - set(previous))
+        removed = sorted(set(previous) - set(allocation))
+        print(f"new modules: {len(added)}"
+              + (": " + ", ".join(added) if added else ""))
+        print(f"deleted modules: {len(removed)}"
+              + (": " + ", ".join(removed) if removed else ""))
+    print(f"missing timing (conservative default {default_cost}s): "
+          f"{len(manifest['missing_timing'])}")
+    output.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                      encoding="utf-8")
+    print(f"Wrote allocation manifest to {output} ({len(allocation)} modules)")
+
+
 def load_coverage(path):
     require(path.is_file(), "missing coverage data")
     data = coverage.CoverageData(basename=str(path))
@@ -264,11 +436,20 @@ def main():
     verify_parser = commands.add_parser("verify")
     verify_parser.add_argument("root", type=Path)
     verify_parser.add_argument("output", type=Path)
+    generate_parser = commands.add_parser(
+        "generate", help="explicitly regenerate the allocation manifest; "
+        "never invoked by ordinary CI execution")
+    generate_parser.add_argument("costs", type=Path,
+                                 help="observed timing-costs JSON document")
+    generate_parser.add_argument("output", type=Path,
+                                 help="allocation manifest path to write")
     args = parser.parse_args()
     if args.command == "run":
         run(args.shard, args.output)
-    else:
+    elif args.command == "verify":
         verify(args.root, args.output)
+    else:
+        generate(args.costs, args.output)
 
 
 if __name__ == "__main__":
