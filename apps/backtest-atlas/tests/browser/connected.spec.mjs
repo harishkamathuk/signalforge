@@ -298,9 +298,9 @@ test('persisted chart workflow: committed chart through actual API and productio
   await expect(panel.getByText('100.0000', { exact: true })).toBeVisible();
   await expect(panel.locator('canvas').first()).toBeVisible();
   // SF391 / SF393: unchanged validated chart, catalogue, inventory and local
-  // interaction state must survive >=3 actual automatic renewals. DOM identity
-  // proves neither chart nor list nor inventory remounts; chart recreation
-  // would reset zoom/crosshair state and list remount would reset scroll/filters.
+  // interaction state (actual zoom, non-default scroll, crosshair, filters)
+  // must survive 3 completed application-level renewal cycles (>30s total,
+  // proving each cycle committed its new 15s lease without remounting).
   const canvas = panel.locator('canvas').first();
   await canvas.evaluate(element => { element.dataset.sf391Continuity = 'original'; });
   const listing = page.getByLabel('Connected decisions');
@@ -312,21 +312,38 @@ test('persisted chart workflow: committed chart through actual API and productio
   const crosshairButton = panel.getByRole('button', { name: 'Toggle crosshair' });
   await crosshairButton.click();
   await expect(crosshairButton).toHaveAttribute('aria-pressed', 'false');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const beforeZoom = await canvas.evaluate(element => element.toDataURL());
   const bounds = await canvas.boundingBox();
   if (!bounds) throw new Error('Chart canvas missing');
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.wheel(0, -180);
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const zoomedCanvas = await canvas.evaluate(element => element.toDataURL());
+  expect(zoomedCanvas).not.toBe(beforeZoom);
+  await page.evaluate(() => window.scrollTo(0, 240));
+  const scrollBefore = await page.evaluate(() => window.scrollY);
+  expect(scrollBefore).toBeGreaterThan(0);
   for (let renewal = 0; renewal < 3; renewal++) {
-    await page.waitForResponse(response => new URL(response.url()).pathname === chartRoute(key)
-      && response.status() === 200, { timeout: 18000 });
+    const response = await page.waitForResponse(
+      r => new URL(r.url()).pathname === chartRoute(key) && r.status() === 200,
+      { timeout: 18000 },
+    );
+    await response.finished();
+    // Wait past React commit + microtask flush so snapshot commit has completed.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250)))));
     await expect(canvas).toHaveAttribute('data-sf391-continuity', 'original');
     await expect(listing).toHaveAttribute('data-sf391-continuity', 'original');
     await expect(inventory).toHaveAttribute('data-sf391-continuity', 'original');
+    expect(await canvas.evaluate(element => element.toDataURL())).toBe(zoomedCanvas);
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
     await expect(row(page, key)).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.getByRole('button', { name: 'Reference OHLC' })).toHaveAttribute('aria-pressed', 'true');
     await expect(crosshairButton).toHaveAttribute('aria-pressed', 'false');
     await expect(searchInput).toHaveValue('2025-11');
   }
+  await page.evaluate(() => window.scrollTo(0, 0));
   await crosshairButton.click();
   await searchInput.fill('');
   await expectSavedChart(page);

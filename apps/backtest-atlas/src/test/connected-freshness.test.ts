@@ -130,6 +130,8 @@ it('cancels an obsolete selection and clears a published chart on disconnect', a
   expect(result.current.snapshot).toBe(selected);
   act(() => { window.dispatchEvent(new Event('offline')); });
   expect(result.current.snapshot).toBeNull();
+  expect(result.current.revalidating).toBe(false);
+  expect(result.current.lastValidatedAt).toBeNull();
   expect(load.mock.calls[1]?.[1].aborted).toBe(true);
 });
 
@@ -183,21 +185,29 @@ it('focus, hide, offline and reconnect invalidate previous renewal generations',
   act(() => { window.dispatchEvent(new Event('focus')); });
   await advance(0);
   expect(result.current.snapshot).toBeNull();
+  expect(result.current.revalidating).toBe(false);
+  expect(result.current.lastValidatedAt).toBeNull();
   expect(load.mock.calls[1]?.[1].aborted).toBe(true);
   expect(load).toHaveBeenCalledTimes(3);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   act(() => { document.dispatchEvent(new Event('visibilitychange')); });
   expect(load.mock.calls[2]?.[1].aborted).toBe(true);
+  expect(result.current.revalidating).toBe(false);
+  expect(result.current.lastValidatedAt).toBeNull();
   await act(async () => { held.release(); focused.release(); await Promise.all([held.promise, focused.promise]); });
   expect(result.current.snapshot).toBeNull();
+  expect(result.current.lastValidatedAt).toBeNull();
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
   act(() => { window.dispatchEvent(new Event('offline')); });
   expect(result.current.active).toBe(false);
+  expect(result.current.revalidating).toBe(false);
+  expect(result.current.lastValidatedAt).toBeNull();
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
   act(() => { window.dispatchEvent(new Event('online')); });
   await advance(0);
   expect(result.current.snapshot).toBe(snapshot);
+  expect(result.current.lastValidatedAt).not.toBeNull();
   expect(load).toHaveBeenCalledTimes(4);
 });
 
@@ -351,11 +361,14 @@ describe('SF-393 non-disruptive snapshot identity and validation status fields',
     expect(result.current.snapshot?.chart).toBe(initialChart);
   });
 
-  it('tracks revalidating and clears lastValidatedAt fail-closed on expiry, denial, hide and offline', async () => {
+  it('tracks revalidating and clears lastValidatedAt fail-closed on expiry, denial and selection change', async () => {
     const pending = heldResponse();
+    const pendingSelection = heldResponse();
     const load = vi.mocked(loadConnected)
       .mockResolvedValueOnce(snapshot)
       .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(structuredClone(snapshot))
+      .mockReturnValueOnce(pendingSelection.promise)
       .mockResolvedValueOnce(structuredClone(snapshot))
       .mockRejectedValueOnce(new ConnectedFailure('EVIDENCE_UNAVAILABLE', true));
     const { result } = renderHook(() => useConnectedWorkspace(request));
@@ -378,7 +391,17 @@ describe('SF-393 non-disruptive snapshot identity and validation status fields',
     expect(result.current.revalidating).toBe(false);
     expect(result.current.lastValidatedAt).toBeNull();
 
-    // Manual refresh recovers; denied renewal clears immediately.
+    // Manual refresh recovers; selection change immediately clears revalidating and lastValidatedAt.
+    act(() => result.current.refresh());
+    await advance(0);
+    expect(result.current.snapshot).not.toBeNull();
+    expect(result.current.lastValidatedAt).not.toBeNull();
+    act(() => result.current.change({ ...request, decision: '2026-01-01T00:05:00+00:00' }));
+    expect(result.current.snapshot).toBeNull();
+    expect(result.current.revalidating).toBe(false);
+    expect(result.current.lastValidatedAt).toBeNull();
+
+    // Recover and confirm denied automatic renewal clears immediately.
     act(() => result.current.refresh());
     await advance(0);
     expect(result.current.snapshot).not.toBeNull();
@@ -388,6 +411,6 @@ describe('SF-393 non-disruptive snapshot identity and validation status fields',
     expect(result.current.revalidating).toBe(false);
     expect(result.current.lastValidatedAt).toBeNull();
     expect(result.current.failure?.code).toBe('EVIDENCE_UNAVAILABLE');
-    expect(load).toHaveBeenCalledTimes(4);
+    expect(load).toHaveBeenCalledTimes(6);
   });
 });
