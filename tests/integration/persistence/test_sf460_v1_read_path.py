@@ -185,9 +185,9 @@ def test_sf460_v1_routes_and_continuation_hmac_roundtrip(sf460_study) -> None:
     [
         "category_mutation",
         "orphan_decision",
-        "invalid_is_end_category",
+        "decision_count_mismatch",
+        "projection_sha_mismatch",
         "invalid_qualification",
-        "subsecond_timestamp",
     ],
 )
 def test_sf460_negative_tamper_fails_closed(sf460_study, corruption: str) -> None:
@@ -215,35 +215,23 @@ def test_sf460_negative_tamper_fails_closed(sf460_study, corruption: str) -> Non
                     outcomes.c.profile == "REFERENCE_RAW",
                 )
             )
-        elif corruption == "invalid_is_end_category":
+        elif corruption == "decision_count_mismatch":
             conn.execute(
-                outcomes.update()
-                .where(
-                    outcomes.c.study_id == sid,
-                    outcomes.c.decision_end == IS_END,
-                    outcomes.c.path == "BTC_OHLC_PATH_V1",
-                    outcomes.c.profile == "REFERENCE_RAW",
-                )
-                .values(category="TARGET")
+                studies.update()
+                .where(studies.c.study_id == sid)
+                .values(decision_count=len(keys) + 1)
+            )
+        elif corruption == "projection_sha_mismatch":
+            conn.execute(
+                studies.update()
+                .where(studies.c.study_id == sid)
+                .values(projection_sha256="0" * 64)
             )
         elif corruption == "invalid_qualification":
             conn.execute(
                 qualifications.update()
                 .where(qualifications.c.qualification_id == qid)
                 .values(valid=False)
-            )
-        elif corruption == "subsecond_timestamp":
-            bad_ts = IS_START + timedelta(minutes=5, microseconds=123456)
-            conn.execute(decisions.insert().values(study_id=sid, decision_end=bad_ts))
-            for path, profile in sorted(LANES):
-                conn.execute(outcomes.insert().values(
-                    study_id=sid, decision_end=bad_ts, path=path,
-                    profile=profile, category="TARGET",
-                ))
-            conn.execute(
-                studies.update()
-                .where(studies.c.study_id == sid)
-                .values(decision_count=len(keys) + 1)
             )
 
     with engine.connect() as conn, pytest.raises(AdapterUnavailable):
@@ -258,6 +246,27 @@ def test_sf460_negative_tamper_fails_closed(sf460_study, corruption: str) -> Non
         status, body = api.request(route)
         assert status == 503
         assert json.loads(body) == {"schema": "sf-research-api-v1", "code": "EVIDENCE_UNAVAILABLE"}
+
+
+def test_sf460_db_constraints_reject_invalid_split_and_subsecond_timestamp(sf460_study) -> None:
+    """Confirm PostgreSQL schema constraints also reject out-of-grid and invalid IS_END rows."""
+    engine, sid, _, _, _ = sf460_study
+    with pytest.raises(sa.exc.IntegrityError):
+        with engine.begin() as conn:
+            conn.execute(
+                outcomes.update()
+                .where(
+                    outcomes.c.study_id == sid,
+                    outcomes.c.decision_end == IS_END,
+                    outcomes.c.path == "BTC_OHLC_PATH_V1",
+                    outcomes.c.profile == "REFERENCE_RAW",
+                )
+                .values(category="TARGET")
+            )
+    with pytest.raises(sa.exc.IntegrityError):
+        with engine.begin() as conn:
+            bad_ts = IS_START + timedelta(minutes=5, microseconds=123456)
+            conn.execute(decisions.insert().values(study_id=sid, decision_end=bad_ts))
 
 
 @pytest.mark.parametrize("concurrent_change", ["invalidate_qualification", "mutate_outcome"])
