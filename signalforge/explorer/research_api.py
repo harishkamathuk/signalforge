@@ -15,12 +15,24 @@ from sqlalchemy.engine import Engine
 from signalforge.explorer.artifact import ArtifactStore
 from signalforge.explorer.chart_import import current_qualification, projection_for_key
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
-from signalforge.explorer.inventory_import import read_admitted_projection, reconcile_inventory
+from signalforge.explorer.inventory_import import (
+    authority_identity,
+    read_admitted_projection,
+    reconcile_inventory,
+    require_current_qualification,
+)
 from signalforge.explorer.inventory_projection import CATEGORIES
 from signalforge.explorer.scope import LANES, utc
 from signalforge.persistence.research_chart import SCHEMA as CHART_SCHEMA
 from signalforge.persistence.research_chart import read_chart
-from signalforge.persistence.research_inventory import Projection, _inventory, _load
+from signalforge.persistence.research_inventory import (
+    Projection,
+    _decision_lanes_sql,
+    _inventory,
+    _inventory_sql,
+    _load,
+    _verify_projection_sql,
+)
 from signalforge.persistence.research_provenance import StudyProvenance
 
 SCHEMA = "sf-research-api-v1"
@@ -253,6 +265,9 @@ class ResearchAPI:
         else:
             raise AdapterUnavailable()
 
+        if route != prefix + "/decisions":
+            return self._request_verified_sql(route, prefix)
+
         def render(rows: Projection, count: int, identity: StudyProvenance | None) -> bytes:
             return wire(self._render(route, prefix, query, rows, count, identity))
 
@@ -265,6 +280,95 @@ class ResearchAPI:
             if raw is not None or self.mode != "FICTIONAL":
                 raise AdapterUnavailable()
             return render(rows, count, None)
+
+    def _request_verified_sql(self, route: str, prefix: str) -> bytes:
+        """Serve metadata/targeted /v1 routes via two-transaction PostgreSQL verification.
+
+        Transaction 1 (REPEATABLE READ, read-only) verifies live canonical
+        projection_sha256 and _validate invariants alongside the targeted route
+        read, bracketed by filesystem authority/qualification checks.
+        Transaction 2 starts a genuinely new post-snapshot DB read to detect
+        concurrently committed invalidation or mutation before returning bytes.
+        """
+        authentic = self.store is not None and self.case is not None
+        with self.engine.connect().execution_options(
+            isolation_level="REPEATABLE READ", postgresql_readonly=True,
+        ) as connection:
+            with connection.begin():
+                header = _verify_projection_sql(connection, self.study_id)
+                if (header.identity is not None) != (self.mode == "AUTHENTIC"):
+                    raise AdapterUnavailable()
+                if authentic:
+                    assert self.store is not None and self.case is not None
+                    assert header.identity is not None
+                    if header.identity.status_authority_sha256 != authority_identity(
+                        self.store, self.case,
+                    ):
+                        raise AdapterUnavailable()
+                    require_current_qualification(self.store, self.case, header.qualification_id)
+                result: dict[str, object] = {
+                    "schema": SCHEMA, "data_mode": self.mode, "execution_valid": False,
+                    "certainty": "SCENARIO_CONDITIONED", "window": "IS",
+                }
+                if route == "/v1/status":
+                    body: dict[str, object] = {
+                        **result, "ready": True, "chart": False, "economics": False,
+                        "max_page_size": MAX_PAGE, "sort": ["newest", "oldest"],
+                        "cache_ttl_ms": 0,
+                    }
+                elif route == "/v1/studies":
+                    scenarios = [
+                        {"path": path, "profile": profile} for path, profile in sorted(LANES)
+                    ]
+                    body = {**result, "studies": [{
+                        "study_id": self.alias, "is_start": IS_START.isoformat(),
+                        "is_end": IS_END.isoformat(), "unique_actionable": header.decision_count,
+                        "strategy_id": header.identity.strategy_id if header.identity else None,
+                        "strategy_version": (
+                            header.identity.strategy_version if header.identity else None
+                        ),
+                        "scenarios": scenarios, "metadata_availability": UNAVAILABLE,
+                    }]}
+                elif route == prefix + "/inventory":
+                    body = {
+                        **result, "study_id": self.alias,
+                        "inventory": _inventory_sql(
+                            connection, self.study_id, header.decision_count,
+                        ),
+                    }
+                else:
+                    key = route.removeprefix(prefix + "/decisions/")
+                    lanes = _decision_lanes_sql(connection, self.study_id, key)
+                    body = {
+                        **result, "study_id": self.alias,
+                        "decision": {
+                            "decision_id": key, "decision_end_utc": key, "scenarios": lanes,
+                        },
+                        "detailed_lifecycle": UNAVAILABLE, "economics": WITHHELD,
+                        "chart": {"status": "UNAVAILABLE", "reason_code": "UNSUPPORTED"},
+                    }
+                payload = wire(body)
+            # Leaving Transaction 1 commits/ends the snapshot; Transaction 2
+            # opens a genuinely new snapshot for fresh DB integrity verification.
+            with connection.begin():
+                fresh = _verify_projection_sql(connection, self.study_id)
+                if (
+                    fresh.qualification_id != header.qualification_id
+                    or fresh.projection_sha256 != header.projection_sha256
+                    or fresh.decision_count != header.decision_count
+                    or fresh.provenance_sha256 != header.provenance_sha256
+                    or fresh.classification != header.classification
+                ):
+                    raise AdapterUnavailable()
+            if authentic:
+                assert self.store is not None and self.case is not None
+                assert header.identity is not None
+                require_current_qualification(self.store, self.case, header.qualification_id)
+                if header.identity.status_authority_sha256 != authority_identity(
+                    self.store, self.case,
+                ):
+                    raise AdapterUnavailable()
+        return payload
 
     def _render(
         self, route: str, prefix: str, query: dict[str, str],
