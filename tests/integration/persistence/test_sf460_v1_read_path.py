@@ -5,14 +5,18 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine, make_url
 
 from signalforge.explorer import research_api as api_mod
+from signalforge.explorer.artifact import ArtifactStore, Registration, metadata, read_private
 from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
+from signalforge.explorer.inventory_import import authority_identity
 from signalforge.explorer.research_api import ResearchAPI
 from signalforge.explorer.scope import LANES, utc
 from signalforge.persistence.research_inventory import (
@@ -22,10 +26,13 @@ from signalforge.persistence.research_inventory import (
     _inventory,
     _inventory_sql,
     _load,
+    _publish_projection,
     _verify_projection_sql,
     import_fictional_projection,
 )
 from signalforge.persistence.research_models import decisions, outcomes, qualifications, studies
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def _disposable_engine() -> Engine:
@@ -308,3 +315,123 @@ def test_sf460_concurrent_change_between_tx1_and_tx2_fails_closed(
     assert fired["done"] is True
     assert status == 503
     assert json.loads(body) == {"schema": "sf-research-api-v1", "code": "EVIDENCE_UNAVAILABLE"}
+
+
+def test_sf460_authentic_shaped_v1_retrieval_authority_and_revocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Authentic-shaped synthetic coverage for _request_verified_sql (REV-06).
+
+    Covers successful retrieval, provenance/authority mismatch, and pre/post
+    store revocation (projection.revoked and view.revoked) using invented
+    synthetic provenance only.
+    """
+    monkeypatch.syspath_prepend(str(ROOT / "tests/integration/persistence"))
+    monkeypatch.syspath_prepend(str(ROOT / "tests/unit/explorer"))
+    from test_artifact import make_registered_artifact
+    from test_research_inventory import _fictional_provenance
+
+    engine = _disposable_engine()
+    store = make_registered_artifact(tmp_path, monkeypatch)
+    reg = Registration.model_validate(metadata(read_private(
+        store.root / "registrations/case.json", 4096,
+    )))
+    provenance = _fictional_provenance().model_copy(update={
+        "qualification_id": reg.qualification_sha256,
+        "status_authority_sha256": authority_identity(store, "case"),
+    })
+    sid = provenance.study_id()
+    rows, keys = _sample_rows()
+    published = False
+    try:
+        with engine.begin() as conn:
+            assert _publish_projection(conn, sid, provenance.qualification_id, rows, provenance)
+        published = True
+
+        api = ResearchAPI(engine, "auth-study", store=store, case="case")
+
+        # 1. Successful authentic-shaped retrieval across all optimised /v1 routes.
+        status, body = api.request("/v1/status")
+        assert status == 200
+        assert json.loads(body)["data_mode"] == "AUTHENTIC"
+
+        status, body = api.request("/v1/studies")
+        assert status == 200
+        study = json.loads(body)["studies"][0]
+        assert study["unique_actionable"] == len(keys)
+        assert study["strategy_id"] == provenance.strategy_id
+        assert study["strategy_version"] == provenance.strategy_version
+
+        status, body = api.request("/v1/studies/auth-study/inventory")
+        assert status == 200
+        assert json.loads(body)["inventory"] == _inventory(rows, len(keys))
+
+        status, body = api.request(f"/v1/studies/auth-study/decisions/{keys[0]}")
+        assert status == 200
+        assert len(json.loads(body)["decision"]["scenarios"]) == 4
+
+        # 2. Authority mismatch (copied store has different device/inode identity) denies.
+        copied_root = tmp_path / "copied-store"
+        shutil.copytree(store.root, copied_root)
+        api.store = ArtifactStore(copied_root)
+        for route in (
+            "/v1/status",
+            "/v1/studies",
+            "/v1/studies/auth-study/inventory",
+            f"/v1/studies/auth-study/decisions/{keys[0]}",
+        ):
+            assert api.request(route)[0] == 503
+        api.store = store
+
+        # 3. Post-snapshot store revocation (written after Tx1 wire, before post-snapshot check).
+        real_wire = api_mod.wire
+        revoked_mid = {"done": False}
+
+        def revoke_after_tx1(value: object) -> bytes:
+            out = real_wire(value)
+            if not revoked_mid["done"] and isinstance(value, dict) and "inventory" in value:
+                revoked_mid["done"] = True
+                (store.root / "projection.revoked").write_text("revoked mid-request")
+            return out
+
+        monkeypatch.setattr(api_mod, "wire", revoke_after_tx1)
+        assert api.request("/v1/studies/auth-study/inventory")[0] == 503
+        assert revoked_mid["done"] is True
+        monkeypatch.setattr(api_mod, "wire", real_wire)
+
+        # 4. Pre-snapshot store revocation (projection.revoked and view.revoked) denies all routes.
+        for marker in ("projection.revoked", "view.revoked"):
+            for name in ("projection.revoked", "view.revoked"):
+                p = store.root / name
+                if p.exists():
+                    p.unlink()
+            (store.root / marker).write_text("revoked pre-request")
+            for route in (
+                "/v1/status",
+                "/v1/studies",
+                "/v1/studies/auth-study/inventory",
+                f"/v1/studies/auth-study/decisions/{keys[0]}",
+            ):
+                assert api.request(route)[0] == 503
+        (store.root / "view.revoked").unlink()
+        assert api.request("/v1/status")[0] == 200
+
+        # 5. Provenance hash mismatch in DB denies fail-closed.
+        with engine.begin() as conn:
+            conn.execute(
+                studies.update()
+                .where(studies.c.study_id == sid)
+                .values(provenance_sha256="0" * 64)
+            )
+        assert api.request("/v1/studies")[0] == 503
+    finally:
+        if published:
+            with engine.begin() as conn:
+                for table in (outcomes, decisions, studies):
+                    conn.execute(table.delete().where(table.c.study_id == sid))
+                conn.execute(
+                    qualifications.delete().where(
+                        qualifications.c.qualification_id == provenance.qualification_id
+                    )
+                )
+        engine.dispose()
