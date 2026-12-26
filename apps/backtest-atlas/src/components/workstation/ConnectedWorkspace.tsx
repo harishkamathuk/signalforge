@@ -25,7 +25,7 @@ import {
   type Category,
   type Decision,
 } from '@/research/connected-contract';
-import { type ConnectedRequest, type ConnectedSnapshot, type FailureCode } from '@/research/connected-client';
+import { ConnectedFailure, type ConnectedRequest, type ConnectedSnapshot, type FailureCode } from '@/research/connected-client';
 import { useConnectedWorkspace } from '@/research/use-connected-workspace';
 import { cn } from '@/lib/utils';
 
@@ -86,7 +86,8 @@ export function ConnectedEntry({ authentic }: { authentic: boolean }) {
         view={view}
         onView={setView}
         snapshot={null}
-        statusText="Invalid selection"
+        assurance={{ snapshot: null, failure: new ConnectedFailure('INVALID_SELECTION'), active: true,
+          revalidating: false, lastValidatedAt: null, renewalScope: 'FULL', selectedDecision: null }}
         active={false}
       >
         <main className="p-6"><p role="alert" className="text-sm text-negative">Invalid connected selection.</p></main>
@@ -100,7 +101,6 @@ export function ConnectedEntry({ authentic }: { authentic: boolean }) {
         view={view}
         onView={setView}
         snapshot={null}
-        statusText="Connecting…"
         active={false}
       >
         <main className="p-6"><p role="status" className="text-sm text-muted-foreground">Connecting…</p></main>
@@ -111,7 +111,8 @@ export function ConnectedEntry({ authentic }: { authentic: boolean }) {
 }
 
 function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
-  const { request, snapshot, failure, active, notice, change, refresh, setNotice } = useConnectedWorkspace(initial);
+  const { request, snapshot, failure, active, revalidating, lastValidatedAt, renewalScope,
+    notice, change, refresh, setNotice } = useConnectedWorkspace(initial);
   const [view, setView] = useState<ConnectedView>('decisions');
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
@@ -202,7 +203,8 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
       view={view}
       onView={setView}
       snapshot={snapshot}
-      statusText={statusText}
+      assurance={{ snapshot, failure, active, revalidating, lastValidatedAt, renewalScope,
+        selectedDecision: request.decision }}
       active={active}
       onRefresh={refresh}
       onResetSelection={resetSelection}
