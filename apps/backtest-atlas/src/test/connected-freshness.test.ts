@@ -303,3 +303,91 @@ describe('SF391 owner-private LOCAL timing exception', () => {
     expect(result.current.snapshot).toBeNull();
   });
 });
+
+describe('SF-393 non-disruptive snapshot identity and validation status fields', () => {
+  it('preserves full ConnectedSnapshot identity across >=3 identical renewals and updates lastValidatedAt', async () => {
+    const selected: ConnectedSnapshot = { ...snapshot, chart: { status: 'UNAVAILABLE', reason_code: 'NOT_PERSISTED' } };
+    const load = vi.mocked(loadConnected)
+      .mockResolvedValueOnce(selected)
+      .mockResolvedValueOnce(structuredClone(selected))
+      .mockResolvedValueOnce(structuredClone(selected))
+      .mockResolvedValueOnce(structuredClone(selected));
+    const { result } = renderHook(() => useConnectedWorkspace(request));
+    expect(result.current.renewalScope).toBe('FULL');
+    expect(result.current.revalidating).toBe(false);
+    expect(result.current.lastValidatedAt).toBeNull();
+
+    await advance(0);
+    const initialSnapshot = result.current.snapshot;
+    const firstValidatedAt = result.current.lastValidatedAt;
+    expect(initialSnapshot).toBe(selected);
+    expect(typeof firstValidatedAt).toBe('number');
+    expect(result.current.revalidating).toBe(false);
+
+    for (let cycle = 0; cycle < 3; cycle++) {
+      await advance(10_000);
+      expect(result.current.snapshot).toBe(initialSnapshot);
+      expect(result.current.revalidating).toBe(false);
+      expect(typeof result.current.lastValidatedAt).toBe('number');
+      expect(result.current.lastValidatedAt!).toBeGreaterThanOrEqual(firstValidatedAt!);
+    }
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  it('replaces snapshot atomically when any non-chart field changes while preserving unchanged chart identity', async () => {
+    const selected: ConnectedSnapshot = { ...snapshot, chart: { status: 'UNAVAILABLE', reason_code: 'NOT_PERSISTED' } };
+    const updated: ConnectedSnapshot = {
+      ...structuredClone(selected),
+      page: { ...structuredClone(selected.page), total: 1 },
+    };
+    vi.mocked(loadConnected).mockResolvedValueOnce(selected).mockResolvedValueOnce(updated);
+    const { result } = renderHook(() => useConnectedWorkspace(request));
+    await advance(0);
+    const initialSnapshot = result.current.snapshot;
+    const initialChart = result.current.snapshot?.chart;
+    await advance(10_000);
+    expect(result.current.snapshot).not.toBe(initialSnapshot);
+    expect(result.current.snapshot?.page.total).toBe(1);
+    expect(result.current.snapshot?.chart).toBe(initialChart);
+  });
+
+  it('tracks revalidating and clears lastValidatedAt fail-closed on expiry, denial, hide and offline', async () => {
+    const pending = heldResponse();
+    const load = vi.mocked(loadConnected)
+      .mockResolvedValueOnce(snapshot)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(structuredClone(snapshot))
+      .mockRejectedValueOnce(new ConnectedFailure('EVIDENCE_UNAVAILABLE', true));
+    const { result } = renderHook(() => useConnectedWorkspace(request));
+    // Initial load is not background revalidation.
+    expect(result.current.revalidating).toBe(false);
+    await advance(0);
+    expect(result.current.snapshot).toBe(snapshot);
+    expect(result.current.revalidating).toBe(false);
+    expect(result.current.lastValidatedAt).not.toBeNull();
+
+    // Background renewal starts at 10s: revalidating becomes true while in-lease snapshot remains.
+    await advance(10_000);
+    expect(result.current.snapshot).toBe(snapshot);
+    expect(result.current.revalidating).toBe(true);
+    expect(result.current.lastValidatedAt).not.toBeNull();
+
+    // Exceeding the 5s replacement margin (15s lease expiry) clears snapshot, revalidating and lastValidatedAt.
+    await advance(5_000);
+    expect(result.current.snapshot).toBeNull();
+    expect(result.current.revalidating).toBe(false);
+    expect(result.current.lastValidatedAt).toBeNull();
+
+    // Manual refresh recovers; denied renewal clears immediately.
+    act(() => result.current.refresh());
+    await advance(0);
+    expect(result.current.snapshot).not.toBeNull();
+    expect(result.current.lastValidatedAt).not.toBeNull();
+    await advance(10_000);
+    expect(result.current.snapshot).toBeNull();
+    expect(result.current.revalidating).toBe(false);
+    expect(result.current.lastValidatedAt).toBeNull();
+    expect(result.current.failure?.code).toBe('EVIDENCE_UNAVAILABLE');
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+});

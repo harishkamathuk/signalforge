@@ -297,25 +297,38 @@ test('persisted chart workflow: committed chart through actual API and productio
   await panel.getByRole('button', { name: 'Reference OHLC' }).click();
   await expect(panel.getByText('100.0000', { exact: true })).toBeVisible();
   await expect(panel.locator('canvas').first()).toBeVisible();
-  // SF391: unchanged validated chart and catalogue must survive actual
-  // automatic renewal. DOM identity proves neither chart nor list remounts;
-  // a chart recreation would reset the library's zoom/inspection viewport.
+  // SF391 / SF393: unchanged validated chart, catalogue, inventory and local
+  // interaction state must survive >=3 actual automatic renewals. DOM identity
+  // proves neither chart nor list nor inventory remounts; chart recreation
+  // would reset zoom/crosshair state and list remount would reset scroll/filters.
   const canvas = panel.locator('canvas').first();
   await canvas.evaluate(element => { element.dataset.sf391Continuity = 'original'; });
   const listing = page.getByLabel('Connected decisions');
   await listing.evaluate(element => { element.dataset.sf391Continuity = 'original'; });
+  const inventory = page.getByLabel('Connected inventory');
+  await inventory.evaluate(element => { element.dataset.sf391Continuity = 'original'; });
+  const searchInput = page.getByLabel('UTC timestamp search');
+  await searchInput.fill('2025-11');
+  const crosshairButton = panel.getByRole('button', { name: 'Toggle crosshair' });
+  await crosshairButton.click();
+  await expect(crosshairButton).toHaveAttribute('aria-pressed', 'false');
   const bounds = await canvas.boundingBox();
   if (!bounds) throw new Error('Chart canvas missing');
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.wheel(0, -180);
-  for (let renewal = 0; renewal < 2; renewal++) {
+  for (let renewal = 0; renewal < 3; renewal++) {
     await page.waitForResponse(response => new URL(response.url()).pathname === chartRoute(key)
       && response.status() === 200, { timeout: 18000 });
     await expect(canvas).toHaveAttribute('data-sf391-continuity', 'original');
     await expect(listing).toHaveAttribute('data-sf391-continuity', 'original');
+    await expect(inventory).toHaveAttribute('data-sf391-continuity', 'original');
     await expect(row(page, key)).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.getByRole('button', { name: 'Reference OHLC' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(crosshairButton).toHaveAttribute('aria-pressed', 'false');
+    await expect(searchInput).toHaveValue('2025-11');
   }
+  await crosshairButton.click();
+  await searchInput.fill('');
   await expectSavedChart(page);
   console.log('SF391_AUTOMATIC_CHART_CONTINUITY_PASS');
   // Retain only a known fictional chart screenshot, not network traces.
