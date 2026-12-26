@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConnectedSnapshot } from '@/research/connected-client';
+import { ConnectedAssurance, type AssuranceInput } from './ConnectedAssurance';
 import { cn } from '@/lib/utils';
 
 export type ConnectedView = 'overview' | 'decisions' | 'scenario-analysis' | 'studies' | 'diagnostics';
@@ -31,7 +32,7 @@ export function ConnectedShell({
   view,
   onView,
   snapshot,
-  statusText,
+  assurance,
   active,
   onRefresh,
   onResetSelection,
@@ -41,7 +42,7 @@ export function ConnectedShell({
   view: ConnectedView;
   onView: (next: ConnectedView) => void;
   snapshot: ConnectedSnapshot | null;
-  statusText: string;
+  assurance?: AssuranceInput;
   active: boolean;
   onRefresh?: () => void;
   onResetSelection?: () => void;
@@ -137,9 +138,10 @@ export function ConnectedShell({
               <span className="size-1.5 rounded-full bg-primary" />
               {authentic ? 'CONNECTED AUTHENTIC · IS ONLY' : 'CONNECTED FICTIONAL · IS ONLY'}
             </span>
-            <span role="status" className="rounded border bg-background px-2 py-1 text-[11px] text-muted-foreground">
-              {statusText}
-            </span>
+            <ConnectedAssurance input={assurance ?? {
+              snapshot, failure: null, active, revalidating: false, leaseExpired: false,
+              lastValidatedAt: null, renewalScope: 'FULL', selectedDecision: null,
+            }} />
             {onRefresh && (
               <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={onRefresh} disabled={!active}>
                 <RefreshCw className="size-3" />Revalidate

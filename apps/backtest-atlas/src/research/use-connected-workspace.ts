@@ -13,18 +13,21 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
   const [result, setResult] = useState<Result | null>(null);
   const [active, setActive] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
+  const [leaseExpired, setLeaseExpired] = useState(false);
   const [notice, setNotice] = useState('');
   const generation = useRef(0);
   const change = useCallback((next: ConnectedRequest) => {
     generation.current += 1;
     setResult(null);
     setRevalidating(false);
+    setLeaseExpired(false);
     setRequest(next);
   }, []);
   const refresh = useCallback(() => {
     generation.current += 1;
     setResult(null);
     setRevalidating(false);
+    setLeaseExpired(false);
     setRequest(previous => ({ ...previous }));
   }, []);
 
@@ -33,6 +36,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
       generation.current += 1;
       setActive(false);
       setRevalidating(false);
+      setLeaseExpired(false);
       setResult(null);
     };
     const show = () => {
@@ -92,6 +96,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
         window.clearTimeout(expiry);
         hasSnapshot = false;
         setRevalidating(false);
+        setLeaseExpired(false);
         setResult({ request, snapshot: null, failure: new ConnectedFailure('DISCONNECTED'), lastValidatedAt: null });
       }, timing.requestDeadlineMs);
       try {
@@ -107,6 +112,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
         window.clearTimeout(expiry);
         hasSnapshot = true;
         setRevalidating(false);
+        setLeaseExpired(false);
         const validatedAt = Date.now();
         // Preserve full snapshot identity when all validated fields are
         // structurally identical, or chart identity when only non-chart
@@ -128,6 +134,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
           if (generation.current === current) {
             hasSnapshot = false;
             setRevalidating(false);
+            setLeaseExpired(true);
             setResult(null);
           }
         }, Math.max(0, started + timing.evidenceLeaseMs - performance.now()));
@@ -139,6 +146,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
         window.clearTimeout(expiry);
         hasSnapshot = false;
         setRevalidating(false);
+        setLeaseExpired(false);
         const failure = error instanceof ConnectedFailure ? error : new ConnectedFailure('DISCONNECTED');
         if (failure.code === 'STALE_CONTINUATION' && request.cursor !== null) {
           setNotice('Continuation invalidated. Returned to the first page; select a decision again.');
@@ -155,6 +163,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
       generation.current += 1;
       controller?.abort();
       setRevalidating(false);
+      setLeaseExpired(false);
       window.clearTimeout(deadline);
       window.clearTimeout(expiry);
       window.clearTimeout(refreshTimer);
@@ -169,6 +178,7 @@ export function useConnectedWorkspace(initial: ConnectedRequest) {
     failure: current?.failure ?? null,
     active,
     revalidating: currentSnapshot !== null && revalidating,
+    leaseExpired: currentSnapshot === null && current?.failure == null && leaseExpired,
     lastValidatedAt: current?.lastValidatedAt ?? null,
     renewalScope: 'FULL' as RenewalScope,
     notice,
