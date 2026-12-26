@@ -86,8 +86,8 @@ export function ConnectedEntry({ authentic }: { authentic: boolean }) {
         view={view}
         onView={setView}
         snapshot={null}
-        assurance={{ snapshot: null, failure: new ConnectedFailure('INVALID_SELECTION'), active: true,
-          revalidating: false, lastValidatedAt: null, renewalScope: 'FULL', selectedDecision: null }}
+        assurance={{ snapshot: null, failure: new ConnectedFailure('INVALID_SELECTION'), active: false,
+          revalidating: false, leaseExpired: false, lastValidatedAt: null, renewalScope: 'FULL', selectedDecision: null }}
         active={false}
       >
         <main className="p-6"><p role="alert" className="text-sm text-negative">Invalid connected selection.</p></main>
@@ -111,7 +111,7 @@ export function ConnectedEntry({ authentic }: { authentic: boolean }) {
 }
 
 function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
-  const { request, snapshot, failure, active, revalidating, lastValidatedAt, renewalScope,
+  const { request, snapshot, failure, active, revalidating, leaseExpired, lastValidatedAt, renewalScope,
     notice, change, refresh, setNotice } = useConnectedWorkspace(initial);
   const [view, setView] = useState<ConnectedView>('decisions');
   const [search, setSearch] = useState('');
@@ -203,7 +203,7 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
       view={view}
       onView={setView}
       snapshot={snapshot}
-      assurance={{ snapshot, failure, active, revalidating, lastValidatedAt, renewalScope,
+      assurance={{ snapshot, failure, active, revalidating, leaseExpired, lastValidatedAt, renewalScope,
         selectedDecision: request.decision }}
       active={active}
       onRefresh={refresh}

@@ -139,8 +139,8 @@ export function ConnectedShell({
               {authentic ? 'CONNECTED AUTHENTIC · IS ONLY' : 'CONNECTED FICTIONAL · IS ONLY'}
             </span>
             <ConnectedAssurance input={assurance ?? {
-              snapshot, failure: null, active, revalidating: false, lastValidatedAt: null,
-              renewalScope: 'FULL', selectedDecision: null,
+              snapshot, failure: null, active, revalidating: false, leaseExpired: false,
+              lastValidatedAt: null, renewalScope: 'FULL', selectedDecision: null,
             }} />
             {onRefresh && (
               <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={onRefresh} disabled={!active}>

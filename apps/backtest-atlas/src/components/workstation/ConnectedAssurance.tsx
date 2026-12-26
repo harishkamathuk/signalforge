@@ -9,6 +9,7 @@ export interface AssuranceInput {
   failure: ConnectedFailure | null;
   active: boolean;
   revalidating: boolean;
+  leaseExpired: boolean;
   lastValidatedAt: number | null;
   renewalScope: RenewalScope;
   selectedDecision: string | null;
@@ -20,14 +21,16 @@ export interface AssuranceState {
   explanation: string;
 }
 
+function formatUtcTimestamp(epochMs: number): string {
+  if (!Number.isFinite(epochMs)) return 'Not currently verified';
+  return new Date(epochMs).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
+}
+
 // Only use facts exposed by the existing validated client. In particular,
 // EVIDENCE_UNAVAILABLE is opaque: it cannot distinguish access revocation from
 // evidence invalidation and must not be interpreted as either one alone.
 export function classifyAssurance(kind: AssuranceKind, input: AssuranceInput): AssuranceState {
-  const { snapshot, failure, active, revalidating } = input;
-  if (!active) {
-    return { tone: 'neutral', label: 'Inactive', explanation: 'No active visible connected session is verified.' };
-  }
+  const { snapshot, failure, active, revalidating, leaseExpired } = input;
   if (failure) {
     if (failure.code === 'EVIDENCE_UNAVAILABLE') {
       return {
@@ -47,7 +50,23 @@ export function classifyAssurance(kind: AssuranceKind, input: AssuranceInput): A
     }
     return { tone: 'red', label: 'Unavailable', explanation: 'Validated evidence is withdrawn: ' + failure.code + '.' };
   }
-  if (!snapshot || input.lastValidatedAt === null) {
+  if (!active) {
+    return { tone: 'neutral', label: 'Inactive', explanation: 'No active visible connected session is verified.' };
+  }
+  if (leaseExpired) {
+    return kind === 'data'
+      ? {
+          tone: 'red',
+          label: 'Expired',
+          explanation: 'Evidence lease expired without a completed renewal. Evidence is withdrawn.',
+        }
+      : {
+          tone: 'neutral',
+          label: 'Unverified',
+          explanation: 'Evidence lease expired before renewal completed; access authority is not currently verified.',
+        };
+  }
+  if (!snapshot || typeof input.lastValidatedAt !== 'number' || !Number.isFinite(input.lastValidatedAt)) {
     return { tone: 'neutral', label: 'Checking', explanation: 'Initial full validation has not completed.' };
   }
   if (revalidating) {
@@ -68,8 +87,8 @@ const tones: Record<AssuranceTone, string> = {
 function AssuranceIndicator({ kind, input }: { kind: AssuranceKind; input: AssuranceInput }) {
   const state = classifyAssurance(kind, input);
   const title = kind === 'access' ? 'Access authority' : 'Data validity';
-  const lastChecked = input.snapshot && input.lastValidatedAt !== null && input.active
-    ? new Date(input.lastValidatedAt).toLocaleString()
+  const lastChecked = input.snapshot && typeof input.lastValidatedAt === 'number' && Number.isFinite(input.lastValidatedAt) && input.active
+    ? formatUtcTimestamp(input.lastValidatedAt)
     : 'Not currently verified';
   const selected = input.snapshot && input.selectedDecision !== null;
   const scope = input.snapshot
@@ -81,11 +100,11 @@ function AssuranceIndicator({ kind, input }: { kind: AssuranceKind; input: Assur
     <details className="group relative text-[11px]" data-assurance={kind} data-tone={state.tone}>
       <summary
         className="flex cursor-pointer list-none items-center gap-1.5 rounded border bg-background px-2 py-1 text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden"
-        aria-label={title + ': ' + state.label + '. Show validation details'}
+        aria-label={title + ': ' + state.label}
       >
         <span aria-hidden="true" className={'size-2 shrink-0 rounded-full ' + tones[state.tone]} />
         <span className="font-medium">{title}</span>
-        <span role="status">{state.label}</span>
+        <span>{state.label}</span>
         <span aria-hidden="true" className="text-[10px]">▾</span>
       </summary>
       <div
@@ -98,7 +117,7 @@ function AssuranceIndicator({ kind, input }: { kind: AssuranceKind; input: Assur
         <p className="mt-1">Verification scope: {input.renewalScope === 'FULL' ? scope : 'Unknown scope.'}</p>
         {kind === 'data' && (
           <p className="mt-2 text-muted-foreground">
-            SF-444 capability status does not certify full-population child integrity. This is not scientific or execution validity.
+            Capability status does not certify full-population child integrity. This is not scientific or execution validity.
           </p>
         )}
       </div>

@@ -65,7 +65,7 @@ test('SF-457 header indicators: visible status, details and non-disruptive backg
   const data = page.locator('[data-assurance="data"]');
   const access = page.locator('[data-assurance="access"]');
   await data.locator('summary').click();
-  await expect(data).toContainText('SF-444 capability status does not certify full-population child integrity');
+  await expect(data).toContainText('Capability status does not certify full-population child integrity');
   await expect(data).toContainText('Verification scope: FULL');
   await data.locator('summary').click();
   await access.locator('summary').click();
