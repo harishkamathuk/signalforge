@@ -4,7 +4,9 @@ import hashlib
 import json
 import re
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, timedelta
+from itertools import pairwise
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -19,18 +21,128 @@ from signalforge.persistence.research_provenance import StudyProvenance, parse_p
 Projection = tuple[tuple[str, str, str, str], ...]
 
 
+@dataclass(frozen=True)
+class VerifiedStudyHeader:
+    """Verified single-study metadata returned by PostgreSQL canonical verification."""
+
+    study_id: str
+    qualification_id: str
+    projection_sha256: str
+    decision_count: int
+    classification: str
+    provenance: str | None
+    provenance_sha256: str | None
+    identity: StudyProvenance | None
+
+
+_VERIFY_PROJECTION_SQL = sa.text("""
+SELECT
+    s.qualification_id,
+    s.projection_sha256,
+    s.decision_count,
+    s.classification,
+    s.provenance,
+    s.provenance_sha256,
+    (SELECT count(*) FROM research_decisions d WHERE d.study_id = s.study_id)
+        AS actual_decisions,
+    (SELECT count(*) FROM research_outcomes o WHERE o.study_id = s.study_id)
+        AS actual_outcomes,
+    (SELECT count(*) FROM research_decisions d
+     WHERE d.study_id = s.study_id
+       AND (SELECT count(*) FROM research_outcomes o
+            WHERE o.study_id = d.study_id
+              AND o.decision_end = d.decision_end) != 4)
+        AS orphan_decisions,
+    (SELECT count(*) FROM research_outcomes o
+     WHERE o.study_id = s.study_id
+       AND NOT (
+           o.decision_end > :is_start
+           AND o.decision_end <= :is_end
+           AND date_trunc('minute', o.decision_end AT TIME ZONE 'UTC')
+               = (o.decision_end AT TIME ZONE 'UTC')
+           AND (EXTRACT(EPOCH FROM (o.decision_end - :is_start))::bigint % 300) = 0
+           AND (o.path, o.profile) IN (
+               ('BTC_OHLC_PATH_V1', 'ADVERSE_RAW'),
+               ('BTC_OHLC_PATH_V1', 'REFERENCE_RAW'),
+               ('BTC_OLHC_PATH_V1', 'ADVERSE_RAW'),
+               ('BTC_OLHC_PATH_V1', 'REFERENCE_RAW')
+           )
+           AND o.category IN (
+               'TARGET', 'STOP', 'EXPIRED', 'BLOCKED', 'CENSORED', 'UNSUPPORTED'
+           )
+           AND (o.decision_end < :is_end OR o.category IN ('BLOCKED', 'CENSORED'))
+       ))
+        AS invalid_outcomes,
+    (SELECT encode(sha256(convert_to(
+        '[' || coalesce(string_agg(
+            '["' || to_char(o.decision_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS+00:00')
+            || '","' || o.path || '","' || o.profile || '","' || o.category || '"]',
+            ',' ORDER BY
+                to_char(o.decision_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS+00:00')
+                    COLLATE "C",
+                o.path COLLATE "C",
+                o.profile COLLATE "C",
+                o.category COLLATE "C"
+        ), '') || ']',
+        'UTF8'
+    )), 'hex') FROM research_outcomes o WHERE o.study_id = s.study_id)
+        AS computed_projection_sha256
+FROM research_studies s
+JOIN research_qualifications q ON q.qualification_id = s.qualification_id
+WHERE s.study_id = :study_id
+  AND q.valid IS TRUE
+""")
+
+_INVENTORY_COUNTS_SQL = sa.text("""
+SELECT o.path, o.profile, o.category, count(*) AS cnt
+FROM research_outcomes o
+WHERE o.study_id = :study_id
+GROUP BY o.path, o.profile, o.category
+""")
+
+_INVENTORY_DECISION_SUMMARY_SQL = sa.text("""
+SELECT
+    count(*) FILTER (
+        WHERE d.decision_end < :is_end
+          AND NOT EXISTS (
+              SELECT 1 FROM research_outcomes o
+              WHERE o.study_id = d.study_id
+                AND o.decision_end = d.decision_end
+                AND o.category IN ('CENSORED', 'UNSUPPORTED')
+          )
+    ) AS lifecycle_candidates,
+    count(*) FILTER (WHERE d.decision_end = :is_end) AS exact_split
+FROM research_decisions d
+WHERE d.study_id = :study_id
+""")
+
+_DECISION_LANES_SQL = sa.text("""
+SELECT o.path, o.profile, o.category
+FROM research_outcomes o
+WHERE o.study_id = :study_id
+  AND o.decision_end = :decision_end
+ORDER BY o.path COLLATE "C", o.profile COLLATE "C"
+""")
+
+
 def _validate(rows: Projection) -> set[str]:
-    keys: dict[str, set[tuple[str, str]]] = {}
-    if tuple(sorted(rows)) != rows:
+    if any(a > b for a, b in pairwise(rows)):
         raise AdapterUnavailable()
+    keys: dict[str, set[tuple[str, str]]] = {}
+    is_end_key: dict[str, bool] = {}
     for key, path, profile, category in rows:
-        instant = utc(key)
+        seen = keys.get(key)
+        if seen is None:
+            instant = utc(key)
+            if (not IS_START < instant <= IS_END
+                    or (instant - IS_START) % timedelta(minutes=5) != timedelta(0)):
+                raise AdapterUnavailable()
+            seen = set()
+            keys[key] = seen
+            is_end_key[key] = instant == IS_END
         lane = (path, profile)
-        seen = keys.setdefault(key, set())
-        if (not IS_START < instant <= IS_END
-                or (instant - IS_START) % timedelta(minutes=5) != timedelta(0)
-                or lane not in LANES or lane in seen or category not in CATEGORIES
-                or (instant == IS_END and category not in ("BLOCKED", "CENSORED"))):
+        if (lane not in LANES or lane in seen or category not in CATEGORIES
+                or (is_end_key[key] and category not in ("BLOCKED", "CENSORED"))):
             raise AdapterUnavailable()
         seen.add(lane)
     if any(seen != LANES for seen in keys.values()):
@@ -47,16 +159,121 @@ def _require_identity(value: str) -> None:
         raise AdapterUnavailable()
 
 
+def _verify_projection_sql(connection: Connection, study_id: str) -> VerifiedStudyHeader:
+    """Verify live DB qualification, provenance, _validate invariants and projection_sha256."""
+    if getattr(getattr(connection, "dialect", None), "name", None) != "postgresql":
+        raise AdapterUnavailable()
+    row = connection.execute(
+        _VERIFY_PROJECTION_SQL,
+        {"study_id": study_id, "is_start": IS_START, "is_end": IS_END},
+    ).one_or_none()
+    if row is None:
+        raise AdapterUnavailable()
+    if row.classification not in ("FICTIONAL", "AUTHENTIC"):
+        raise AdapterUnavailable()
+    if (row.classification == "AUTHENTIC") != (row.provenance is not None):
+        raise AdapterUnavailable()
+    if (row.provenance is None) != (row.provenance_sha256 is None):
+        raise AdapterUnavailable()
+    identity: StudyProvenance | None = None
+    if row.provenance is not None:
+        identity = parse_provenance(row.provenance, row.provenance_sha256)
+        if identity.study_id() != study_id or identity.qualification_id != row.qualification_id:
+            raise AdapterUnavailable()
+    if (
+        row.actual_decisions != row.decision_count
+        or row.actual_outcomes != row.decision_count * 4
+        or row.orphan_decisions != 0
+        or row.invalid_outcomes != 0
+        or row.computed_projection_sha256 != row.projection_sha256
+    ):
+        raise AdapterUnavailable()
+    return VerifiedStudyHeader(
+        study_id=study_id,
+        qualification_id=row.qualification_id,
+        projection_sha256=row.projection_sha256,
+        decision_count=row.decision_count,
+        classification=row.classification,
+        provenance=row.provenance,
+        provenance_sha256=row.provenance_sha256,
+        identity=identity,
+    )
+
+
+def _inventory_sql(connection: Connection, study_id: str, count: int) -> dict[str, object]:
+    """Compute exact _inventory(rows, count) summary from SQL within the verified snapshot."""
+    counts: Counter[tuple[str, str, str]] = Counter()
+    for row in connection.execute(_INVENTORY_COUNTS_SQL, {"study_id": study_id}):
+        counts[str(row.path), str(row.profile), str(row.category)] = int(row.cnt)
+    summary = connection.execute(
+        _INVENTORY_DECISION_SUMMARY_SQL, {"study_id": study_id, "is_end": IS_END},
+    ).one()
+    scenarios = []
+    for path, profile in sorted(LANES):
+        category_counts = {c.lower(): counts[path, profile, c] for c in CATEGORIES}
+        scenarios.append({
+            "path": path, "profile": profile, "actionable": count,
+            "created": count - category_counts["blocked"],
+            "completed_modeled": category_counts["target"] + category_counts["stop"],
+            **category_counts,
+        })
+    return {
+        "schema": "sf335-research-inventory-v1", "window": "IS",
+        "execution_valid": False, "certainty": "SCENARIO_CONDITIONED",
+        "unique_actionable": count,
+        "lifecycle_candidates_not_chart_qualified": int(summary.lifecycle_candidates),
+        "exact_split_decisions": int(summary.exact_split),
+        "scenarios": scenarios,
+    }
+
+
+def _decision_lanes_sql(
+    connection: Connection, study_id: str, key: str,
+) -> list[dict[str, str]]:
+    """Fetch the exact four canonical lanes for one decision within the verified snapshot."""
+    try:
+        instant = utc(key)
+    except ValueError:
+        raise AdapterUnavailable() from None
+    if instant.isoformat() != key:
+        raise AdapterUnavailable()
+    rows = connection.execute(
+        _DECISION_LANES_SQL, {"study_id": study_id, "decision_end": instant},
+    ).all()
+    if len(rows) != 4:
+        raise AdapterUnavailable()
+    return [
+        {
+            "path": str(row.path),
+            "profile": str(row.profile),
+            "category": str(row.category),
+            "membership": "BLOCKED" if str(row.category) == "BLOCKED" else "CREATED",
+        }
+        for row in rows
+    ]
+
+
 def _load(
     connection: Connection, study_id: str,
 ) -> tuple[Projection, int, str, str | None]:
-    # All reads use one statement snapshot: concurrent invalidation cannot
-    # produce a mixture of status and counts from different statements.
+    # Single-statement snapshot: PK filter binds every outcome row to the exact
+    # same studies row; deterministic row_number() projects singleton header
+    # fields (including ~2KB provenance) on row 1 only, including empty studies.
+    order_cols = (
+        decisions.c.decision_end.asc().nulls_first(),
+        outcomes.c.path.collate("C").asc().nulls_first(),
+        outcomes.c.profile.collate("C").asc().nulls_first(),
+        outcomes.c.category.collate("C").asc().nulls_first(),
+    )
+    rn = sa.func.row_number().over(order_by=order_cols)
     result = connection.execute(
         sa.select(
-            studies.c.qualification_id, studies.c.projection_sha256,
-            studies.c.decision_count, studies.c.classification,
-            studies.c.provenance, studies.c.provenance_sha256,
+            sa.case((rn == 1, studies.c.qualification_id)).label("qualification_id"),
+            sa.case((rn == 1, studies.c.projection_sha256)).label("projection_sha256"),
+            sa.case((rn == 1, studies.c.decision_count)).label("decision_count"),
+            sa.case((rn == 1, studies.c.classification)).label("classification"),
+            sa.case((rn == 1, studies.c.provenance)).label("provenance"),
+            sa.case((rn == 1, studies.c.provenance_sha256)).label("provenance_sha256"),
             decisions.c.decision_end,
             outcomes.c.path, outcomes.c.profile, outcomes.c.category,
         ).select_from(
@@ -66,6 +283,7 @@ def _load(
                         outcomes.c.decision_end == decisions.c.decision_end),
             )
         ).where(studies.c.study_id == study_id, qualifications.c.valid.is_(True))
+        .order_by(*order_cols)
     ).all()
     if not result:
         raise AdapterUnavailable()

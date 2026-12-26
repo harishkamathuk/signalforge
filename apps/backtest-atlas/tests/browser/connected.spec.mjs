@@ -330,7 +330,7 @@ test('persisted chart workflow: committed chart through actual API and productio
       r => new URL(r.url()).pathname === chartRoute(key) && r.status() === 200,
       { timeout: 18000 },
     );
-    await response.finished();
+    await response.text();
     // Wait past React commit + microtask flush so snapshot commit has completed.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250)))));
     await expect(canvas).toHaveAttribute('data-sf391-continuity', 'original');
