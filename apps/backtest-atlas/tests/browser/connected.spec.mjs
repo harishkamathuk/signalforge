@@ -12,7 +12,8 @@ const detail = (page, id) => page.getByRole('article', { name: 'Connected decisi
 const row = (page, id) => page.getByRole('button', { name: 'Select connected decision ' + id });
 const ready = async (page) => {
   try {
-    await expect(page.getByText('Transport ready · Evidence ready')).toBeVisible();
+    await expect(page.locator('[data-assurance="data"]')).toHaveAttribute('data-tone', 'green');
+    await expect(page.locator('[data-assurance="access"]')).toHaveAttribute('data-tone', 'green');
   } catch (error) {
     const alerts = await page.getByRole('alert').allTextContents();
     const known = ['Invalid or unsupported query.', 'Evidence denied or unavailable. No data is displayed.',
@@ -56,6 +57,34 @@ function mutation(action) {
 function exact(id, study = 'fixture-study') {
   return '/?' + new URLSearchParams({ mode: 'connected-fictional', study, decision: id });
 }
+
+test('SF-457 header indicators: visible status, details and non-disruptive background checking', async ({ page }) => {
+  await probeReadiness(page);
+  await page.goto(mode);
+  await ready(page);
+  const data = page.locator('[data-assurance="data"]');
+  const access = page.locator('[data-assurance="access"]');
+  await data.locator('summary').click();
+  await expect(data).toContainText('SF-444 capability status does not certify full-population child integrity');
+  await expect(data).toContainText('Verification scope: FULL');
+  await data.locator('summary').click();
+  await access.locator('summary').click();
+  await expect(access).toContainText('Last check:');
+  await access.locator('summary').click();
+
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(url => url.pathname === '/api/research/v1/status', async route => {
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await expect(data).toHaveAttribute('data-tone', 'amber', { timeout: 14000 });
+  await expect(access).toHaveAttribute('data-tone', 'amber');
+  release();
+  await expect(data).toHaveAttribute('data-tone', 'green');
+  await expect(access).toHaveAttribute('data-tone', 'green');
+  await page.unrouteAll({ behavior: 'wait' });
+});
 
 test('connected workflow: actual database, server, browser, projection change and disconnect', async ({ page }) => {
   const pageErrors = [];
@@ -113,6 +142,10 @@ test('connected workflow: actual database, server, browser, projection change an
   await expect(page.getByRole('region', { name: 'Connected inventory' })).toHaveCount(0);
   await page.goto(exact('2025-10-31T00:15:00+00:00'));
   await expect(page.getByRole('alert')).toContainText('Evidence denied');
+  await expect(page.locator('[data-assurance="data"]')).toHaveAttribute('data-tone', 'red');
+  await expect(page.locator('[data-assurance="access"]')).toHaveAttribute('data-tone', 'red');
+  await page.locator('[data-assurance="data"] summary').click();
+  await expect(page.locator('[data-assurance="data"]')).toContainText('does not distinguish access revocation from evidence invalidation');
   await page.goto(exact('2026-07-01T00:05:00+00:00'));
   await expect(page.getByRole('alert')).toContainText('Invalid or unknown');
   // The timestamp alone is not a decision identity. No connected read may
@@ -189,6 +222,8 @@ test('connected workflow: actual database, server, browser, projection change an
   process.kill(Number(process.env.SF335_TEST_API_PID), 'SIGTERM');
   await page.getByRole('button', { name: 'Revalidate' }).click();
   await expect(page.getByRole('alert')).toContainText('Disconnected');
+  await expect(page.locator('[data-assurance="access"]')).toHaveAttribute('data-tone', 'red');
+  await expect(page.locator('[data-assurance="data"]')).toHaveAttribute('data-tone', 'red');
   await expect(page.getByRole('region', { name: 'Connected inventory' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Connected decisions' })).toHaveCount(0);
   await expect(detail(page, first)).toHaveCount(0);
