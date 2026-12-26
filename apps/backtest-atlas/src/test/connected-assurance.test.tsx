@@ -9,10 +9,6 @@ const verified: AssuranceInput = {
   lastValidatedAt: Date.UTC(2026, 11, 26, 12, 0), renewalScope: 'FULL', selectedDecision: null,
 };
 
-function widget(kind: 'access' | 'data') {
-  return screen.getByRole('group', { name: kind === 'access' ? 'Access authority' : 'Data validity' });
-}
-
 describe('SF-457 independently observable header assurance', () => {
   it('shows two accessible, text-labelled green indicators and expandable verified scope', () => {
     const { container } = render(<ConnectedAssurance input={verified} />);
@@ -25,7 +21,7 @@ describe('SF-457 independently observable header assurance', () => {
       expect(summary).toHaveAttribute('role', 'status');
     }
     fireEvent.click(screen.getByLabelText('Data validity: Verified. Show validation details'));
-    expect(screen.getByText(/Last check:/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Last check:/)).toHaveLength(2);
     expect(screen.getByText(/FULL — current snapshot and capability checked/)).toBeInTheDocument();
     expect(screen.getByText(/does not certify full-population child integrity/)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Access authority: Verified. Show validation details'));
