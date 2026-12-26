@@ -22,7 +22,7 @@ describe('SF-457 independently observable header assurance', () => {
     }
     fireEvent.click(screen.getByLabelText('Data validity: Verified. Show validation details'));
     expect(screen.getAllByText(/Last check:/)).toHaveLength(2);
-    expect(screen.getByText(/FULL — current snapshot and capability checked/)).toBeInTheDocument();
+    expect(within(container.querySelector('[data-assurance="data"]') as HTMLElement).getByText(/FULL — current snapshot and capability checked/)).toBeInTheDocument();
     expect(screen.getByText(/does not certify full-population child integrity/)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Access authority: Verified. Show validation details'));
     expect(screen.getByText(/Readiness and authenticated mediated access succeeded/)).toBeInTheDocument();
@@ -71,8 +71,8 @@ describe('SF-457 independently observable header assurance', () => {
     const pending = { ...inactive, active: true };
     expect(classifyAssurance('access', pending).tone).toBe('neutral');
     expect(classifyAssurance('data', pending).tone).toBe('neutral');
-    render(<ConnectedAssurance input={{ ...verified, selectedDecision: '2025-10-31T00:05:00+00:00' }} />);
+    const { container } = render(<ConnectedAssurance input={{ ...verified, selectedDecision: '2025-10-31T00:05:00+00:00' }} />);
     fireEvent.click(screen.getByLabelText('Data validity: Verified. Show validation details'));
-    expect(screen.getByText(/selected decision and selected chart response checked/)).toBeInTheDocument();
+    expect(within(container.querySelector('[data-assurance="data"]') as HTMLElement).getByText(/selected decision and selected chart response checked/)).toBeInTheDocument();
   });
 });
