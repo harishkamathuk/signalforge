@@ -153,6 +153,8 @@ test('connected workflow: actual database, server, browser, projection change an
   const readsBeforeIncomplete = connectedReads.length;
   await page.goto('/?' + new URLSearchParams({ mode: 'connected-fictional', decision: first }));
   await expect(page.getByRole('alert')).toContainText('Invalid or unknown');
+  await expect(page.locator('[data-assurance="data"]')).toHaveAttribute('data-tone', 'red');
+  await expect(page.locator('[data-assurance="access"]')).toHaveAttribute('data-tone', 'neutral');
   await expect(page.getByRole('region', { name: 'Connected inventory' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Connected decisions' })).toHaveCount(0);
   await expect(detail(page, first)).toHaveCount(0);
