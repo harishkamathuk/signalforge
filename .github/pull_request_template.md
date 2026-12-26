@@ -157,6 +157,20 @@ If none:
 
 Evidence / counts:
 
+## Project Flow delivery-gate record
+
+See [Project Flow policy](../docs/engineering-definition-of-done.md#project-flow--ci-review-and-conditional-fin-policy). Complete this section for FIN; use `Not delegated` when appropriate.
+
+- PR head SHA / target branch and base SHA / intended merge method:
+- Prospective integration tree SHA and how equivalence was verified:
+- Required PR checks: workflow, event, run ID, attempt, checkout SHA/ref, tested tree SHA, outcome:
+- Independent REV: reviewer, exact revision/tree, decision, outstanding findings:
+- Per-PR conditional FIN authority: owner decision, operator, binding exact revisions/conditions; or **Not delegated**:
+- After merge: actual merge SHA / target / required push CI run IDs and attempts / tested tree and outcomes:
+- Pending state: `MERGED — POST-MERGE VERIFICATION PENDING` or **verified complete** (with proof):
+- Accountable monitoring/resumption owner, escalation route, and dependent work held:
+- Owner-waiting evidence (natural cycle only): PR CI duration, REV overlap, critical path, owner-blocked intervals, push CI duration; explicitly separate observed from projected and avoid double-counting:
+
 ## Completion statement
 
 Confirm either:
