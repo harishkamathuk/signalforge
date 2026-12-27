@@ -22,7 +22,7 @@ The canonical project instructions, Project Register and Project Sources provide
 - Create, or safely reuse, an issue-linked feature branch based on the current `develop` before editing. Do not develop directly on `develop` or `main`.
 - Preserve unrelated local changes and existing release/hotfix branch conventions; perform no destructive cleanup.
 - Use focused, traceable commits referencing the work item; push the branch and open an issue-linked PR targeting `develop` within the authority of the applicable work command.
-- IMP and COR never merge or enable auto-merge; FIN merges only after an explicit owner request and all applicable gates (see Tests, review and completion).
+- IMP and COR never merge or enable auto-merge; FIN merges only after an explicit owner request or qualifying owner-approved, per-PR revision-bound conditional FIN delegation, and only after all applicable gates (see Tests, review and completion).
 
 ## Strategy, architecture and evidence boundaries
 
