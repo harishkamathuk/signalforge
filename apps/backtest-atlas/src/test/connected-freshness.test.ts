@@ -383,22 +383,27 @@ describe('SF-393 non-disruptive snapshot identity and validation status fields',
     await advance(10_000);
     expect(result.current.snapshot).toBe(snapshot);
     expect(result.current.revalidating).toBe(true);
+    expect(result.current.leaseExpired).toBe(false);
     expect(result.current.lastValidatedAt).not.toBeNull();
 
-    // Exceeding the 5s replacement margin (15s lease expiry) clears snapshot, revalidating and lastValidatedAt.
+    // Exceeding the 5s replacement margin (15s lease expiry) clears snapshot, sets leaseExpired and clears lastValidatedAt.
     await advance(5_000);
     expect(result.current.snapshot).toBeNull();
     expect(result.current.revalidating).toBe(false);
+    expect(result.current.leaseExpired).toBe(true);
     expect(result.current.lastValidatedAt).toBeNull();
 
-    // Manual refresh recovers; selection change immediately clears revalidating and lastValidatedAt.
+    // Manual refresh recovers and clears leaseExpired; selection change immediately clears status fields.
     act(() => result.current.refresh());
+    expect(result.current.leaseExpired).toBe(false);
     await advance(0);
     expect(result.current.snapshot).not.toBeNull();
+    expect(result.current.leaseExpired).toBe(false);
     expect(result.current.lastValidatedAt).not.toBeNull();
     act(() => result.current.change({ ...request, decision: '2026-01-01T00:05:00+00:00' }));
     expect(result.current.snapshot).toBeNull();
     expect(result.current.revalidating).toBe(false);
+    expect(result.current.leaseExpired).toBe(false);
     expect(result.current.lastValidatedAt).toBeNull();
 
     // Recover and confirm denied automatic renewal clears immediately.
