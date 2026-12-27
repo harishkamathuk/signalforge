@@ -15,22 +15,34 @@ const mockHook = vi.hoisted(() => {
     query: 'sort=newest&limit=50',
     cursor: null,
   };
-  return {
-    state: {
-      request: initialRequest,
-      snapshot: null as ConnectedSnapshot | null,
-      failure: null as ConnectedFailure | null,
-      active: true,
-      revalidating: false,
-      leaseExpired: false,
-      lastValidatedAt: Date.UTC(2026, 11, 26, 12, 0, 0),
-      renewalScope: 'FULL' as const,
-      notice: '',
-      change: vi.fn(),
-      refresh: vi.fn(),
-      setNotice: vi.fn(),
-    },
+  const state: {
+    request: ConnectedRequest;
+    snapshot: ConnectedSnapshot | null;
+    failure: ConnectedFailure | null;
+    active: boolean;
+    revalidating: boolean;
+    leaseExpired: boolean;
+    lastValidatedAt: number | null;
+    renewalScope: 'FULL';
+    notice: string;
+    change: ReturnType<typeof vi.fn>;
+    refresh: ReturnType<typeof vi.fn>;
+    setNotice: ReturnType<typeof vi.fn>;
+  } = {
+    request: initialRequest,
+    snapshot: null,
+    failure: null,
+    active: true,
+    revalidating: false,
+    leaseExpired: false,
+    lastValidatedAt: Date.UTC(2026, 11, 26, 12, 0, 0),
+    renewalScope: 'FULL',
+    notice: '',
+    change: vi.fn(),
+    refresh: vi.fn(),
+    setNotice: vi.fn(),
   };
+  return { state };
 });
 
 vi.mock('@/research/use-connected-workspace', () => ({
@@ -179,6 +191,9 @@ beforeEach(() => {
   mockHook.state.snapshot = makeSnapshot(true);
   mockHook.state.failure = null;
   mockHook.state.active = true;
+  mockHook.state.revalidating = false;
+  mockHook.state.leaseExpired = false;
+  mockHook.state.lastValidatedAt = Date.UTC(2026, 11, 26, 12, 0, 0);
   mockHook.state.notice = '';
   chartHarness.addSeries.mockClear();
   chartHarness.fitContent.mockClear();
@@ -276,7 +291,9 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     render(<ConnectedEntry authentic />);
     await act(async () => { await Promise.resolve(); });
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Evidence denied or unavailable. No data is displayed.');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Evidence denied or unavailable (503): the backend does not distinguish access revocation from evidence invalidation. No data is displayed.',
+    );
     expect(screen.queryByLabelText('Connected decisions')).not.toBeInTheDocument();
     cleanup();
 
@@ -299,7 +316,7 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     mockHook.state.failure = new ConnectedFailure('DISCONNECTED', true);
     rerender(<ConnectedEntry authentic />);
     expect(screen.queryByLabelText('Study overview')).not.toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Disconnected or response deadline exceeded.');
+    expect(screen.getByRole('alert')).toHaveTextContent('Disconnected or response deadline exceeded. No data is displayed.');
 
     // Diagnostics view must not show hardcoded IS dates when snapshot is null.
     fireEvent.click(within(nav).getByRole('button', { name: 'Data & Diagnostics' }));
@@ -354,5 +371,124 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
         decision: null,
       }),
     );
+  });
+
+  it('withholds protected content with explicit lease-expiry UX across views and recovers only on valid snapshot (SF-456)', async () => {
+    const { rerender } = render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const nav = screen.getByRole('navigation', { name: 'Connected workspace navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Scenario Analysis' }));
+    expect(screen.getByLabelText('Scenario analysis')).toBeInTheDocument();
+
+    // Expire the 15s evidence lease without a backend failure code.
+    mockHook.state.snapshot = null;
+    mockHook.state.failure = null;
+    mockHook.state.leaseExpired = true;
+    mockHook.state.lastValidatedAt = null;
+    rerender(<ConnectedEntry authentic />);
+
+    expect(screen.queryByLabelText('Scenario analysis')).not.toBeInTheDocument();
+    expect(screen.queryByText('Loading connected research session…')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Evidence lease expired without a completed renewal. Protected evidence is withheld until revalidation succeeds.',
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/authorised lease expired/);
+    expect(screen.getByRole('navigation', { name: 'Connected workspace navigation' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Data validity: Expired')).toBeInTheDocument();
+    expect(screen.getByLabelText('Access authority: Unverified')).toBeInTheDocument();
+
+    // Diagnostics view reports lease expiry truthfully without IS study dates.
+    fireEvent.click(within(nav).getByRole('button', { name: 'Data & Diagnostics' }));
+    expect(screen.getByText('Evidence lease expired · Evidence withheld')).toBeInTheDocument();
+    expect(screen.queryByText('Revalidating…')).not.toBeInTheDocument();
+    expect(screen.getByText('IS only — window not established')).toBeInTheDocument();
+
+    // Manual Revalidate triggers refresh; protected content returns only after valid snapshot.
+    const [revalidateButton] = screen.getAllByRole('button', { name: 'Revalidate' });
+    expect(revalidateButton).toBeDefined();
+    if (revalidateButton) fireEvent.click(revalidateButton);
+    expect(mockHook.state.refresh).toHaveBeenCalled();
+
+    mockHook.state.snapshot = makeSnapshot(true);
+    mockHook.state.leaseExpired = false;
+    mockHook.state.lastValidatedAt = Date.UTC(2026, 11, 27, 8, 30, 0);
+    rerender(<ConnectedEntry authentic />);
+    fireEvent.click(within(nav).getByRole('button', { name: 'Scenario Analysis' }));
+    expect(screen.getByLabelText('Scenario analysis')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Data validity: Verified')).toBeInTheDocument();
+  });
+
+  it('shows truthful inactive/offline withheld state rather than loading when session is inactive (SF-456)', async () => {
+    mockHook.state.snapshot = null;
+    mockHook.state.failure = null;
+    mockHook.state.leaseExpired = false;
+    mockHook.state.active = false;
+    mockHook.state.lastValidatedAt = null;
+    mockHook.state.notice = 'Disconnected. Reconnect and refresh.';
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.queryByText('Loading connected research session…')).not.toBeInTheDocument();
+    expect(screen.getByText(/Connected session is inactive or offline/)).toBeInTheDocument();
+    expect(screen.getByText('Disconnected. Reconnect and refresh.')).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Connected workspace navigation' })).toBeInTheDocument();
+  });
+
+  it('explains verified Option A denial codes across supporting views and restores only after valid revalidation (SF-456)', async () => {
+    const { rerender } = render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const nav = screen.getByRole('navigation', { name: 'Connected workspace navigation' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Backtest Studies' }));
+    expect(screen.getByLabelText('Backtest studies')).toBeInTheDocument();
+
+    const cases: ReadonlyArray<[ConnectedFailure, RegExp, string, string]> = [
+      [
+        new ConnectedFailure('TRANSPORT_DENIED', false),
+        /Transport or access denied \(403\/405: origin, header, or method rejected\)/,
+        'Access authority: Unavailable',
+        'Data validity: Not checked',
+      ],
+      [
+        new ConnectedFailure('EVIDENCE_UNAVAILABLE', true),
+        /does not distinguish access revocation from evidence invalidation/,
+        'Access authority: Unavailable',
+        'Data validity: Unavailable',
+      ],
+      [
+        new ConnectedFailure('INVALID_RESPONSE', true),
+        /Invalid or incompatible backend response/,
+        'Access authority: Unverified',
+        'Data validity: Unavailable',
+      ],
+      [
+        new ConnectedFailure('STALE_CONTINUATION', true),
+        /Continuation invalidated\. Returned to the first page\./,
+        'Access authority: Unverified',
+        'Data validity: Unavailable',
+      ],
+    ];
+
+    for (const [failure, expectedAlert, accessLabel, dataLabel] of cases) {
+      mockHook.state.snapshot = null;
+      mockHook.state.failure = failure;
+      mockHook.state.lastValidatedAt = null;
+      rerender(<ConnectedEntry authentic />);
+
+      expect(screen.queryByLabelText('Backtest studies')).not.toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(expectedAlert);
+      expect(screen.getByLabelText(accessLabel)).toBeInTheDocument();
+      expect(screen.getByLabelText(dataLabel)).toBeInTheDocument();
+      expect(screen.getByRole('navigation', { name: 'Connected workspace navigation' })).toBeInTheDocument();
+    }
+
+    mockHook.state.snapshot = makeSnapshot(true);
+    mockHook.state.failure = null;
+    mockHook.state.lastValidatedAt = Date.UTC(2026, 11, 27, 8, 35, 0);
+    rerender(<ConnectedEntry authentic />);
+    expect(screen.getByLabelText('Backtest studies')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

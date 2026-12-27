@@ -411,6 +411,45 @@ test('persisted chart workflow: committed chart through actual API and productio
   await expectSavedChart(page);
   await actualChart(page, expected);
 
+  // SF-456: verify fail-closed withdrawal, shell/RAG retention, truthful denial
+  // banners and valid-200-only recovery for TRANSPORT_DENIED and INVALID_RESPONSE.
+  const deniedHeaders = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, private' };
+  await page.route(url => url.pathname === '/api/research/v1/ready', route => route.fulfill({
+    status: 403,
+    headers: deniedHeaders,
+    body: JSON.stringify({ schema: 'sf335-connected-error-v1', code: 'TRANSPORT_DENIED' }),
+  }));
+  try {
+    await page.getByRole('button', { name: 'Revalidate' }).click();
+    await expect(page.getByRole('alert')).toContainText('Transport or access denied (403/405');
+    await expectClearedChart(page);
+    await expect(page.getByLabel('Connected inventory')).toHaveCount(0);
+    await expect(page.getByRole('navigation', { name: 'Connected workspace navigation' })).toBeVisible();
+    await expect(page.getByLabel('Access authority: Unavailable')).toBeVisible();
+    await expect(page.getByLabel('Data validity: Not checked')).toBeVisible();
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+  await page.route(url => url.pathname === '/api/research/v1/ready', route => route.fulfill({
+    status: 200,
+    headers: deniedHeaders,
+    body: JSON.stringify({ unexpected: true }),
+  }));
+  try {
+    await page.getByRole('button', { name: 'Revalidate' }).click();
+    await expect(page.getByRole('alert')).toContainText('Invalid or incompatible backend response');
+    await expectClearedChart(page);
+    await expect(page.getByLabel('Connected inventory')).toHaveCount(0);
+    await expect(page.getByLabel('Data validity: Unavailable')).toBeVisible();
+    await expect(page.getByLabel('Access authority: Unverified')).toBeVisible();
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+  await page.getByRole('button', { name: 'Revalidate' }).click();
+  await expectSavedChart(page);
+  await expect(page.getByLabel('Data validity: Verified')).toBeVisible();
+  await expect(page.getByLabel('Access authority: Verified')).toBeVisible();
+
   // Hold a real response only for the late-delivery test. All preceding
   // available-chart, screenshot and failure/recovery reads were unmodified.
   await page.getByRole('button', { name: 'Clear requested selection' }).click();
