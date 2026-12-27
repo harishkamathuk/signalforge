@@ -217,9 +217,15 @@ describe('SF-450 strategy-timeframe 5m candle derivation', () => {
       ...c,
       volume: i < 2 ? Number.MAX_SAFE_INTEGER : 1,
     }));
-    expect(deriveStrategyCandles(approvedStudy, overflowView)).toMatchObject({
-      status: 'UNAVAILABLE',
-      reasonCode: 'UNREPRESENTABLE_VOLUME',
-    });
+    const overflowResult = deriveStrategyCandles(approvedStudy, overflowView);
+    expect(overflowResult.status).toBe('AVAILABLE');
+    if (overflowResult.status === 'AVAILABLE') {
+      // Retain valid exact-decimal OHLC while setting unrepresentable aggregate volume to null (AC3).
+      expect(overflowResult.signalCandle.open).toBe('100.0000');
+      expect(overflowResult.signalCandle.high).toBe('103.00');
+      expect(overflowResult.signalCandle.low).toBe('98.00');
+      expect(overflowResult.signalCandle.close).toBe('101.00');
+      expect(overflowResult.signalCandle.volume).toBeNull();
+    }
   });
 });

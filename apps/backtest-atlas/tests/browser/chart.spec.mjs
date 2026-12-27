@@ -73,8 +73,6 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   for (const secret of [token, study_id, decision_id, '100.0000', '__lovable']) expect(html).not.toContain(secret);
   const panel = page.getByLabel('Saved decision chart');
   await expect(panel.locator('canvas').first()).toBeVisible();
-  // SF-450 (REV-04): qualified study defaults to 5m Strategy view, preserves
-  // canvas identity across automatic renewal, and switches cleanly to 1m Execution and back.
   const tfGroup = panel.getByRole('group', { name: 'Chart timeframe' });
   await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
   await expect(tfGroup.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'false');
@@ -83,25 +81,6 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   await expect(panel.getByLabel('Exact candle')).toContainText(
     '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00 · O 100.0000 · H 103.00 · L 98.00 · C 101.00 · Volume UNAVAILABLE',
   );
-  const canvas5m = panel.locator('canvas').first();
-  await canvas5m.evaluate(el => { el.dataset.sf450Continuity = 'original'; });
-  const readLastCheck = () => page.evaluate(() => {
-    const dataEl = document.querySelector('[data-assurance="data"]');
-    const accessEl = document.querySelector('[data-assurance="access"]');
-    const p = dataEl ? [...dataEl.querySelectorAll('p')].map(el => (el.textContent ?? '').trim()) : [];
-    return {
-      dataTone: dataEl?.getAttribute('data-tone') ?? '',
-      accessTone: accessEl?.getAttribute('data-tone') ?? '',
-      lastCheck: p.find(t => t.startsWith('Last check: ')) ?? '',
-    };
-  });
-  const initialCheck = (await readLastCheck()).lastCheck;
-  await expect.poll(async () => {
-    const s = await readLastCheck();
-    return s.dataTone === 'green' && s.accessTone === 'green' && s.lastCheck > initialCheck ? s.lastCheck : null;
-  }, { timeout: 15000 }).not.toBeNull();
-  await expect(canvas5m).toHaveAttribute('data-sf450-continuity', 'original');
-  await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
   await tfGroup.getByRole('button', { name: '1m Execution' }).click();
   await expect(panel.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
   await expect(panel.getByText('Observed 1m candles')).toBeVisible();
@@ -195,6 +174,133 @@ test('SF391 LOCAL timing survives authentic SSR hydration; default and URL overr
     expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
   } finally {
     release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+// SF-450 (REV-04): qualified 5m Strategy default, standard-timing (10s/15s)
+// automatic renewal continuity using SF-468's accepted cycle-completion
+// predicate, 5m/1m switching and fail-closed withdrawal.
+test('SF450 qualified 5m Strategy default, standard-timing renewal continuity, switching and withdrawal', async ({ page }) => {
+  const selectedUrl = '/?' + new URLSearchParams({ mode: 'connected-authentic', study: study_id, decision: decision_id });
+  const chartPath = '/api/research' + selected;
+  let denyReady = false;
+
+  // Strip the chart.config.mjs LOCAL timing marker from the SSR document only
+  // for this test so the real production client runs under standard 10s/15s timing.
+  await page.route(url => url.pathname === '/' && url.searchParams.get('mode') === 'connected-authentic', async route => {
+    const response = await route.fetch();
+    const html = (await response.text()).replace(' data-sf335-local-timing="owner-private-v1"', '');
+    await route.fulfill({ response, body: html });
+  });
+  await page.route('**/api/research/**', route => {
+    const path = new URL(route.request().url()).pathname.slice('/api/research'.length);
+    if (denyReady && path === '/v1/ready') {
+      return route.fulfill({
+        status: 503,
+        json: { schema: 'sf335-connected-error-v1', code: 'EVIDENCE_UNAVAILABLE' },
+        headers: { 'cache-control': 'no-store, private' },
+      });
+    }
+    return route.fulfill({
+      json: path === selected ? { ...common, study_id, decision_id, chart } : packets[path],
+      headers: { 'cache-control': 'no-store, private' },
+    });
+  });
+
+  const utcCheckPattern = /^Last check: (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC$/;
+  const parseCheckMs = (text) => {
+    const m = utcCheckPattern.exec(text);
+    return m ? Date.parse(`${m[1]}T${m[2]}Z`) : Number.NaN;
+  };
+  const selectedChartScope = 'FULL — current snapshot, capability, selected decision and selected chart response checked.';
+  const isCycleCommitted = ({ dataTone, accessTone, scopeText, currentCheck, previousCheck }) =>
+    dataTone === 'green' &&
+    accessTone === 'green' &&
+    scopeText.includes(selectedChartScope) &&
+    utcCheckPattern.test(currentCheck) &&
+    currentCheck > previousCheck;
+
+  const readAssuranceState = () => page.evaluate(() => {
+    const dataEl = document.querySelector('[data-assurance="data"]');
+    const accessEl = document.querySelector('[data-assurance="access"]');
+    const paragraphs = dataEl ? [...dataEl.querySelectorAll('p')].map(p => (p.textContent ?? '').trim()) : [];
+    return {
+      dataTone: dataEl?.getAttribute('data-tone') ?? '',
+      accessTone: accessEl?.getAttribute('data-tone') ?? '',
+      scopeText: paragraphs.find(t => t.startsWith('Verification scope: ')) ?? '',
+      currentCheck: paragraphs.find(t => t.startsWith('Last check: ')) ?? '',
+    };
+  });
+
+  try {
+    await page.goto(selectedUrl);
+    expect(await page.evaluate(() => document.documentElement.getAttribute('data-sf335-local-timing'))).toBeNull();
+
+    const panel = page.getByLabel('Saved decision chart');
+    const canvas5m = panel.locator('canvas').first();
+    await expect(canvas5m).toBeVisible();
+    const tfGroup = panel.getByRole('group', { name: 'Chart timeframe' });
+    await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
+    await expect(panel.getByLabel('Exact candle')).toContainText(
+      '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00',
+    );
+
+    await canvas5m.evaluate(el => { el.dataset.sf450Continuity = 'original'; });
+    const initialState = await readAssuranceState();
+    const initialCheck = initialState.currentCheck;
+    const initialCheckMs = parseCheckMs(initialCheck);
+    expect(Number.isFinite(initialCheckMs)).toBe(true);
+
+    let chartResponsesObserved = 0;
+    const countChartResponse = (r) => {
+      if (new URL(r.url()).pathname === chartPath && r.status() === 200) chartResponsesObserved += 1;
+    };
+    page.on('response', countChartResponse);
+    try {
+      const response = await page.waitForResponse(
+        r => new URL(r.url()).pathname === chartPath && r.status() === 200,
+        { timeout: 18000 },
+      );
+      expect(response.status()).toBe(200);
+      let matchedCheck = null;
+      await expect.poll(async () => {
+        const state = await readAssuranceState();
+        if (isCycleCommitted({ ...state, previousCheck: initialCheck })) {
+          matchedCheck = state.currentCheck;
+          return matchedCheck;
+        }
+        return null;
+      }, { timeout: 10000 }).not.toBeNull();
+      const matchedCheckMs = parseCheckMs(matchedCheck);
+      expect(matchedCheckMs - initialCheckMs).toBeGreaterThanOrEqual(7000);
+      expect(matchedCheckMs - initialCheckMs).toBeLessThanOrEqual(15000);
+      expect(chartResponsesObserved).toBe(1);
+    } finally {
+      page.off('response', countChartResponse);
+    }
+
+    await expect(canvas5m).toHaveAttribute('data-sf450-continuity', 'original');
+    await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Switch 5m Strategy -> 1m Execution -> 5m Strategy.
+    await tfGroup.getByRole('button', { name: '1m Execution' }).click();
+    await expect(panel.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByText('Observed 1m candles')).toBeVisible();
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    await panel.getByRole('button', { name: '5m Strategy' }).click();
+    await expect(panel.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
+
+    // Fail-closed withdrawal on 503 EVIDENCE_UNAVAILABLE.
+    denyReady = true;
+    await page.getByRole('button', { name: 'Revalidate' }).click();
+    await expect(page.getByRole('alert')).toContainText('Evidence denied or unavailable (503)');
+    await expect(page.locator('canvas')).toHaveCount(0);
+    await expect(page.getByLabel('Connected inventory')).toHaveCount(0);
+    await expect(page.getByRole('navigation', { name: 'Connected workspace navigation' })).toBeVisible();
+  } finally {
     await page.unrouteAll({ behavior: 'wait' });
   }
 });

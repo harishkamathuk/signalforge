@@ -29,8 +29,7 @@ export type StrategyTimeframeUnavailableReason =
   | 'PROVENANCE_UNAVAILABLE'
   | 'STRATEGY_UNSUPPORTED'
   | 'NON_CANONICAL_SIGNAL_INTERVAL'
-  | 'INCOMPLETE_SIGNAL_CANDLE'
-  | 'UNREPRESENTABLE_VOLUME';
+  | 'INCOMPLETE_SIGNAL_CANDLE';
 
 export type StrategyTimeframeResult =
   | {
@@ -175,25 +174,18 @@ export function deriveStrategyCandles(
     let volume: number | null = null;
     if (hasVolume) {
       let total = 0n;
+      let valid = true;
       for (const bar of constituents) {
         const v = bar.volume;
         if (v === null || !Number.isSafeInteger(v) || v < 0) {
-          return {
-            status: 'UNAVAILABLE',
-            reasonCode: 'UNREPRESENTABLE_VOLUME',
-            reason: 'Derived 5-minute candle volume is not a non-negative safe integer.',
-          };
+          valid = false;
+          break;
         }
         total += BigInt(v);
       }
-      if (total > BigInt(Number.MAX_SAFE_INTEGER)) {
-        return {
-          status: 'UNAVAILABLE',
-          reasonCode: 'UNREPRESENTABLE_VOLUME',
-          reason: 'Derived 5-minute candle volume exceeds safe integer precision.',
-        };
+      if (valid && total <= BigInt(Number.MAX_SAFE_INTEGER)) {
+        volume = Number(total);
       }
-      volume = Number(total);
     }
 
     const firstBar = constituents[0];
