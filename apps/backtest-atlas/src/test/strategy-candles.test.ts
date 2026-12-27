@@ -191,4 +191,35 @@ describe('SF-450 strategy-timeframe 5m candle derivation', () => {
       reasonCode: 'INCOMPLETE_SIGNAL_CANDLE',
     });
   });
+
+  it('handles exact zero volume, unavailable volume, and fails closed on safe-integer volume overflow (REV-02)', () => {
+    const zeroView = baseChartView();
+    zeroView.units.volume_unit = 'CONTRACT_COUNT';
+    zeroView.candles = zeroView.candles.map(c => ({ ...c, volume: 0 }));
+    const zeroResult = deriveStrategyCandles(approvedStudy, zeroView);
+    expect(zeroResult.status).toBe('AVAILABLE');
+    if (zeroResult.status === 'AVAILABLE') {
+      expect(zeroResult.signalCandle.volume).toBe(0);
+    }
+
+    const unavailableView = baseChartView();
+    unavailableView.units.volume_unit = 'UNAVAILABLE';
+    unavailableView.candles = unavailableView.candles.map(c => ({ ...c, volume: null }));
+    const unavailableResult = deriveStrategyCandles(approvedStudy, unavailableView);
+    expect(unavailableResult.status).toBe('AVAILABLE');
+    if (unavailableResult.status === 'AVAILABLE') {
+      expect(unavailableResult.signalCandle.volume).toBeNull();
+    }
+
+    const overflowView = baseChartView();
+    overflowView.units.volume_unit = 'CONTRACT_COUNT';
+    overflowView.candles = overflowView.candles.map((c, i) => ({
+      ...c,
+      volume: i < 2 ? Number.MAX_SAFE_INTEGER : 1,
+    }));
+    expect(deriveStrategyCandles(approvedStudy, overflowView)).toMatchObject({
+      status: 'UNAVAILABLE',
+      reasonCode: 'UNREPRESENTABLE_VOLUME',
+    });
+  });
 });

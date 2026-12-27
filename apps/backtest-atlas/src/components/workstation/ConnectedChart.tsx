@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Crosshair, GitCompareArrows, Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
 import type { IChartApi, SeriesMarker, UTCTimestamp } from 'lightweight-charts';
 import { Button } from '@/components/ui/button';
@@ -414,7 +414,6 @@ function CandlePanel({
     chart.timeScale().setVisibleLogicalRange({ from: middle - half, to: middle + half });
   };
 
-  if (failed) return <p role="alert" className="py-4 text-sm text-negative">Chart unavailable. Exact prices could not be displayed safely.</p>;
   return <div className="rounded border bg-card">
     <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -446,76 +445,95 @@ function CandlePanel({
             1m Execution
           </Button>
         </div>
-        <div className="flex items-center gap-0.5">
-          <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom in" aria-label="Zoom in" onClick={() => zoom(0.75)}><Plus className="size-3.5" /></Button>
-          <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom out" aria-label="Zoom out" onClick={() => zoom(1.3)}><Minus className="size-3.5" /></Button>
-          <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Reset chart" aria-label="Reset chart" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><RotateCcw className="size-3.5" /></Button>
-          <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Fit all candles" aria-label="Fit all candles" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><Maximize2 className="size-3.5" /></Button>
-          <Button variant={crosshair ? 'secondary' : 'ghost'} size="icon" className="size-7" aria-label="Toggle crosshair" title="Toggle crosshair" aria-pressed={crosshair} onClick={() => setCrosshair(!crosshair)}><Crosshair className="size-3.5" /></Button>
-        </div>
+        {!failed && (
+          <div className="flex items-center gap-0.5">
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom in" aria-label="Zoom in" onClick={() => zoom(0.75)}><Plus className="size-3.5" /></Button>
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom out" aria-label="Zoom out" onClick={() => zoom(1.3)}><Minus className="size-3.5" /></Button>
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Reset chart" aria-label="Reset chart" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><RotateCcw className="size-3.5" /></Button>
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Fit all candles" aria-label="Fit all candles" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><Maximize2 className="size-3.5" /></Button>
+            <Button variant={crosshair ? 'secondary' : 'ghost'} size="icon" className="size-7" aria-label="Toggle crosshair" title="Toggle crosshair" aria-pressed={crosshair} onClick={() => setCrosshair(!crosshair)}><Crosshair className="size-3.5" /></Button>
+          </div>
+        )}
       </div>
     </div>
-    <p className="px-4 pt-2 text-[11px] text-muted-foreground">
-      {isStrategyView
-        ? `Derived 5-minute strategy candles (open-labelled, completed as of decision) · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`
-        : `Observed 1-minute candles · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`}
-    </p>
-    {strategy.status === 'UNAVAILABLE' && (
-      <p role="note" className="mx-4 mt-1.5 rounded border bg-secondary/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-        Strategy timeframe (5m) unavailable · {strategy.reason} Showing observed 1m execution candles.
-      </p>
-    )}
-    {isStrategyView && (strategy.limitedCoverage || strategy.excludedPostDecisionMinutes > 0 || strategy.excludedIncompleteMinutes > 0) && (
-      <p role="note" className="mx-4 mt-1.5 rounded border bg-secondary/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-        {strategy.candles.length === 1
-          ? 'Limited context: 1 completed 5m strategy candle admitted as of decision.'
-          : `${strategy.candles.length} completed 5m strategy candles admitted as of decision.`}
-        {strategy.excludedPostDecisionMinutes > 0 && (
-          <> {strategy.excludedPostDecisionMinutes} post-decision 1m execution {strategy.excludedPostDecisionMinutes === 1 ? 'candle' : 'candles'} excluded — switch to 1m Execution for lifecycle buckets.</>
+    {failed ? (
+      <p role="alert" className="px-4 py-4 text-sm text-negative">Chart unavailable. Exact prices could not be displayed safely.</p>
+    ) : (
+      <>
+        <p className="px-4 pt-2 text-[11px] text-muted-foreground">
+          {isStrategyView
+            ? `Derived 5-minute strategy candles (open-labelled, completed as of decision) · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`
+            : `Observed 1-minute candles · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`}
+        </p>
+        {strategy.status === 'UNAVAILABLE' && (
+          <p role="note" className="mx-4 mt-1.5 rounded border bg-secondary/20 px-3 py-1.5 text-[11px] text-muted-foreground">
+            Strategy timeframe (5m) unavailable · {strategy.reason} Showing observed 1m execution candles.
+          </p>
         )}
-        {strategy.excludedIncompleteMinutes > 0 && (
-          <> {strategy.excludedIncompleteMinutes} incomplete pre-decision 1m {strategy.excludedIncompleteMinutes === 1 ? 'minute' : 'minutes'} excluded.</>
+        {isStrategyView && (strategy.limitedCoverage || strategy.excludedPostDecisionMinutes > 0 || strategy.excludedIncompleteMinutes > 0) && (
+          <p role="note" className="mx-4 mt-1.5 rounded border bg-secondary/20 px-3 py-1.5 text-[11px] text-muted-foreground">
+            {strategy.candles.length === 1
+              ? 'Limited context: 1 completed 5m strategy candle admitted as of decision.'
+              : `${strategy.candles.length} completed 5m strategy candles admitted as of decision.`}
+            {strategy.excludedPostDecisionMinutes > 0 && (
+              <> {strategy.excludedPostDecisionMinutes} post-decision 1m execution {strategy.excludedPostDecisionMinutes === 1 ? 'candle' : 'candles'} excluded — switch to 1m Execution for lifecycle buckets.</>
+            )}
+            {strategy.excludedIncompleteMinutes > 0 && (
+              <> {strategy.excludedIncompleteMinutes} incomplete pre-decision 1m {strategy.excludedIncompleteMinutes === 1 ? 'minute' : 'minutes'} excluded.</>
+            )}
+          </p>
         )}
-      </p>
+        {strategyCandle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
+          5m [{strategyCandle.interval_start} – {strategyCandle.interval_end}) · Available {strategyCandle.interval_end} · O {strategyCandle.open} · H {strategyCandle.high} · L {strategyCandle.low} · C {strategyCandle.close} · Volume {strategyCandle.volume === null ? 'UNAVAILABLE' : strategyCandle.volume + ' ' + view.units.volume_unit}
+        </p>}
+        {candle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
+          {candle.bucket_start} · O {candle.open} · H {candle.high} · L {candle.low} · C {candle.close} · Volume {candle.volume === null ? 'UNAVAILABLE' : candle.volume + ' ' + view.units.volume_unit}
+        </p>}
+        <div ref={element} className="price-canvas w-full" aria-label="Saved candle chart" />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-[9px] text-muted-foreground" aria-label="Chart legend">
+          {(isStrategyView
+            ? [['Signal candle', 'bg-signal'], ['Stop', 'bg-negative'], ['Target', 'bg-positive'], ['Entry / Exit lines', 'bg-foreground']]
+            : [['Signal interval', 'bg-signal'], ['Modeled entry', 'bg-foreground'], ['Stop', 'bg-negative'], ['Target', 'bg-positive']]
+          ).map(([legendLabel, color]) => (
+            <span key={legendLabel} className="flex items-center gap-1.5">
+              <span className={cn('h-0.5 w-3', color)} />{legendLabel}
+            </span>
+          ))}
+          <span className="ml-auto">
+            {isStrategyView
+              ? 'Open-labelled at interval start; exact 1m entry/exit/expiry buckets are never snapped onto 5m bars'
+              : 'Intraminute ordering assumed'}
+          </span>
+        </div>
+        <p aria-label="Chart attribution" className="whitespace-pre-line break-words border-t px-4 py-2 text-[10px] text-muted-foreground">{notice}</p>
+        <div className="border-t px-4">
+          <ModeledLane lane={lane} />
+        </div>
+      </>
     )}
-    {strategyCandle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
-      5m [{strategyCandle.interval_start} – {strategyCandle.interval_end}) · Available {strategyCandle.interval_end} · O {strategyCandle.open} · H {strategyCandle.high} · L {strategyCandle.low} · C {strategyCandle.close} · Volume {strategyCandle.volume === null ? 'UNAVAILABLE' : strategyCandle.volume + ' ' + view.units.volume_unit}
-    </p>}
-    {candle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
-      {candle.bucket_start} · O {candle.open} · H {candle.high} · L {candle.low} · C {candle.close} · Volume {candle.volume === null ? 'UNAVAILABLE' : candle.volume + ' ' + view.units.volume_unit}
-    </p>}
-    <div ref={element} className="price-canvas w-full" aria-label="Saved candle chart" />
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-[9px] text-muted-foreground" aria-label="Chart legend">
-      {(isStrategyView
-        ? [['Signal candle', 'bg-signal'], ['Stop', 'bg-negative'], ['Target', 'bg-positive'], ['Entry / Exit lines', 'bg-foreground']]
-        : [['Signal interval', 'bg-signal'], ['Modeled entry', 'bg-foreground'], ['Stop', 'bg-negative'], ['Target', 'bg-positive']]
-      ).map(([legendLabel, color]) => (
-        <span key={legendLabel} className="flex items-center gap-1.5">
-          <span className={cn('h-0.5 w-3', color)} />{legendLabel}
-        </span>
-      ))}
-      <span className="ml-auto">
-        {isStrategyView
-          ? 'Open-labelled at interval start; exact 1m entry/exit/expiry buckets are never snapped onto 5m bars'
-          : 'Intraminute ordering assumed'}
-      </span>
-    </div>
-    <p aria-label="Chart attribution" className="whitespace-pre-line break-words border-t px-4 py-2 text-[10px] text-muted-foreground">{notice}</p>
-    <div className="border-t px-4">
-      <ModeledLane lane={lane} />
-    </div>
   </div>;
 }
 
 export function ConnectedChart({ chart, study }: { chart: Chart; study?: StudyProvenance | null }) {
   const [selected, setSelected] = useState(0);
   const [requestedTimeframe, setRequestedTimeframe] = useState<'5m' | '1m'>('5m');
-  if (chart.status === 'UNAVAILABLE') return <p className="mt-4 rounded border bg-card p-4 text-sm">Saved chart · UNAVAILABLE / {chart.reason_code}</p>;
+  const view = chart.status === 'AVAILABLE' ? chart.view : null;
+  const studyId = study?.study_id ?? null;
+  const strategyId = study?.strategy_id ?? null;
+  const strategyVersion = study?.strategy_version ?? null;
+  // Memoise on primitive provenance fields + stable view identity so unchanged
+  // 10s renewals never recreate the chart canvas in either 5m or 1m mode.
+  const strategy = useMemo<StrategyTimeframeResult | null>(() => {
+    if (!view) return null;
+    const provenance = studyId === null ? null : { study_id: studyId, strategy_id: strategyId, strategy_version: strategyVersion };
+    return deriveStrategyCandles(provenance, view);
+  }, [studyId, strategyId, strategyVersion, view]);
+  if (chart.status === 'UNAVAILABLE' || !view || !strategy) {
+    return <p className="mt-4 rounded border bg-card p-4 text-sm">Saved chart · UNAVAILABLE / {chart.status === 'UNAVAILABLE' ? chart.reason_code : 'UNSUPPORTED'}</p>;
+  }
   const choice = choices[selected];
   if (!choice) return null;
-  const view = chart.view;
   const lane = view.lanes[choice.profile][choice.path];
-  const strategy = deriveStrategyCandles(study ?? null, view);
   const timeframe: '5m' | '1m' = strategy.status === 'AVAILABLE' ? requestedTimeframe : '1m';
   return <section className="mt-4 min-w-0 space-y-4" aria-label="Saved decision chart">
     <div className="flex flex-wrap items-center justify-between gap-2">

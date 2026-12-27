@@ -548,4 +548,63 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     expect(within(panel).getByText(/Strategy timeframe \(5m\) unavailable/)).toBeInTheDocument();
     expect(within(panel).getByText('Observed 1m candles')).toBeInTheDocument();
   });
+
+  it('does not recreate chart on unchanged renewal rerenders in either 5m Strategy or 1m Execution mode (REV-01)', async () => {
+    const { rerender } = render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const callsAfter5mInit = chartHarness.library.createChart.mock.calls.length;
+    expect(callsAfter5mInit).toBe(1);
+
+    // Simulate unchanged renewal commit (new lastValidatedAt + fresh study wrapper, same chart reference).
+    if (mockHook.state.snapshot) {
+      mockHook.state.snapshot = {
+        ...mockHook.state.snapshot,
+        study: { ...mockHook.state.snapshot.study },
+      };
+    }
+    mockHook.state.lastValidatedAt = Date.UTC(2026, 11, 27, 14, 0, 10);
+    rerender(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+    expect(chartHarness.library.createChart).toHaveBeenCalledTimes(callsAfter5mInit);
+
+    // Switch to 1m Execution and verify unchanged renewal does not recreate the 1m chart either.
+    const panel = screen.getByLabelText('Saved decision chart');
+    fireEvent.click(within(panel).getByRole('button', { name: '1m Execution' }));
+    await act(async () => { await Promise.resolve(); });
+    const callsAfter1mSwitch = chartHarness.library.createChart.mock.calls.length;
+    expect(callsAfter1mSwitch).toBe(callsAfter5mInit + 1);
+
+    mockHook.state.lastValidatedAt = Date.UTC(2026, 11, 27, 14, 0, 20);
+    rerender(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+    expect(chartHarness.library.createChart).toHaveBeenCalledTimes(callsAfter1mSwitch);
+  });
+
+  it('preserves timeframe recovery controls when chart rendering fails on precision collision (REV-03)', async () => {
+    const snap = makeSnapshot(true);
+    if (snap.chart && snap.chart.status === 'AVAILABLE') {
+      // Force IEEE-754 precision collision in candle OHLC so strategyCoordinates throws UNREPRESENTABLE_PRICE.
+      const firstCandle = snap.chart.view.candles[0];
+      if (firstCandle) {
+        firstCandle.open = '100.0000000000000001';
+        firstCandle.high = '100.0000000000000002';
+      }
+    }
+    mockHook.state.snapshot = snap;
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const panel = screen.getByLabelText('Saved decision chart');
+    expect(within(panel).getByRole('alert')).toHaveTextContent('Chart unavailable. Exact prices could not be displayed safely.');
+    expect(within(panel).queryByLabelText('Saved candle chart')).not.toBeInTheDocument();
+    // Timeframe recovery controls remain visible and interactive even in failed state.
+    const tfGroup = within(panel).getByRole('group', { name: 'Chart timeframe' });
+    expect(within(tfGroup).getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
+    const btn1m = within(tfGroup).getByRole('button', { name: '1m Execution' });
+    expect(btn1m).not.toBeDisabled();
+    fireEvent.click(btn1m);
+    await act(async () => { await Promise.resolve(); });
+    expect(within(panel).getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
+  });
 });

@@ -73,7 +73,43 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   for (const secret of [token, study_id, decision_id, '100.0000', '__lovable']) expect(html).not.toContain(secret);
   const panel = page.getByLabel('Saved decision chart');
   await expect(panel.locator('canvas').first()).toBeVisible();
-  await expect(panel.getByLabel('Exact candle')).toContainText('O 100.0000 · H 103.00 · L 98.00 · C 101.00 · Volume UNAVAILABLE');
+  // SF-450 (REV-04): qualified study defaults to 5m Strategy view, preserves
+  // canvas identity across automatic renewal, and switches cleanly to 1m Execution and back.
+  const tfGroup = panel.getByRole('group', { name: 'Chart timeframe' });
+  await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(tfGroup.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
+  await expect(panel.getByText(/Limited context: 1 completed 5m strategy candle admitted as of decision/)).toBeVisible();
+  await expect(panel.getByLabel('Exact candle')).toContainText(
+    '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00 · O 100.0000 · H 103.00 · L 98.00 · C 101.00 · Volume UNAVAILABLE',
+  );
+  const canvas5m = panel.locator('canvas').first();
+  await canvas5m.evaluate(el => { el.dataset.sf450Continuity = 'original'; });
+  const readLastCheck = () => page.evaluate(() => {
+    const dataEl = document.querySelector('[data-assurance="data"]');
+    const accessEl = document.querySelector('[data-assurance="access"]');
+    const p = dataEl ? [...dataEl.querySelectorAll('p')].map(el => (el.textContent ?? '').trim()) : [];
+    return {
+      dataTone: dataEl?.getAttribute('data-tone') ?? '',
+      accessTone: accessEl?.getAttribute('data-tone') ?? '',
+      lastCheck: p.find(t => t.startsWith('Last check: ')) ?? '',
+    };
+  });
+  const initialCheck = (await readLastCheck()).lastCheck;
+  await expect.poll(async () => {
+    const s = await readLastCheck();
+    return s.dataTone === 'green' && s.accessTone === 'green' && s.lastCheck > initialCheck ? s.lastCheck : null;
+  }, { timeout: 15000 }).not.toBeNull();
+  await expect(canvas5m).toHaveAttribute('data-sf450-continuity', 'original');
+  await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
+  await tfGroup.getByRole('button', { name: '1m Execution' }).click();
+  await expect(panel.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.getByText('Observed 1m candles')).toBeVisible();
+  await expect(panel.locator('canvas').first()).toBeVisible();
+  await panel.getByRole('button', { name: '5m Strategy' }).click();
+  await expect(panel.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
+  await expect(panel.locator('canvas').first()).toBeVisible();
   for (const [name, outcome] of [['Reference OHLC', 'TARGET'], ['Reference OLHC', 'STOP'], ['Adverse OHLC', 'EXPIRED'], ['Adverse OLHC', 'BLOCKED']]) {
     await panel.getByRole('button', { name }).click();
     await expect(panel).toContainText(outcome);
