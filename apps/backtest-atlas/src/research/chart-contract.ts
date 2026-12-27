@@ -12,7 +12,7 @@ const bucket = z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+00:00$/).refine(
 const decimal = /^\d+(?:\.\d+)?$/;
 const price = z.string().max(84).regex(decimal).refine(s => /[1-9]/.test(s));
 // Compare exact positive decimal strings before converting to chart coordinates.
-function greater(a: string, b: string): boolean {
+export function greater(a: string, b: string): boolean {
   const [ai = "0", af = ""] = a.split(".");
   const [bi = "0", bf = ""] = b.split(".");
   // Refinements can still run after a failed Zod pattern or length check.

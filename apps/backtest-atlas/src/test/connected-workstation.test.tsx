@@ -77,7 +77,7 @@ const chartHarness = vi.hoisted(() => {
     PriceScaleMode: { Normal: 0 },
     CrosshairMode: { Normal: 0 },
     LineStyle: { Dashed: 2 },
-    createSeriesMarkers: vi.fn(),
+    createSeriesMarkers: vi.fn<(series: unknown, markers: Array<{ time: number; text: string }>) => void>(),
   };
   return { addSeries, fitContent, setVisibleLogicalRange, applyOptions, remove, library };
 });
@@ -490,5 +490,121 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     rerender(<ConnectedEntry authentic />);
     expect(screen.getByLabelText('Backtest studies')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('defaults to 5m Strategy view with open-labelled anchoring, non-snapping markers, and 1m Execution toggle (SF-450)', async () => {
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const panel = screen.getByLabelText('Saved decision chart');
+    const tfGroup = within(panel).getByRole('group', { name: 'Chart timeframe' });
+    const btn5m = within(tfGroup).getByRole('button', { name: '5m Strategy' });
+    const btn1m = within(tfGroup).getByRole('button', { name: '1m Execution' });
+    expect(btn5m).toHaveAttribute('aria-pressed', 'true');
+    expect(btn5m).not.toBeDisabled();
+    expect(btn1m).toHaveAttribute('aria-pressed', 'false');
+
+    // Limited coverage & open-labelled [interval_start – interval_end) + Available readout.
+    expect(within(panel).getByText('Derived 5m strategy candles')).toBeInTheDocument();
+    expect(within(panel).getByText(/Limited context: 1 completed 5m strategy candle admitted as of decision/)).toBeInTheDocument();
+    expect(within(panel).getByLabelText('Exact candle')).toHaveTextContent(
+      '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00',
+    );
+
+    // Only the signal-candle marker is placed on the 5m bar (no snapped sub-5m lifecycle markers).
+    expect(chartHarness.library.createSeriesMarkers).toHaveBeenCalled();
+    const last5mMarkers = chartHarness.library.createSeriesMarkers.mock.calls.at(-1)?.[1] ?? [];
+    expect(last5mMarkers).toHaveLength(1);
+    expect(last5mMarkers[0]).toMatchObject({
+      time: Date.parse('2026-01-01T00:00:00+00:00') / 1000,
+      text: 'Signal candle',
+    });
+
+    // Exact 1m lifecycle timestamps remain preserved in Decision timeline.
+    const timeline = within(panel).getByLabelText('Decision timeline');
+    expect(timeline).toHaveTextContent('2026-01-01T00:07:00+00:00');
+
+    // Switching to 1m Execution restores observed 1m candles and exact 1m lifecycle markers.
+    fireEvent.click(btn1m);
+    await act(async () => { await Promise.resolve(); });
+    expect(within(panel).getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(panel).getByText('Observed 1m candles')).toBeInTheDocument();
+    const last1mMarkers = chartHarness.library.createSeriesMarkers.mock.calls.at(-1)?.[1] ?? [];
+    expect(last1mMarkers.length).toBeGreaterThan(1);
+    expect(last1mMarkers.some(m => m.text === 'Modeled entry')).toBe(true);
+  });
+
+  it('fails closed on 5m Strategy view when study strategy provenance is unavailable (SF-450)', async () => {
+    const snap = makeSnapshot(true);
+    snap.study = { ...snap.study, strategy_id: null, strategy_version: null };
+    mockHook.state.snapshot = snap;
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const panel = screen.getByLabelText('Saved decision chart');
+    const tfGroup = within(panel).getByRole('group', { name: 'Chart timeframe' });
+    expect(within(tfGroup).getByRole('button', { name: '5m Strategy' })).toBeDisabled();
+    expect(within(tfGroup).getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(panel).getByText(/Strategy timeframe \(5m\) unavailable/)).toBeInTheDocument();
+    expect(within(panel).getByText('Observed 1m candles')).toBeInTheDocument();
+  });
+
+  it('does not recreate chart on unchanged renewal rerenders in either 5m Strategy or 1m Execution mode (REV-01)', async () => {
+    const { rerender } = render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const callsAfter5mInit = chartHarness.library.createChart.mock.calls.length;
+    expect(callsAfter5mInit).toBe(1);
+
+    // Simulate unchanged renewal commit (new lastValidatedAt + fresh study wrapper, same chart reference).
+    if (mockHook.state.snapshot) {
+      mockHook.state.snapshot = {
+        ...mockHook.state.snapshot,
+        study: { ...mockHook.state.snapshot.study },
+      };
+    }
+    mockHook.state.lastValidatedAt = Date.UTC(2026, 11, 27, 14, 0, 10);
+    rerender(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+    expect(chartHarness.library.createChart).toHaveBeenCalledTimes(callsAfter5mInit);
+
+    // Switch to 1m Execution and verify unchanged renewal does not recreate the 1m chart either.
+    const panel = screen.getByLabelText('Saved decision chart');
+    fireEvent.click(within(panel).getByRole('button', { name: '1m Execution' }));
+    await act(async () => { await Promise.resolve(); });
+    const callsAfter1mSwitch = chartHarness.library.createChart.mock.calls.length;
+    expect(callsAfter1mSwitch).toBe(callsAfter5mInit + 1);
+
+    mockHook.state.lastValidatedAt = Date.UTC(2026, 11, 27, 14, 0, 20);
+    rerender(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+    expect(chartHarness.library.createChart).toHaveBeenCalledTimes(callsAfter1mSwitch);
+  });
+
+  it('preserves timeframe recovery controls when chart rendering fails on precision collision (REV-03)', async () => {
+    const snap = makeSnapshot(true);
+    if (snap.chart && snap.chart.status === 'AVAILABLE') {
+      // Force IEEE-754 precision collision in candle OHLC so strategyCoordinates throws UNREPRESENTABLE_PRICE.
+      const firstCandle = snap.chart.view.candles[0];
+      if (firstCandle) {
+        firstCandle.open = '100.0000000000000001';
+        firstCandle.high = '100.0000000000000002';
+      }
+    }
+    mockHook.state.snapshot = snap;
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const panel = screen.getByLabelText('Saved decision chart');
+    expect(within(panel).getByRole('alert')).toHaveTextContent('Chart unavailable. Exact prices could not be displayed safely.');
+    expect(within(panel).queryByLabelText('Saved candle chart')).not.toBeInTheDocument();
+    // Timeframe recovery controls remain visible and interactive even in failed state.
+    const tfGroup = within(panel).getByRole('group', { name: 'Chart timeframe' });
+    expect(within(tfGroup).getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
+    const btn1m = within(tfGroup).getByRole('button', { name: '1m Execution' });
+    expect(btn1m).not.toBeDisabled();
+    fireEvent.click(btn1m);
+    await act(async () => { await Promise.resolve(); });
+    expect(within(panel).getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
   });
 });

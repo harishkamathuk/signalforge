@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Crosshair, GitCompareArrows, Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
 import type { IChartApi, SeriesMarker, UTCTimestamp } from 'lightweight-charts';
 import { Button } from '@/components/ui/button';
@@ -6,6 +6,12 @@ import { loadChartLibrary } from '../explorer/loadChartLibrary';
 import { toneBar, toneText } from '../explorer/tone';
 import { laneLabel, paths, profiles } from '@/research/connected-contract';
 import type { Chart, ChartView, Lane, PriceField } from '@/research/chart-contract';
+import {
+  deriveStrategyCandles,
+  type DerivedStrategyCandle,
+  type StrategyTimeframeResult,
+  type StudyProvenance,
+} from '@/research/strategy-candles';
 import { cn } from '@/lib/utils';
 import notice from '../../../licenses/lightweight-charts-NOTICE.txt?raw';
 
@@ -21,8 +27,7 @@ function utc(seconds: number): seconds is UTCTimestamp {
   return Number.isSafeInteger(seconds);
 }
 
-// Check every lane together, so switching lanes cannot hide a precision collision.
-export function coordinates(view: ChartView) {
+function buildPriceValidator(view: ChartView) {
   const seen = new Map<number, string>();
   function price(text: string) {
     const [whole = '', fraction = ''] = text.split('.');
@@ -41,8 +46,25 @@ export function coordinates(view: ChartView) {
       if (field.status === 'SAVED') price(field.value);
     }
   }
+  return price;
+}
+
+// Check every lane together, so switching lanes cannot hide a precision collision.
+export function coordinates(view: ChartView) {
+  const price = buildPriceValidator(view);
   return view.candles.map(c => {
     const time = Date.parse(c.bucket_start) / 1000;
+    if (!utc(time)) throw new Error('INVALID_BUCKET');
+    return { time, open: price(c.open), high: price(c.high), low: price(c.low), close: price(c.close), volume: c.volume };
+  });
+}
+
+// Anchors completed 5m strategy candles at interval_start (open-labelled) while
+// applying the exact same precision-collision guard across all lanes and bars.
+export function strategyCoordinates(view: ChartView, candles: ReadonlyArray<DerivedStrategyCandle>) {
+  const price = buildPriceValidator(view);
+  return candles.map(c => {
+    const time = Date.parse(c.interval_start) / 1000;
     if (!utc(time)) throw new Error('INVALID_BUCKET');
     return { time, open: price(c.open), high: price(c.high), low: price(c.low), close: price(c.close), volume: c.volume };
   });
@@ -251,15 +273,36 @@ function ModeledLane({ lane }: { lane: Lane }) {
   </div>;
 }
 
-function CandlePanel({ view, lane, label }: { view: ChartView; lane: Lane; label: string }) {
+function CandlePanel({
+  view,
+  lane,
+  label,
+  timeframe,
+  strategy,
+  onTimeframe,
+}: {
+  view: ChartView;
+  lane: Lane;
+  label: string;
+  timeframe: '5m' | '1m';
+  strategy: StrategyTimeframeResult;
+  onTimeframe: (next: '5m' | '1m') => void;
+}) {
   const element = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const [failed, setFailed] = useState(false);
   const [crosshair, setCrosshair] = useState(true);
   const crosshairRef = useRef(true);
-  const [index, setIndex] = useState(0);
-  const candle = view.candles[index];
-  const hasVolume = view.units.volume_unit !== 'UNAVAILABLE' && view.candles.every(c => c.volume !== null);
+  const isStrategyView = timeframe === '5m' && strategy.status === 'AVAILABLE';
+  const [index, setIndex] = useState(() => (isStrategyView ? strategy.candles.length - 1 : 0));
+  const safeIndex = isStrategyView
+    ? Math.min(index, Math.max(0, strategy.candles.length - 1))
+    : Math.min(index, Math.max(0, view.candles.length - 1));
+  const strategyCandle = isStrategyView ? strategy.candles[safeIndex] : undefined;
+  const candle = !isStrategyView ? view.candles[safeIndex] : undefined;
+  const hasVolume = isStrategyView
+    ? view.units.volume_unit !== 'UNAVAILABLE' && strategy.candles.every(c => c.volume !== null)
+    : view.units.volume_unit !== 'UNAVAILABLE' && view.candles.every(c => c.volume !== null);
 
   useEffect(() => {
     const container = element.current;
@@ -268,7 +311,9 @@ function CandlePanel({ view, lane, label }: { view: ChartView; lane: Lane; label
     let chart: IChartApi | undefined;
     loadChartLibrary().then(lc => {
       if (disposed) return;
-      const data = coordinates(view);
+      const data = isStrategyView
+        ? strategyCoordinates(view, strategy.candles)
+        : coordinates(view);
       chart = lc.createChart(container, {
         autoSize: true, layout: { background: { color: '#111827' }, textColor: '#cbd5e1' },
         rightPriceScale: { mode: lc.PriceScaleMode.Normal },
@@ -295,17 +340,28 @@ function CandlePanel({ view, lane, label }: { view: ChartView; lane: Lane; label
         })));
         chart.panes?.()[1]?.setHeight(64);
       }
-      // Mark saved buckets only. An event bucket does not establish an
-      // intraminute timestamp, direction or observed execution.
+      // Mark saved buckets only. On the 5m strategy view, anchor only the
+      // signal-candle marker on the actual signal candle and never snap
+      // sub-5m lifecycle timestamps onto a 5m bar.
       const markers: SeriesMarker<UTCTimestamp>[] = [];
       function mark(bucket: string, text: string, color: string) {
         const time = Date.parse(bucket) / 1000;
         if (utc(time)) markers.push({ time, text, color, position: 'aboveBar', shape: 'square', size: 0.6 });
       }
-      mark(view.decision.signal_interval_end, lane.membership === 'BLOCKED' ? 'Blocked' : 'Decision', '#cbd5e1');
+      if (isStrategyView) {
+        mark(
+          strategy.signalCandle.interval_start,
+          lane.membership === 'BLOCKED' ? 'Signal candle (Blocked)' : 'Signal candle',
+          '#cbd5e1',
+        );
+      } else {
+        mark(view.decision.signal_interval_end, lane.membership === 'BLOCKED' ? 'Blocked' : 'Decision', '#cbd5e1');
+        if (lane.membership === 'CREATED') {
+          if (lane.entry_bucket) mark(lane.entry_bucket, 'Modeled entry', '#93c5fd');
+          mark(lane.terminal_event_bucket, lane.state === 'EXPIRED' ? 'Expired' : 'Modeled exit', '#fbbf24');
+        }
+      }
       if (lane.membership === 'CREATED') {
-        if (lane.entry_bucket) mark(lane.entry_bucket, 'Modeled entry', '#93c5fd');
-        mark(lane.terminal_event_bucket, lane.state === 'EXPIRED' ? 'Expired' : 'Modeled exit', '#fbbf24');
         for (const [key, fieldLabel, color] of fields) {
           const field = lane[key];
           if (field.status !== 'SAVED') continue;
@@ -333,7 +389,7 @@ function CandlePanel({ view, lane, label }: { view: ChartView; lane: Lane; label
       if (chartRef.current === chart) chartRef.current = null;
       chart?.remove();
     };
-  }, [view, lane, hasVolume]);
+  }, [view, lane, hasVolume, isStrategyView, strategy]);
 
   useEffect(() => {
     crosshairRef.current = crosshair;
@@ -358,51 +414,127 @@ function CandlePanel({ view, lane, label }: { view: ChartView; lane: Lane; label
     chart.timeScale().setVisibleLogicalRange({ from: middle - half, to: middle + half });
   };
 
-  if (failed) return <p role="alert" className="py-4 text-sm text-negative">Chart unavailable. Exact prices could not be displayed safely.</p>;
   return <div className="rounded border bg-card">
     <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold">Observed 1m candles</span>
+        <span className="text-xs font-semibold">
+          {isStrategyView ? 'Derived 5m strategy candles' : 'Observed 1m candles'}
+        </span>
         <span className="border-l pl-2 font-mono text-[10px] text-muted-foreground">{view.units.price_unit} · {view.units.price_basis}</span>
         <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">{label}</span>
       </div>
-      <div className="flex items-center gap-0.5">
-        <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom in" aria-label="Zoom in" onClick={() => zoom(0.75)}><Plus className="size-3.5" /></Button>
-        <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom out" aria-label="Zoom out" onClick={() => zoom(1.3)}><Minus className="size-3.5" /></Button>
-        <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Reset chart" aria-label="Reset chart" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><RotateCcw className="size-3.5" /></Button>
-        <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Fit all candles" aria-label="Fit all candles" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><Maximize2 className="size-3.5" /></Button>
-        <Button variant={crosshair ? 'secondary' : 'ghost'} size="icon" className="size-7" aria-label="Toggle crosshair" title="Toggle crosshair" aria-pressed={crosshair} onClick={() => setCrosshair(!crosshair)}><Crosshair className="size-3.5" /></Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="group" aria-label="Chart timeframe" className="flex items-center rounded border bg-background p-0.5">
+          <Button
+            variant={timeframe === '5m' ? 'secondary' : 'ghost'}
+            size="sm"
+            className="h-6 px-2 text-[10px]"
+            aria-pressed={timeframe === '5m'}
+            disabled={strategy.status !== 'AVAILABLE'}
+            onClick={() => onTimeframe('5m')}
+          >
+            5m Strategy
+          </Button>
+          <Button
+            variant={timeframe === '1m' ? 'secondary' : 'ghost'}
+            size="sm"
+            className="h-6 px-2 text-[10px]"
+            aria-pressed={timeframe === '1m'}
+            onClick={() => onTimeframe('1m')}
+          >
+            1m Execution
+          </Button>
+        </div>
+        {!failed && (
+          <div className="flex items-center gap-0.5">
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom in" aria-label="Zoom in" onClick={() => zoom(0.75)}><Plus className="size-3.5" /></Button>
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom out" aria-label="Zoom out" onClick={() => zoom(1.3)}><Minus className="size-3.5" /></Button>
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Reset chart" aria-label="Reset chart" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><RotateCcw className="size-3.5" /></Button>
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Fit all candles" aria-label="Fit all candles" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><Maximize2 className="size-3.5" /></Button>
+            <Button variant={crosshair ? 'secondary' : 'ghost'} size="icon" className="size-7" aria-label="Toggle crosshair" title="Toggle crosshair" aria-pressed={crosshair} onClick={() => setCrosshair(!crosshair)}><Crosshair className="size-3.5" /></Button>
+          </div>
+        )}
       </div>
     </div>
-    <p className="px-4 pt-2 text-[11px] text-muted-foreground">
-      Observed 1-minute candles · UTC · {view.units.price_unit} · {view.units.price_basis} · Linear scale · Dashed lines are modeled levels{hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}
-    </p>
-    {candle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
-      {candle.bucket_start} · O {candle.open} · H {candle.high} · L {candle.low} · C {candle.close} · Volume {candle.volume === null ? 'UNAVAILABLE' : candle.volume + ' ' + view.units.volume_unit}
-    </p>}
-    <div ref={element} className="price-canvas w-full" aria-label="Saved candle chart" />
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-[9px] text-muted-foreground" aria-label="Chart legend">
-      {[['Signal interval', 'bg-signal'], ['Modeled entry', 'bg-foreground'], ['Stop', 'bg-negative'], ['Target', 'bg-positive']].map(([legendLabel, color]) => (
-        <span key={legendLabel} className="flex items-center gap-1.5">
-          <span className={cn('h-0.5 w-3', color)} />{legendLabel}
-        </span>
-      ))}
-      <span className="ml-auto">Intraminute ordering assumed</span>
-    </div>
-    <p aria-label="Chart attribution" className="whitespace-pre-line break-words border-t px-4 py-2 text-[10px] text-muted-foreground">{notice}</p>
-    <div className="border-t px-4">
-      <ModeledLane lane={lane} />
-    </div>
+    {failed ? (
+      <p role="alert" className="px-4 py-4 text-sm text-negative">Chart unavailable. Exact prices could not be displayed safely.</p>
+    ) : (
+      <>
+        <p className="px-4 pt-2 text-[11px] text-muted-foreground">
+          {isStrategyView
+            ? `Derived 5-minute strategy candles (open-labelled, completed as of decision) · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`
+            : `Observed 1-minute candles · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`}
+        </p>
+        {strategy.status === 'UNAVAILABLE' && (
+          <p role="note" className="mx-4 mt-1.5 rounded border bg-secondary/20 px-3 py-1.5 text-[11px] text-muted-foreground">
+            Strategy timeframe (5m) unavailable · {strategy.reason} Showing observed 1m execution candles.
+          </p>
+        )}
+        {isStrategyView && (strategy.limitedCoverage || strategy.excludedPostDecisionMinutes > 0 || strategy.excludedIncompleteMinutes > 0) && (
+          <p role="note" className="mx-4 mt-1.5 rounded border bg-secondary/20 px-3 py-1.5 text-[11px] text-muted-foreground">
+            {strategy.candles.length === 1
+              ? 'Limited context: 1 completed 5m strategy candle admitted as of decision.'
+              : `${strategy.candles.length} completed 5m strategy candles admitted as of decision.`}
+            {strategy.excludedPostDecisionMinutes > 0 && (
+              <> {strategy.excludedPostDecisionMinutes} post-decision 1m execution {strategy.excludedPostDecisionMinutes === 1 ? 'candle' : 'candles'} excluded — switch to 1m Execution for lifecycle buckets.</>
+            )}
+            {strategy.excludedIncompleteMinutes > 0 && (
+              <> {strategy.excludedIncompleteMinutes} incomplete pre-decision 1m {strategy.excludedIncompleteMinutes === 1 ? 'minute' : 'minutes'} excluded.</>
+            )}
+          </p>
+        )}
+        {strategyCandle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
+          5m [{strategyCandle.interval_start} – {strategyCandle.interval_end}) · Available {strategyCandle.interval_end} · O {strategyCandle.open} · H {strategyCandle.high} · L {strategyCandle.low} · C {strategyCandle.close} · Volume {strategyCandle.volume === null ? 'UNAVAILABLE' : strategyCandle.volume + ' ' + view.units.volume_unit}
+        </p>}
+        {candle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
+          {candle.bucket_start} · O {candle.open} · H {candle.high} · L {candle.low} · C {candle.close} · Volume {candle.volume === null ? 'UNAVAILABLE' : candle.volume + ' ' + view.units.volume_unit}
+        </p>}
+        <div ref={element} className="price-canvas w-full" aria-label="Saved candle chart" />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-[9px] text-muted-foreground" aria-label="Chart legend">
+          {(isStrategyView
+            ? [['Signal candle', 'bg-signal'], ['Stop', 'bg-negative'], ['Target', 'bg-positive'], ['Entry / Exit lines', 'bg-foreground']]
+            : [['Signal interval', 'bg-signal'], ['Modeled entry', 'bg-foreground'], ['Stop', 'bg-negative'], ['Target', 'bg-positive']]
+          ).map(([legendLabel, color]) => (
+            <span key={legendLabel} className="flex items-center gap-1.5">
+              <span className={cn('h-0.5 w-3', color)} />{legendLabel}
+            </span>
+          ))}
+          <span className="ml-auto">
+            {isStrategyView
+              ? 'Open-labelled at interval start; exact 1m entry/exit/expiry buckets are never snapped onto 5m bars'
+              : 'Intraminute ordering assumed'}
+          </span>
+        </div>
+        <p aria-label="Chart attribution" className="whitespace-pre-line break-words border-t px-4 py-2 text-[10px] text-muted-foreground">{notice}</p>
+        <div className="border-t px-4">
+          <ModeledLane lane={lane} />
+        </div>
+      </>
+    )}
   </div>;
 }
 
-export function ConnectedChart({ chart }: { chart: Chart }) {
+export function ConnectedChart({ chart, study }: { chart: Chart; study?: StudyProvenance | null }) {
   const [selected, setSelected] = useState(0);
-  if (chart.status === 'UNAVAILABLE') return <p className="mt-4 rounded border bg-card p-4 text-sm">Saved chart · UNAVAILABLE / {chart.reason_code}</p>;
+  const [requestedTimeframe, setRequestedTimeframe] = useState<'5m' | '1m'>('5m');
+  const view = chart.status === 'AVAILABLE' ? chart.view : null;
+  const studyId = study?.study_id ?? null;
+  const strategyId = study?.strategy_id ?? null;
+  const strategyVersion = study?.strategy_version ?? null;
+  // Memoise on primitive provenance fields + stable view identity so unchanged
+  // 10s renewals never recreate the chart canvas in either 5m or 1m mode.
+  const strategy = useMemo<StrategyTimeframeResult | null>(() => {
+    if (!view) return null;
+    const provenance = studyId === null ? null : { study_id: studyId, strategy_id: strategyId, strategy_version: strategyVersion };
+    return deriveStrategyCandles(provenance, view);
+  }, [studyId, strategyId, strategyVersion, view]);
+  if (chart.status === 'UNAVAILABLE' || !view || !strategy) {
+    return <p className="mt-4 rounded border bg-card p-4 text-sm">Saved chart · UNAVAILABLE / {chart.status === 'UNAVAILABLE' ? chart.reason_code : 'UNSUPPORTED'}</p>;
+  }
   const choice = choices[selected];
   if (!choice) return null;
-  const view = chart.view;
   const lane = view.lanes[choice.profile][choice.path];
+  const timeframe: '5m' | '1m' = strategy.status === 'AVAILABLE' ? requestedTimeframe : '1m';
   return <section className="mt-4 min-w-0 space-y-4" aria-label="Saved decision chart">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
@@ -414,7 +546,15 @@ export function ConnectedChart({ chart }: { chart: Chart }) {
         {laneLabel(choice)} · {laneHeadline(lane)}
       </span>
     </div>
-    <CandlePanel key={selected} view={view} lane={lane} label={laneLabel(choice)} />
+    <CandlePanel
+      key={`${selected}-${timeframe}`}
+      view={view}
+      lane={lane}
+      label={laneLabel(choice)}
+      timeframe={timeframe}
+      strategy={strategy}
+      onTimeframe={setRequestedTimeframe}
+    />
     <ConnectedScenarioGrid view={view} selected={selected} onSelect={setSelected} />
     <ConnectedTimeline view={view} lane={lane} />
     <details className="rounded border bg-card p-3 text-xs text-muted-foreground">
