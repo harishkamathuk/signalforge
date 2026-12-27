@@ -365,9 +365,12 @@ test('persisted chart workflow: committed chart through actual API and productio
 
   // SF-468: Cycle-specific application renewal completion predicate.
   // Rejects stale green indicators, in-flight amber renewals, non-chart scope,
-  // and unverified states without calling CDP Network.getResponseBody on
-  // Cache-Control: no-store streamed responses.
-  const utcCheckPattern = /^Last check: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/;
+  // and unverified states without reading CDP response bodies.
+  const utcCheckPattern = /^Last check: (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC$/;
+  const parseCheckMs = (text) => {
+    const m = utcCheckPattern.exec(text);
+    return m ? Date.parse(`${m[1]}T${m[2]}Z`) : Number.NaN;
+  };
   const selectedChartScope = 'FULL — current snapshot, capability, selected decision and selected chart response checked.';
   const isCycleCommitted = ({ dataTone, accessTone, scopeText, currentCheck, previousCheck }) =>
     dataTone === 'green' &&
@@ -386,47 +389,79 @@ test('persisted chart workflow: committed chart through actual API and productio
   expect(isCycleCommitted({ dataTone: 'green', accessTone: 'green', scopeText: selectedChartScope, currentCheck: 'Last check: Not currently verified', previousCheck: samplePrev })).toBe(false);
   expect(isCycleCommitted({ dataTone: 'green', accessTone: 'green', scopeText: selectedChartScope, currentCheck: sampleNext, previousCheck: samplePrev })).toBe(true);
 
-  const dataAssurance = page.locator('[data-assurance="data"]');
-  const accessAssurance = page.locator('[data-assurance="access"]');
-  const dataLastCheck = dataAssurance.locator('p', { hasText: /^Last check: / });
-  const dataScope = dataAssurance.locator('p', { hasText: /^Verification scope: / });
+  // Read assurance tones, verification scope and timestamp atomically in one
+  // browser-side evaluation (no split DOM reads or post-predicate reread).
+  const readAssuranceState = () => page.evaluate(() => {
+    const dataEl = document.querySelector('[data-assurance="data"]');
+    const accessEl = document.querySelector('[data-assurance="access"]');
+    const paragraphs = dataEl ? [...dataEl.querySelectorAll('p')].map(p => (p.textContent ?? '').trim()) : [];
+    return {
+      dataTone: dataEl?.getAttribute('data-tone') ?? '',
+      accessTone: accessEl?.getAttribute('data-tone') ?? '',
+      scopeText: paragraphs.find(t => t.startsWith('Verification scope: ')) ?? '',
+      currentCheck: paragraphs.find(t => t.startsWith('Last check: ')) ?? '',
+    };
+  });
 
-  let previousLastCheck = ((await dataLastCheck.textContent()) ?? '').trim();
-  expect(previousLastCheck).toMatch(utcCheckPattern);
+  const initialState = await readAssuranceState();
+  let previousLastCheck = initialState.currentCheck;
+  const initialCheckMs = parseCheckMs(previousLastCheck);
+  expect(Number.isFinite(initialCheckMs)).toBe(true);
+  let previousCheckMs = initialCheckMs;
   const seenChecks = new Set([previousLastCheck]);
 
-  for (let renewal = 0; renewal < 3; renewal++) {
-    const response = await page.waitForResponse(
-      r => new URL(r.url()).pathname === chartRoute(key) && r.status() === 200,
-      { timeout: 18000 },
-    );
-    expect(response.status()).toBe(200);
-    await expect.poll(async () => {
-      const state = {
-        dataTone: (await dataAssurance.getAttribute('data-tone')) ?? '',
-        accessTone: (await accessAssurance.getAttribute('data-tone')) ?? '',
-        scopeText: ((await dataScope.textContent()) ?? '').trim(),
-        currentCheck: ((await dataLastCheck.textContent()) ?? '').trim(),
-        previousCheck: previousLastCheck,
-      };
-      return isCycleCommitted(state) ? state.currentCheck : null;
-    }, { timeout: 10000 }).not.toBeNull();
-    const nextLastCheck = ((await dataLastCheck.textContent()) ?? '').trim();
-    expect(nextLastCheck > previousLastCheck).toBe(true);
-    previousLastCheck = nextLastCheck;
-    seenChecks.add(nextLastCheck);
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await expect(canvas).toHaveAttribute('data-sf391-continuity', 'original');
-    await expect(listing).toHaveAttribute('data-sf391-continuity', 'original');
-    await expect(inventory).toHaveAttribute('data-sf391-continuity', 'original');
-    expect(await canvas.evaluate(element => element.toDataURL())).toBe(zoomedCanvas);
-    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
-    await expect(row(page, key)).toHaveAttribute('aria-pressed', 'true');
-    await expect(panel.getByRole('button', { name: 'Reference OHLC' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(crosshairButton).toHaveAttribute('aria-pressed', 'false');
-    await expect(searchInput).toHaveValue('2025-11');
+  let chartResponsesObserved = 0;
+  const countChartResponse = (r) => {
+    if (new URL(r.url()).pathname === chartRoute(key) && r.status() === 200) {
+      chartResponsesObserved += 1;
+    }
+  };
+  page.on('response', countChartResponse);
+  try {
+    for (let renewal = 0; renewal < 3; renewal++) {
+      const response = await page.waitForResponse(
+        r => new URL(r.url()).pathname === chartRoute(key) && r.status() === 200,
+        { timeout: 18000 },
+      );
+      expect(response.status()).toBe(200);
+      let matchedCheck = null;
+      await expect.poll(async () => {
+        const state = await readAssuranceState();
+        if (isCycleCommitted({ ...state, previousCheck: previousLastCheck })) {
+          matchedCheck = state.currentCheck;
+          return matchedCheck;
+        }
+        return null;
+      }, { timeout: 10000 }).not.toBeNull();
+      expect(matchedCheck).not.toBeNull();
+      const matchedCheckMs = parseCheckMs(matchedCheck);
+      expect(Number.isFinite(matchedCheckMs)).toBe(true);
+      const stepDeltaMs = matchedCheckMs - previousCheckMs;
+      // Each cycle must reflect a single normal ~10s renewal without skipping a cycle.
+      expect(stepDeltaMs).toBeGreaterThanOrEqual(7000);
+      expect(stepDeltaMs).toBeLessThanOrEqual(15000);
+      expect(chartResponsesObserved).toBe(renewal + 1);
+      previousLastCheck = matchedCheck;
+      previousCheckMs = matchedCheckMs;
+      seenChecks.add(matchedCheck);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await expect(canvas).toHaveAttribute('data-sf391-continuity', 'original');
+      await expect(listing).toHaveAttribute('data-sf391-continuity', 'original');
+      await expect(inventory).toHaveAttribute('data-sf391-continuity', 'original');
+      expect(await canvas.evaluate(element => element.toDataURL())).toBe(zoomedCanvas);
+      expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
+      await expect(row(page, key)).toHaveAttribute('aria-pressed', 'true');
+      await expect(panel.getByRole('button', { name: 'Reference OHLC' })).toHaveAttribute('aria-pressed', 'true');
+      await expect(crosshairButton).toHaveAttribute('aria-pressed', 'false');
+      await expect(searchInput).toHaveValue('2025-11');
+    }
+  } finally {
+    page.off('response', countChartResponse);
   }
   expect(seenChecks.size).toBe(4);
+  expect(chartResponsesObserved).toBe(3);
+  // Three distinct ~10s renewals exceed the 15s evidence lease across ~30s total.
+  expect(previousCheckMs - initialCheckMs).toBeGreaterThanOrEqual(27000);
   await page.evaluate(() => window.scrollTo(0, 0));
   await crosshairButton.click();
   await searchInput.fill('');
