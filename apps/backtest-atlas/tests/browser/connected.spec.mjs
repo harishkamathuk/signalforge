@@ -421,7 +421,9 @@ test('persisted chart workflow: committed chart through actual API and productio
   }));
   try {
     await page.getByRole('button', { name: 'Revalidate' }).click();
-    await expect(page.getByRole('alert')).toContainText('Transport or access denied (403/405');
+    await expect(page.getByRole('alert')).toContainText(
+      'Transport or access denied (403/405). The specific rejection reason is not available. No data is displayed.',
+    );
     await expectClearedChart(page);
     await expect(page.getByLabel('Connected inventory')).toHaveCount(0);
     await expect(page.getByRole('navigation', { name: 'Connected workspace navigation' })).toBeVisible();

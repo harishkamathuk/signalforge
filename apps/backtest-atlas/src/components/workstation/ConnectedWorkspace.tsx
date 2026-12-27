@@ -33,7 +33,7 @@ const defaultQuery = 'sort=newest&limit=50';
 const labels: Record<FailureCode, string> = {
   INVALID_QUERY: 'Invalid or unsupported query. No data is displayed.',
   EVIDENCE_UNAVAILABLE: 'Evidence denied or unavailable (503): the backend does not distinguish access revocation from evidence invalidation. No data is displayed.',
-  TRANSPORT_DENIED: 'Transport or access denied (403/405: origin, header, or method rejected). No data is displayed.',
+  TRANSPORT_DENIED: 'Transport or access denied (403/405). The specific rejection reason is not available. No data is displayed.',
   DISCONNECTED: 'Disconnected or response deadline exceeded. No data is displayed.',
   NOT_CONFIGURED: 'Connected fictional server is not configured.',
   INVALID_RESPONSE: 'Invalid or incompatible backend response. No data is displayed.',

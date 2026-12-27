@@ -447,7 +447,7 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     const cases: ReadonlyArray<[ConnectedFailure, RegExp, string, string]> = [
       [
         new ConnectedFailure('TRANSPORT_DENIED', false),
-        /Transport or access denied \(403\/405: origin, header, or method rejected\)/,
+        /Transport or access denied \(403\/405\)\. The specific rejection reason is not available\. No data is displayed\./,
         'Access authority: Unavailable',
         'Data validity: Not checked',
       ],
