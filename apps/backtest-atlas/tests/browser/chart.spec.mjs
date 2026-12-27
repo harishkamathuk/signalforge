@@ -77,9 +77,11 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
   await expect(tfGroup.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'false');
   await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
-  await expect(panel.getByText(/Limited context: 1 completed 5m strategy candle admitted as of decision/)).toBeVisible();
+  await expect(panel.getByText(/2 completed 5m candles admitted \(signal, 1 post-decision lifecycle\)/)).toBeVisible();
+  await expect(panel.getByText(/No pre-signal 5m history in admitted context/)).toBeVisible();
+  await expect(panel.getByText(/Omitted incomplete trailing interval \[2026-01-01T00:10:00\+00:00 – 2026-01-01T00:15:00\+00:00\) \(1\/5m admitted\)/)).toBeVisible();
   await expect(panel.getByLabel('Exact candle')).toContainText(
-    '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00 · O 100.0000 · H 103.00 · L 98.00 · C 101.00 · Volume UNAVAILABLE',
+    '5m Signal candle [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00 · O 100.0000 · H 103.00 · L 98.00 · C 101.00 · Volume UNAVAILABLE',
   );
   await tfGroup.getByRole('button', { name: '1m Execution' }).click();
   await expect(panel.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
@@ -97,6 +99,15 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   }
   await page.setViewportSize({ width: 375, height: 812 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // SF-485 AC-R4: terminal event in omitted incomplete trailing interval surfaces in callout.
+  const omittedTailChart = structuredClone(chart);
+  omittedTailChart.view.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1.exit_bucket = '2026-01-01T00:10:00+00:00';
+  omittedTailChart.view.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1.terminal_event_bucket = '2026-01-01T00:10:00+00:00';
+  current = { ...current, chart: omittedTailChart };
+  await panel.getByRole('button', { name: 'Reference OHLC' }).click();
+  await page.getByRole('button', { name: 'Revalidate' }).click();
+  await expect(panel.getByLabel('Omitted-interval lifecycle events')).toContainText('Modeled exit (TARGET): 2026-01-01T00:10:00+00:00');
+  await expect(panel.getByLabel('Omitted-interval lifecycle events')).toContainText('(1/5m admitted)');
   current = { ...current, chart: unavailable };
   await page.getByRole('button', { name: 'Revalidate' }).click();
   await expect(page.getByText('Saved chart · UNAVAILABLE / NOT_PERSISTED')).toBeVisible();
@@ -243,8 +254,9 @@ test('SF450 qualified 5m Strategy default, standard-timing renewal continuity, s
     const tfGroup = panel.getByRole('group', { name: 'Chart timeframe' });
     await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
+    await expect(panel.getByText(/2 completed 5m candles admitted \(signal, 1 post-decision lifecycle\)/)).toBeVisible();
     await expect(panel.getByLabel('Exact candle')).toContainText(
-      '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00',
+      '5m Signal candle [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00',
     );
 
     await canvas5m.evaluate(el => { el.dataset.sf450Continuity = 'original'; });
@@ -284,14 +296,22 @@ test('SF450 qualified 5m Strategy default, standard-timing renewal continuity, s
     await expect(canvas5m).toHaveAttribute('data-sf450-continuity', 'original');
     await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
 
-    // Switch 5m Strategy -> 1m Execution -> 5m Strategy.
+    // Switch 5m Strategy -> 1m Execution -> 5m Strategy with real-chart zoom & reset (SF-485 C2).
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(String(err)));
+    await panel.getByRole('button', { name: 'Zoom in' }).click();
     await tfGroup.getByRole('button', { name: '1m Execution' }).click();
     await expect(panel.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.getByText('Observed 1m candles')).toBeVisible();
     await expect(panel.locator('canvas').first()).toBeVisible();
+    await panel.getByRole('button', { name: 'Zoom in' }).click();
     await panel.getByRole('button', { name: '5m Strategy' }).click();
     await expect(panel.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    await panel.getByRole('button', { name: 'Reset chart' }).click();
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
 
     // Fail-closed withdrawal on 503 EVIDENCE_UNAVAILABLE.
     denyReady = true;
@@ -300,6 +320,104 @@ test('SF450 qualified 5m Strategy default, standard-timing renewal continuity, s
     await expect(page.locator('canvas')).toHaveCount(0);
     await expect(page.getByLabel('Connected inventory')).toHaveCount(0);
     await expect(page.getByRole('navigation', { name: 'Connected workspace navigation' })).toBeVisible();
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+// SF-485 (REV03): discriminating real-chart browser proof that a zoomed visible
+// UTC time range on 5m Strategy is preserved across a representable 5m -> 1m
+// switch (narrower than Reset chart's full fitContent span) without debug hooks.
+test('SF485 real-chart C2 preserves zoomed visible UTC range across representable 5m to 1m switch', async ({ page }) => {
+  const extDecisionId = '2026-01-01T09:00:00+00:00';
+  const extStartMs = Date.parse('2026-01-01T08:55:00+00:00');
+  const extCandles = Array.from({ length: 40 }, (_, i) => ({
+    bucket_start: new Date(extStartMs + i * 60_000).toISOString().replace('.000Z', '+00:00'),
+    open: `${100 + i}.00`,
+    high: `${102 + i}.50`,
+    low: `${98 + i}.50`,
+    close: `${101 + i}.00`,
+    volume: null,
+  }));
+  const extChart = structuredClone(chart);
+  extChart.view.decision.signal_interval_start = '2026-01-01T08:55:00+00:00';
+  extChart.view.decision.signal_interval_end = extDecisionId;
+  extChart.view.candles = extCandles;
+  for (const profile of ['REFERENCE_RAW', 'ADVERSE_RAW']) {
+    for (const path of ['BTC_OHLC_PATH_V1', 'BTC_OLHC_PATH_V1']) {
+      const lane = extChart.view.lanes[profile][path];
+      if (lane.membership !== 'CREATED') continue;
+      lane.valid_until_boundary = '2026-01-01T09:05:00+00:00';
+      if (lane.state === 'CLOSED') {
+        lane.entry_bucket = '2026-01-01T09:02:00+00:00';
+        lane.exit_bucket = '2026-01-01T09:34:00+00:00';
+        lane.terminal_event_bucket = '2026-01-01T09:34:00+00:00';
+      } else {
+        lane.terminal_event_bucket = '2026-01-01T09:05:00+00:00';
+      }
+    }
+  }
+  const extDecision = { decision_id: extDecisionId, decision_end_utc: extDecisionId, scenarios };
+  const extChartPath = '/v2/studies/' + study_id + '/decisions/' + extDecisionId + '/chart';
+  const extPackets = {
+    ...packets,
+    [prefix + '/decisions']: { ...packets[prefix + '/decisions'], decisions: [extDecision] },
+    [prefix + '/decisions/' + extDecisionId]: { ...packets[prefix + '/decisions/' + decision_id], decision: extDecision },
+  };
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  await page.route('**/api/research/**', route => {
+    const path = new URL(route.request().url()).pathname.slice('/api/research'.length);
+    return route.fulfill({
+      json: path === extChartPath ? { ...common, study_id, decision_id: extDecisionId, chart: extChart } : extPackets[path],
+      headers: { 'cache-control': 'no-store, private' },
+    });
+  });
+
+  const probeEdgeTimestamp = async (panel, fractionX) => {
+    const box = await panel.locator('.price-canvas').boundingBox();
+    expect(box).not.toBeNull();
+    const x = box.x + Math.round(box.width * fractionX);
+    const y = box.y + Math.round(box.height * 0.45);
+    await page.mouse.move(x, y, { steps: 3 });
+    const text = await panel.getByLabel('Exact candle').textContent();
+    const m = /2026-01-01T\d{2}:\d{2}:00\+00:00/.exec(text ?? '');
+    expect(m).not.toBeNull();
+    return Date.parse(m[0]);
+  };
+
+  try {
+    await page.goto('/?' + new URLSearchParams({ mode: 'connected-authentic', study: study_id, decision: extDecisionId }));
+    const panel = page.getByLabel('Saved decision chart');
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    await expect(panel.getByText(/8 completed 5m candles admitted \(signal, 7 post-decision lifecycle\)/)).toBeVisible();
+
+    // Zoom in 4x on 5m Strategy (narrowing viewport around the middle of the 8-bar series).
+    const zoomIn = panel.getByRole('button', { name: 'Zoom in' });
+    for (let i = 0; i < 4; i++) {
+      await zoomIn.click();
+    }
+
+    // Switch 5m Strategy -> 1m Execution and probe visible left/right edge timestamps via real crosshair hover.
+    await panel.getByRole('button', { name: '1m Execution' }).click();
+    await expect(panel.getByText('Observed 1m candles')).toBeVisible();
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    const preservedLeftMs = await probeEdgeTimestamp(panel, 0.12);
+    const preservedRightMs = await probeEdgeTimestamp(panel, 0.78);
+    const preservedSpanMs = preservedRightMs - preservedLeftMs;
+    expect(preservedSpanMs).toBeGreaterThan(0);
+
+    // Reset chart restores full fitContent() span across all 40 1m bars.
+    await panel.getByRole('button', { name: 'Reset chart' }).click();
+    const resetLeftMs = await probeEdgeTimestamp(panel, 0.12);
+    const resetRightMs = await probeEdgeTimestamp(panel, 0.78);
+    const resetSpanMs = resetRightMs - resetLeftMs;
+
+    // Discriminating assertion: preserved 1m viewport after 5m zoom must be strictly narrower than Reset fitContent().
+    expect(preservedLeftMs).toBeGreaterThan(resetLeftMs);
+    expect(preservedRightMs).toBeLessThan(resetRightMs);
+    expect(preservedSpanMs).toBeLessThan(resetSpanMs);
+    expect(pageErrors).toEqual([]);
   } finally {
     await page.unrouteAll({ behavior: 'wait' });
   }

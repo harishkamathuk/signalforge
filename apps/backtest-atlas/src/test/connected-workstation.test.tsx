@@ -55,6 +55,8 @@ const chartHarness = vi.hoisted(() => {
     createPriceLine: vi.fn(),
   }));
   const fitContent = vi.fn();
+  const getVisibleRange = vi.fn<() => { from: number; to: number } | null>(() => null);
+  const setVisibleRange = vi.fn();
   const setVisibleLogicalRange = vi.fn();
   const applyOptions = vi.fn();
   const remove = vi.fn();
@@ -63,6 +65,8 @@ const chartHarness = vi.hoisted(() => {
     panes: vi.fn(() => [{}, { setHeight: vi.fn() }]),
     timeScale: vi.fn(() => ({
       fitContent,
+      getVisibleRange,
+      setVisibleRange,
       getVisibleLogicalRange: () => ({ from: 0, to: 10 }),
       setVisibleLogicalRange,
     })),
@@ -79,7 +83,7 @@ const chartHarness = vi.hoisted(() => {
     LineStyle: { Dashed: 2 },
     createSeriesMarkers: vi.fn<(series: unknown, markers: Array<{ time: number; text: string }>) => void>(),
   };
-  return { addSeries, fitContent, setVisibleLogicalRange, applyOptions, remove, library };
+  return { addSeries, fitContent, getVisibleRange, setVisibleRange, setVisibleLogicalRange, applyOptions, remove, library };
 });
 
 vi.mock('@/components/explorer/loadChartLibrary', () => ({
@@ -492,7 +496,7 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('defaults to 5m Strategy view with open-labelled anchoring, non-snapping markers, and 1m Execution toggle (SF-450)', async () => {
+  it('defaults to 5m Strategy view across full admitted lifecycle with exact-time containing-bar annotations and 1m Execution toggle (SF-450 / SF-485)', async () => {
     render(<ConnectedEntry authentic />);
     await act(async () => { await Promise.resolve(); });
 
@@ -504,21 +508,23 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     expect(btn5m).not.toBeDisabled();
     expect(btn1m).toHaveAttribute('aria-pressed', 'false');
 
-    // Limited coverage & open-labelled [interval_start – interval_end) + Available readout.
+    // Full admitted 5m lifecycle coverage, pre-signal disclosure, omitted 1m tail disclosure, and open-labelled readout.
     expect(within(panel).getByText('Derived 5m strategy candles')).toBeInTheDocument();
-    expect(within(panel).getByText(/Limited context: 1 completed 5m strategy candle admitted as of decision/)).toBeInTheDocument();
+    expect(within(panel).getByText(/2 completed 5m candles admitted \(signal, 1 post-decision lifecycle\)/)).toBeInTheDocument();
+    expect(within(panel).getByText(/No pre-signal 5m history in admitted context/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Omitted incomplete trailing interval \[2026-01-01T00:10:00\+00:00 – 2026-01-01T00:15:00\+00:00\) \(1\/5m admitted\)/)).toBeInTheDocument();
     expect(within(panel).getByLabelText('Exact candle')).toHaveTextContent(
-      '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00',
+      '5m Signal candle [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00',
     );
 
-    // Only the signal-candle marker is placed on the 5m bar (no snapped sub-5m lifecycle markers).
+    // Containing-bar annotations carry exact saved 1m UTC timestamps for ARMED/Entry and Exit.
     expect(chartHarness.library.createSeriesMarkers).toHaveBeenCalled();
     const last5mMarkers = chartHarness.library.createSeriesMarkers.mock.calls.at(-1)?.[1] ?? [];
-    expect(last5mMarkers).toHaveLength(1);
-    expect(last5mMarkers[0]).toMatchObject({
-      time: Date.parse('2026-01-01T00:00:00+00:00') / 1000,
-      text: 'Signal candle',
-    });
+    expect(last5mMarkers).toEqual([
+      expect.objectContaining({ time: Date.parse('2026-01-01T00:00:00+00:00') / 1000, text: 'Signal' }),
+      expect.objectContaining({ time: Date.parse('2026-01-01T00:05:00+00:00') / 1000, text: 'ARMED · Entry (00:05 UTC)' }),
+      expect.objectContaining({ time: Date.parse('2026-01-01T00:05:00+00:00') / 1000, text: 'Exit TARGET (00:07 UTC)' }),
+    ]);
 
     // Exact 1m lifecycle timestamps remain preserved in Decision timeline.
     const timeline = within(panel).getByLabelText('Decision timeline');
@@ -532,6 +538,30 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     const last1mMarkers = chartHarness.library.createSeriesMarkers.mock.calls.at(-1)?.[1] ?? [];
     expect(last1mMarkers.length).toBeGreaterThan(1);
     expect(last1mMarkers.some(m => m.text === 'Modeled entry')).toBe(true);
+  });
+
+  it('surfaces omitted-interval terminal event in lifecycle callout without snapping backward onto earlier 5m bar (SF-485 AC-R4)', async () => {
+    const snap = makeSnapshot(true);
+    if (snap.chart && snap.chart.status === 'AVAILABLE') {
+      // Fixture has 00:00..00:10 (2 complete 5m bars + 1m omitted tail 00:10).
+      // Move exit into the omitted 00:10 minute so no completed containing 5m bar exists for exit.
+      const refLane = snap.chart.view.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1;
+      if (refLane.membership === 'CREATED') {
+        refLane.exit_bucket = '2026-01-01T00:10:00+00:00';
+        refLane.terminal_event_bucket = '2026-01-01T00:10:00+00:00';
+      }
+    }
+    mockHook.state.snapshot = snap;
+    render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const panel = screen.getByLabelText('Saved decision chart');
+    const callout = within(panel).getByLabelText('Omitted-interval lifecycle events');
+    expect(callout).toHaveTextContent('Modeled exit (TARGET): 2026-01-01T00:10:00+00:00');
+    expect(callout).toHaveTextContent('omitted [2026-01-01T00:10:00+00:00 – 2026-01-01T00:15:00+00:00) (1/5m admitted)');
+
+    const last5mMarkers = chartHarness.library.createSeriesMarkers.mock.calls.at(-1)?.[1] ?? [];
+    expect(last5mMarkers.some(m => m.text.includes('Exit'))).toBe(false);
   });
 
   it('fails closed on 5m Strategy view when study strategy provenance is unavailable (SF-450)', async () => {
