@@ -296,14 +296,22 @@ test('SF450 qualified 5m Strategy default, standard-timing renewal continuity, s
     await expect(canvas5m).toHaveAttribute('data-sf450-continuity', 'original');
     await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
 
-    // Switch 5m Strategy -> 1m Execution -> 5m Strategy.
+    // Switch 5m Strategy -> 1m Execution -> 5m Strategy with real-chart zoom & reset (SF-485 C2).
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(String(err)));
+    await panel.getByRole('button', { name: 'Zoom in' }).click();
     await tfGroup.getByRole('button', { name: '1m Execution' }).click();
     await expect(panel.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.getByText('Observed 1m candles')).toBeVisible();
     await expect(panel.locator('canvas').first()).toBeVisible();
+    await panel.getByRole('button', { name: 'Zoom in' }).click();
     await panel.getByRole('button', { name: '5m Strategy' }).click();
     await expect(panel.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    await panel.getByRole('button', { name: 'Reset chart' }).click();
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
 
     // Fail-closed withdrawal on 503 EVIDENCE_UNAVAILABLE.
     denyReady = true;

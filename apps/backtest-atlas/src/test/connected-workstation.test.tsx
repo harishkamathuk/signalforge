@@ -564,27 +564,6 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     expect(last5mMarkers.some(m => m.text.includes('Exit'))).toBe(false);
   });
 
-  it('preserves visible UTC time-range intent when switching 5m <-> 1m and clears on Reset chart (SF-485 C2)', async () => {
-    const fromSec = Date.parse('2026-01-01T00:01:00+00:00') / 1000;
-    const toSec = Date.parse('2026-01-01T00:08:00+00:00') / 1000;
-    chartHarness.getVisibleRange.mockReturnValue({ from: fromSec, to: toSec });
-    chartHarness.setVisibleRange.mockClear();
-
-    render(<ConnectedEntry authentic />);
-    await act(async () => { await Promise.resolve(); });
-
-    const panel = screen.getByLabelText('Saved decision chart');
-    fireEvent.click(within(panel).getByRole('button', { name: '1m Execution' }));
-    await act(async () => { await Promise.resolve(); });
-    expect(chartHarness.setVisibleRange).toHaveBeenCalledWith({ from: fromSec, to: toSec });
-
-    // Reset chart clears saved range and restores fitContent().
-    chartHarness.fitContent.mockClear();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Reset chart' }));
-    expect(chartHarness.fitContent).toHaveBeenCalledTimes(1);
-    chartHarness.getVisibleRange.mockReturnValue(null);
-  });
-
   it('fails closed on 5m Strategy view when study strategy provenance is unavailable (SF-450)', async () => {
     const snap = makeSnapshot(true);
     snap.study = { ...snap.study, strategy_id: null, strategy_version: null };

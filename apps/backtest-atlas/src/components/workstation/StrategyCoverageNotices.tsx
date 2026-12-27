@@ -42,7 +42,7 @@ export function StrategyCoverageNotices({
             <> No pre-signal 5m history in admitted context.</>
           )}
           {strategy.omittedLeadingPartial && (
-            <> Omitted incomplete leading interval [{strategy.omittedLeadingPartial.interval_start} – {strategy.omittedLeadingPartial.interval_end}) ({strategy.omittedLeadingPartial.admitted_minutes}/5m admitted).</>
+            <> Omitted incomplete leading interval [{strategy.omittedLeadingPartial.interval_start} – {strategy.omittedLeadingPartial.interval_end}) ({strategy.omittedLeadingPartial.admitted_minutes}/5m admitted) — switch to 1m Execution for exact source bars.</>
           )}
           {strategy.omittedTrailingPartial && (
             <> Omitted incomplete trailing interval [{strategy.omittedTrailingPartial.interval_start} – {strategy.omittedTrailingPartial.interval_end}) ({strategy.omittedTrailingPartial.admitted_minutes}/5m admitted) — switch to 1m Execution for exact terminal bars.</>

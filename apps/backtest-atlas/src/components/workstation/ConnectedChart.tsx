@@ -275,7 +275,7 @@ function ModeledLane({ lane }: { lane: Lane }) {
   </div>;
 }
 
-type VisibleUtcRange = { decisionEnd: string; from: number; to: number };
+type VisibleUtcRange = { contextKey: string; from: number; to: number };
 
 function CandlePanel({
   view,
@@ -283,6 +283,7 @@ function CandlePanel({
   label,
   timeframe,
   strategy,
+  rangeContextKey,
   visibleRangeRef,
   onTimeframe,
 }: {
@@ -291,6 +292,7 @@ function CandlePanel({
   label: string;
   timeframe: '5m' | '1m';
   strategy: StrategyTimeframeResult;
+  rangeContextKey: string;
   visibleRangeRef: { current: VisibleUtcRange | null };
   onTimeframe: (next: '5m' | '1m') => void;
 }) {
@@ -394,7 +396,7 @@ function CandlePanel({
       let rangeApplied = false;
       if (
         savedRange &&
-        savedRange.decisionEnd === view.decision.signal_interval_end &&
+        savedRange.contextKey === rangeContextKey &&
         data.length >= 2 &&
         firstTime !== undefined &&
         lastTime !== undefined
@@ -426,7 +428,7 @@ function CandlePanel({
       if (chartRef.current === chart) chartRef.current = null;
       chart?.remove();
     };
-  }, [view, lane, hasVolume, isStrategyView, strategy, annotations, visibleRangeRef]);
+  }, [view, lane, hasVolume, isStrategyView, strategy, annotations, rangeContextKey, visibleRangeRef]);
 
   useEffect(() => {
     crosshairRef.current = crosshair;
@@ -453,6 +455,10 @@ function CandlePanel({
 
   const switchTimeframe = (next: '5m' | '1m') => {
     if (next === timeframe) return;
+    // Always clear any prior saved range before capturing so a null, invalid,
+    // or throwing capture falls back cleanly to fitContent() instead of
+    // restoring a stale viewport.
+    visibleRangeRef.current = null;
     try {
       const currentRange = chartRef.current?.timeScale().getVisibleRange?.();
       if (
@@ -462,13 +468,13 @@ function CandlePanel({
         currentRange.from < currentRange.to
       ) {
         visibleRangeRef.current = {
-          decisionEnd: view.decision.signal_interval_end,
+          contextKey: rangeContextKey,
           from: currentRange.from,
           to: currentRange.to,
         };
       }
     } catch {
-      // Ignore if chart instance has no active range; target mode falls back to fitContent().
+      visibleRangeRef.current = null;
     }
     onTimeframe(next);
   };
@@ -584,6 +590,7 @@ export function ConnectedChart({ chart, study }: { chart: Chart; study?: StudyPr
   if (!choice) return null;
   const lane = view.lanes[choice.profile][choice.path];
   const timeframe: '5m' | '1m' = strategy.status === 'AVAILABLE' ? requestedTimeframe : '1m';
+  const rangeContextKey = `${studyId ?? ''}|${view.decision.signal_interval_start}|${view.decision.signal_interval_end}`;
   return <section className="mt-4 min-w-0 space-y-4" aria-label="Saved decision chart">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
@@ -602,6 +609,7 @@ export function ConnectedChart({ chart, study }: { chart: Chart; study?: StudyPr
       label={laneLabel(choice)}
       timeframe={timeframe}
       strategy={strategy}
+      rangeContextKey={rangeContextKey}
       visibleRangeRef={visibleRangeRef}
       onTimeframe={setRequestedTimeframe}
     />
