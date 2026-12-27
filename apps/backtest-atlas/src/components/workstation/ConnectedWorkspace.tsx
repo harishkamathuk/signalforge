@@ -31,15 +31,16 @@ import { cn } from '@/lib/utils';
 
 const defaultQuery = 'sort=newest&limit=50';
 const labels: Record<FailureCode, string> = {
-  INVALID_QUERY: 'Invalid or unsupported query.',
-  EVIDENCE_UNAVAILABLE: 'Evidence denied or unavailable. No data is displayed.',
-  TRANSPORT_DENIED: 'Transport denied. No data is displayed.',
-  DISCONNECTED: 'Disconnected or response deadline exceeded.',
+  INVALID_QUERY: 'Invalid or unsupported query. No data is displayed.',
+  EVIDENCE_UNAVAILABLE: 'Evidence denied or unavailable (503): the backend does not distinguish access revocation from evidence invalidation. No data is displayed.',
+  TRANSPORT_DENIED: 'Transport or access denied (403/405). The specific rejection reason is not available. No data is displayed.',
+  DISCONNECTED: 'Disconnected or response deadline exceeded. No data is displayed.',
   NOT_CONFIGURED: 'Connected fictional server is not configured.',
-  INVALID_RESPONSE: 'Invalid or incompatible response. No data is displayed.',
-  INVALID_SELECTION: 'Invalid or unknown explicit study or decision.',
-  STALE_CONTINUATION: 'Continuation invalidated.',
+  INVALID_RESPONSE: 'Invalid or incompatible backend response. No data is displayed.',
+  INVALID_SELECTION: 'Invalid or unknown explicit study or decision. No data is displayed.',
+  STALE_CONTINUATION: 'Continuation invalidated. Returned to the first page.',
 };
+const leaseExpiredLabel = 'Evidence lease expired without a completed renewal. Protected evidence is withheld until revalidation succeeds.';
 const control = 'h-8 w-full min-w-0 rounded border bg-background px-2 text-xs';
 
 type Tone = 'positive' | 'negative' | 'pending' | 'neutral';
@@ -128,7 +129,9 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
     ? 'Transport ready · Evidence ready'
     : failure
       ? (failure.transportReady ? 'Transport was ready · Evidence not available' : 'Transport not established')
-      : active ? 'Revalidating…' : 'Disconnected or inactive';
+      : leaseExpired
+        ? 'Evidence lease expired · Evidence withheld'
+        : active ? 'Revalidating…' : 'Disconnected or inactive';
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -209,7 +212,7 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
       onRefresh={refresh}
       onResetSelection={resetSelection}
     >
-      {(notice || failure) && (
+      {(notice || failure || leaseExpired) && (
         <div className="border-b bg-sidebar px-5 py-3 lg:px-7">
           {notice && <p className="text-xs text-pending" role="status">{notice}</p>}
           {failure && (
@@ -217,6 +220,11 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
               {authentic && failure.code === 'NOT_CONFIGURED'
                 ? 'Research server is not configured.'
                 : labels[failure.code]}
+            </p>
+          )}
+          {!failure && leaseExpired && (
+            <p className="text-xs font-medium text-negative" role="alert">
+              {leaseExpiredLabel}
             </p>
           )}
         </div>
@@ -232,7 +240,13 @@ function ConnectedWorkspace({ initial }: { initial: ConnectedRequest }) {
         />
       ) : !snapshot ? (
         <main className="p-6 text-sm text-muted-foreground" role="status">
-          {failure ? 'No evidence is displayed while disconnected or denied.' : 'Loading connected research session…'}
+          {failure
+            ? 'No evidence is displayed while disconnected or denied. Use Revalidate to retry.'
+            : leaseExpired
+              ? 'Protected evidence is withheld because the authorised lease expired. Use Revalidate to restore after valid revalidation.'
+              : !active
+                ? 'Connected session is inactive or offline. Protected evidence is withheld until the session is active and revalidated.'
+                : 'Loading connected research session…'}
         </main>
       ) : view === 'overview' ? (
         <ConnectedOverview snapshot={snapshot} authentic={authentic} onView={setView} />
