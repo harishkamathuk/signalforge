@@ -362,14 +362,60 @@ test('persisted chart workflow: committed chart through actual API and productio
   await page.evaluate(() => window.scrollTo(0, 240));
   const scrollBefore = await page.evaluate(() => window.scrollY);
   expect(scrollBefore).toBeGreaterThan(0);
+
+  // SF-468: Cycle-specific application renewal completion predicate.
+  // Rejects stale green indicators, in-flight amber renewals, non-chart scope,
+  // and unverified states without calling CDP Network.getResponseBody on
+  // Cache-Control: no-store streamed responses.
+  const utcCheckPattern = /^Last check: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/;
+  const selectedChartScope = 'FULL — current snapshot, capability, selected decision and selected chart response checked.';
+  const isCycleCommitted = ({ dataTone, accessTone, scopeText, currentCheck, previousCheck }) =>
+    dataTone === 'green' &&
+    accessTone === 'green' &&
+    scopeText.includes(selectedChartScope) &&
+    utcCheckPattern.test(currentCheck) &&
+    currentCheck > previousCheck;
+
+  // Deterministic negative/positive self-checks proving a prior cycle or green
+  // indicator alone cannot falsely satisfy the current cycle.
+  const samplePrev = 'Last check: 2026-12-27 09:00:00 UTC';
+  const sampleNext = 'Last check: 2026-12-27 09:00:10 UTC';
+  expect(isCycleCommitted({ dataTone: 'green', accessTone: 'green', scopeText: selectedChartScope, currentCheck: samplePrev, previousCheck: samplePrev })).toBe(false);
+  expect(isCycleCommitted({ dataTone: 'amber', accessTone: 'amber', scopeText: selectedChartScope, currentCheck: sampleNext, previousCheck: samplePrev })).toBe(false);
+  expect(isCycleCommitted({ dataTone: 'green', accessTone: 'green', scopeText: 'FULL — current snapshot and capability checked; no selected chart checked.', currentCheck: sampleNext, previousCheck: samplePrev })).toBe(false);
+  expect(isCycleCommitted({ dataTone: 'green', accessTone: 'green', scopeText: selectedChartScope, currentCheck: 'Last check: Not currently verified', previousCheck: samplePrev })).toBe(false);
+  expect(isCycleCommitted({ dataTone: 'green', accessTone: 'green', scopeText: selectedChartScope, currentCheck: sampleNext, previousCheck: samplePrev })).toBe(true);
+
+  const dataAssurance = page.locator('[data-assurance="data"]');
+  const accessAssurance = page.locator('[data-assurance="access"]');
+  const dataLastCheck = dataAssurance.locator('p', { hasText: /^Last check: / });
+  const dataScope = dataAssurance.locator('p', { hasText: /^Verification scope: / });
+
+  let previousLastCheck = ((await dataLastCheck.textContent()) ?? '').trim();
+  expect(previousLastCheck).toMatch(utcCheckPattern);
+  const seenChecks = new Set([previousLastCheck]);
+
   for (let renewal = 0; renewal < 3; renewal++) {
     const response = await page.waitForResponse(
       r => new URL(r.url()).pathname === chartRoute(key) && r.status() === 200,
       { timeout: 18000 },
     );
-    await response.text();
-    // Wait past React commit + microtask flush so snapshot commit has completed.
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250)))));
+    expect(response.status()).toBe(200);
+    await expect.poll(async () => {
+      const state = {
+        dataTone: (await dataAssurance.getAttribute('data-tone')) ?? '',
+        accessTone: (await accessAssurance.getAttribute('data-tone')) ?? '',
+        scopeText: ((await dataScope.textContent()) ?? '').trim(),
+        currentCheck: ((await dataLastCheck.textContent()) ?? '').trim(),
+        previousCheck: previousLastCheck,
+      };
+      return isCycleCommitted(state) ? state.currentCheck : null;
+    }, { timeout: 10000 }).not.toBeNull();
+    const nextLastCheck = ((await dataLastCheck.textContent()) ?? '').trim();
+    expect(nextLastCheck > previousLastCheck).toBe(true);
+    previousLastCheck = nextLastCheck;
+    seenChecks.add(nextLastCheck);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await expect(canvas).toHaveAttribute('data-sf391-continuity', 'original');
     await expect(listing).toHaveAttribute('data-sf391-continuity', 'original');
     await expect(inventory).toHaveAttribute('data-sf391-continuity', 'original');
@@ -380,6 +426,7 @@ test('persisted chart workflow: committed chart through actual API and productio
     await expect(crosshairButton).toHaveAttribute('aria-pressed', 'false');
     await expect(searchInput).toHaveValue('2025-11');
   }
+  expect(seenChecks.size).toBe(4);
   await page.evaluate(() => window.scrollTo(0, 0));
   await crosshairButton.click();
   await searchInput.fill('');
