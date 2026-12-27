@@ -527,7 +527,7 @@ function ConnectedDecisionDetail({ snapshot }: { snapshot: ConnectedSnapshot }) 
         ))}
       </div>
 
-      {snapshot.chart && <ConnectedChart chart={snapshot.chart} />}
+      {snapshot.chart && <ConnectedChart chart={snapshot.chart} study={snapshot.study} />}
 
       <details open={snapshot.chart?.status !== 'AVAILABLE'} className="mt-5 rounded border bg-card p-3 text-xs">
         <summary className="cursor-pointer font-medium">Categorical API (v1) disclosures</summary>
