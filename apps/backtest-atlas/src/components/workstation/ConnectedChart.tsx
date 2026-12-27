@@ -7,11 +7,13 @@ import { toneBar, toneText } from '../explorer/tone';
 import { laneLabel, paths, profiles } from '@/research/connected-contract';
 import type { Chart, ChartView, Lane, PriceField } from '@/research/chart-contract';
 import {
+  buildStrategyLifecycleAnnotations,
   deriveStrategyCandles,
   type DerivedStrategyCandle,
   type StrategyTimeframeResult,
   type StudyProvenance,
 } from '@/research/strategy-candles';
+import { StrategyCoverageNotices } from './StrategyCoverageNotices';
 import { cn } from '@/lib/utils';
 import notice from '../../../licenses/lightweight-charts-NOTICE.txt?raw';
 
@@ -273,12 +275,15 @@ function ModeledLane({ lane }: { lane: Lane }) {
   </div>;
 }
 
+type VisibleUtcRange = { decisionEnd: string; from: number; to: number };
+
 function CandlePanel({
   view,
   lane,
   label,
   timeframe,
   strategy,
+  visibleRangeRef,
   onTimeframe,
 }: {
   view: ChartView;
@@ -286,6 +291,7 @@ function CandlePanel({
   label: string;
   timeframe: '5m' | '1m';
   strategy: StrategyTimeframeResult;
+  visibleRangeRef: { current: VisibleUtcRange | null };
   onTimeframe: (next: '5m' | '1m') => void;
 }) {
   const element = useRef<HTMLDivElement>(null);
@@ -294,15 +300,19 @@ function CandlePanel({
   const [crosshair, setCrosshair] = useState(true);
   const crosshairRef = useRef(true);
   const isStrategyView = timeframe === '5m' && strategy.status === 'AVAILABLE';
-  const [index, setIndex] = useState(() => (isStrategyView ? strategy.candles.length - 1 : 0));
+  const [index, setIndex] = useState(() => (isStrategyView ? strategy.candles.findIndex(c => c.is_signal_candle) : 0));
   const safeIndex = isStrategyView
-    ? Math.min(index, Math.max(0, strategy.candles.length - 1))
-    : Math.min(index, Math.max(0, view.candles.length - 1));
+    ? Math.min(Math.max(0, index), Math.max(0, strategy.candles.length - 1))
+    : Math.min(Math.max(0, index), Math.max(0, view.candles.length - 1));
   const strategyCandle = isStrategyView ? strategy.candles[safeIndex] : undefined;
   const candle = !isStrategyView ? view.candles[safeIndex] : undefined;
   const hasVolume = isStrategyView
     ? view.units.volume_unit !== 'UNAVAILABLE' && strategy.candles.every(c => c.volume !== null)
     : view.units.volume_unit !== 'UNAVAILABLE' && view.candles.every(c => c.volume !== null);
+  const annotations = useMemo(
+    () => (isStrategyView ? buildStrategyLifecycleAnnotations(view, lane, strategy) : null),
+    [isStrategyView, view, lane, strategy],
+  );
 
   useEffect(() => {
     const container = element.current;
@@ -340,20 +350,21 @@ function CandlePanel({
         })));
         chart.panes?.()[1]?.setHeight(64);
       }
-      // Mark saved buckets only. On the 5m strategy view, anchor only the
-      // signal-candle marker on the actual signal candle and never snap
-      // sub-5m lifecycle timestamps onto a 5m bar.
+      // Mark saved buckets only. On the 5m strategy view, annotate events on
+      // their containing completed 5m candle with exact 1m UTC timestamps;
+      // events in omitted incomplete intervals are surfaced in the chart
+      // lifecycle callout rather than snapped backward onto earlier bars.
       const markers: SeriesMarker<UTCTimestamp>[] = [];
       function mark(bucket: string, text: string, color: string) {
         const time = Date.parse(bucket) / 1000;
         if (utc(time)) markers.push({ time, text, color, position: 'aboveBar', shape: 'square', size: 0.6 });
       }
-      if (isStrategyView) {
-        mark(
-          strategy.signalCandle.interval_start,
-          lane.membership === 'BLOCKED' ? 'Signal candle (Blocked)' : 'Signal candle',
-          '#cbd5e1',
-        );
+      if (isStrategyView && annotations) {
+        for (const m of annotations.markers) {
+          if (utc(m.time)) {
+            markers.push({ time: m.time, text: m.text, color: m.color, position: m.position, shape: 'square', size: 0.6 });
+          }
+        }
       } else {
         mark(view.decision.signal_interval_end, lane.membership === 'BLOCKED' ? 'Blocked' : 'Decision', '#cbd5e1');
         if (lane.membership === 'CREATED') {
@@ -375,7 +386,33 @@ function CandlePanel({
         const i = data.findIndex(c => c.time === event.time);
         if (i >= 0) setIndex(i);
       });
-      chart.timeScale().fitContent();
+      // Preserve visible UTC time-range intent across 5m <-> 1m mode switches
+      // where representable; fall back cleanly to fitContent() otherwise.
+      const savedRange = visibleRangeRef.current;
+      const firstTime = data[0]?.time;
+      const lastTime = data[data.length - 1]?.time;
+      let rangeApplied = false;
+      if (
+        savedRange &&
+        savedRange.decisionEnd === view.decision.signal_interval_end &&
+        data.length >= 2 &&
+        firstTime !== undefined &&
+        lastTime !== undefined
+      ) {
+        const clampedFrom = Math.max(savedRange.from, firstTime);
+        const clampedTo = Math.min(savedRange.to, lastTime);
+        if (clampedFrom < clampedTo && utc(clampedFrom) && utc(clampedTo)) {
+          try {
+            chart.timeScale().setVisibleRange?.({ from: clampedFrom, to: clampedTo });
+            rangeApplied = true;
+          } catch {
+            rangeApplied = false;
+          }
+        }
+      }
+      if (!rangeApplied) {
+        chart.timeScale().fitContent();
+      }
     }).catch(() => {
       if (!disposed) {
         if (chartRef.current === chart) chartRef.current = null;
@@ -389,7 +426,7 @@ function CandlePanel({
       if (chartRef.current === chart) chartRef.current = null;
       chart?.remove();
     };
-  }, [view, lane, hasVolume, isStrategyView, strategy]);
+  }, [view, lane, hasVolume, isStrategyView, strategy, annotations, visibleRangeRef]);
 
   useEffect(() => {
     crosshairRef.current = crosshair;
@@ -414,6 +451,33 @@ function CandlePanel({
     chart.timeScale().setVisibleLogicalRange({ from: middle - half, to: middle + half });
   };
 
+  const switchTimeframe = (next: '5m' | '1m') => {
+    if (next === timeframe) return;
+    try {
+      const currentRange = chartRef.current?.timeScale().getVisibleRange?.();
+      if (
+        currentRange &&
+        typeof currentRange.from === 'number' &&
+        typeof currentRange.to === 'number' &&
+        currentRange.from < currentRange.to
+      ) {
+        visibleRangeRef.current = {
+          decisionEnd: view.decision.signal_interval_end,
+          from: currentRange.from,
+          to: currentRange.to,
+        };
+      }
+    } catch {
+      // Ignore if chart instance has no active range; target mode falls back to fitContent().
+    }
+    onTimeframe(next);
+  };
+
+  const resetView = () => {
+    visibleRangeRef.current = null;
+    chartRef.current?.timeScale().fitContent();
+  };
+
   return <div className="rounded border bg-card">
     <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -431,7 +495,7 @@ function CandlePanel({
             className="h-6 px-2 text-[10px]"
             aria-pressed={timeframe === '5m'}
             disabled={strategy.status !== 'AVAILABLE'}
-            onClick={() => onTimeframe('5m')}
+            onClick={() => switchTimeframe('5m')}
           >
             5m Strategy
           </Button>
@@ -440,7 +504,7 @@ function CandlePanel({
             size="sm"
             className="h-6 px-2 text-[10px]"
             aria-pressed={timeframe === '1m'}
-            onClick={() => onTimeframe('1m')}
+            onClick={() => switchTimeframe('1m')}
           >
             1m Execution
           </Button>
@@ -449,8 +513,8 @@ function CandlePanel({
           <div className="flex items-center gap-0.5">
             <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom in" aria-label="Zoom in" onClick={() => zoom(0.75)}><Plus className="size-3.5" /></Button>
             <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Zoom out" aria-label="Zoom out" onClick={() => zoom(1.3)}><Minus className="size-3.5" /></Button>
-            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Reset chart" aria-label="Reset chart" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><RotateCcw className="size-3.5" /></Button>
-            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Fit all candles" aria-label="Fit all candles" onClick={() => { chartRef.current?.timeScale().fitContent(); }}><Maximize2 className="size-3.5" /></Button>
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Reset chart" aria-label="Reset chart" onClick={resetView}><RotateCcw className="size-3.5" /></Button>
+            <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" title="Fit all candles" aria-label="Fit all candles" onClick={resetView}><Maximize2 className="size-3.5" /></Button>
             <Button variant={crosshair ? 'secondary' : 'ghost'} size="icon" className="size-7" aria-label="Toggle crosshair" title="Toggle crosshair" aria-pressed={crosshair} onClick={() => setCrosshair(!crosshair)}><Crosshair className="size-3.5" /></Button>
           </div>
         )}
@@ -462,33 +526,17 @@ function CandlePanel({
       <>
         <p className="px-4 pt-2 text-[11px] text-muted-foreground">
           {isStrategyView
-            ? `Derived 5-minute strategy candles (open-labelled, completed as of decision) · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`
+            ? `Derived 5-minute strategy candles (open-labelled; signal candle plus completed retrospective lifecycle) · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`
             : `Observed 1-minute candles · UTC · ${view.units.price_unit} · ${view.units.price_basis} · Linear scale · Dashed lines are modeled levels${hasVolume ? ` · Volume pane (${view.units.volume_unit})` : ' · Volume UNAVAILABLE'}`}
         </p>
-        {strategy.status === 'UNAVAILABLE' && (
-          <p role="note" className="mx-4 mt-1.5 rounded border bg-secondary/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-            Strategy timeframe (5m) unavailable · {strategy.reason} Showing observed 1m execution candles.
-          </p>
-        )}
-        {isStrategyView && (strategy.limitedCoverage || strategy.excludedPostDecisionMinutes > 0 || strategy.excludedIncompleteMinutes > 0) && (
-          <p role="note" className="mx-4 mt-1.5 rounded border bg-secondary/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-            {strategy.candles.length === 1
-              ? 'Limited context: 1 completed 5m strategy candle admitted as of decision.'
-              : `${strategy.candles.length} completed 5m strategy candles admitted as of decision.`}
-            {strategy.excludedPostDecisionMinutes > 0 && (
-              <> {strategy.excludedPostDecisionMinutes} post-decision 1m execution {strategy.excludedPostDecisionMinutes === 1 ? 'candle' : 'candles'} excluded — switch to 1m Execution for lifecycle buckets.</>
-            )}
-            {strategy.excludedIncompleteMinutes > 0 && (
-              <> {strategy.excludedIncompleteMinutes} incomplete pre-decision 1m {strategy.excludedIncompleteMinutes === 1 ? 'minute' : 'minutes'} excluded.</>
-            )}
-          </p>
-        )}
-        {strategyCandle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
-          5m [{strategyCandle.interval_start} – {strategyCandle.interval_end}) · Available {strategyCandle.interval_end} · O {strategyCandle.open} · H {strategyCandle.high} · L {strategyCandle.low} · C {strategyCandle.close} · Volume {strategyCandle.volume === null ? 'UNAVAILABLE' : strategyCandle.volume + ' ' + view.units.volume_unit}
-        </p>}
-        {candle && <p className="px-4 py-1.5 break-words font-mono text-xs" aria-label="Exact candle">
-          {candle.bucket_start} · O {candle.open} · H {candle.high} · L {candle.low} · C {candle.close} · Volume {candle.volume === null ? 'UNAVAILABLE' : candle.volume + ' ' + view.units.volume_unit}
-        </p>}
+        <StrategyCoverageNotices
+          view={view}
+          strategy={strategy}
+          isStrategyView={isStrategyView}
+          annotations={annotations}
+          strategyCandle={strategyCandle}
+          candle={candle}
+        />
         <div ref={element} className="price-canvas w-full" aria-label="Saved candle chart" />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-[9px] text-muted-foreground" aria-label="Chart legend">
           {(isStrategyView
@@ -501,7 +549,7 @@ function CandlePanel({
           ))}
           <span className="ml-auto">
             {isStrategyView
-              ? 'Open-labelled at interval start; exact 1m entry/exit/expiry buckets are never snapped onto 5m bars'
+              ? 'Open-labelled at interval start; containing-bar annotations carry exact 1m UTC times and never snap omitted-tail events backward'
               : 'Intraminute ordering assumed'}
           </span>
         </div>
@@ -517,6 +565,7 @@ function CandlePanel({
 export function ConnectedChart({ chart, study }: { chart: Chart; study?: StudyProvenance | null }) {
   const [selected, setSelected] = useState(0);
   const [requestedTimeframe, setRequestedTimeframe] = useState<'5m' | '1m'>('5m');
+  const visibleRangeRef = useRef<VisibleUtcRange | null>(null);
   const view = chart.status === 'AVAILABLE' ? chart.view : null;
   const studyId = study?.study_id ?? null;
   const strategyId = study?.strategy_id ?? null;
@@ -553,6 +602,7 @@ export function ConnectedChart({ chart, study }: { chart: Chart; study?: StudyPr
       label={laneLabel(choice)}
       timeframe={timeframe}
       strategy={strategy}
+      visibleRangeRef={visibleRangeRef}
       onTimeframe={setRequestedTimeframe}
     />
     <ConnectedScenarioGrid view={view} selected={selected} onSelect={setSelected} />

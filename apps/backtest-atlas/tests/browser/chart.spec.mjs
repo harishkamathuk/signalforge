@@ -77,9 +77,11 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
   await expect(tfGroup.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'false');
   await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
-  await expect(panel.getByText(/Limited context: 1 completed 5m strategy candle admitted as of decision/)).toBeVisible();
+  await expect(panel.getByText(/2 completed 5m candles admitted \(signal, 1 post-decision lifecycle\)/)).toBeVisible();
+  await expect(panel.getByText(/No pre-signal 5m history in admitted context/)).toBeVisible();
+  await expect(panel.getByText(/Omitted incomplete trailing interval \[2026-01-01T00:10:00\+00:00 – 2026-01-01T00:15:00\+00:00\) \(1\/5m admitted\)/)).toBeVisible();
   await expect(panel.getByLabel('Exact candle')).toContainText(
-    '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00 · O 100.0000 · H 103.00 · L 98.00 · C 101.00 · Volume UNAVAILABLE',
+    '5m Signal candle [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00 · O 100.0000 · H 103.00 · L 98.00 · C 101.00 · Volume UNAVAILABLE',
   );
   await tfGroup.getByRole('button', { name: '1m Execution' }).click();
   await expect(panel.getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
@@ -97,6 +99,15 @@ test('synthetic locked shell, exact chart, selection and fail-closed refresh', a
   }
   await page.setViewportSize({ width: 375, height: 812 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // SF-485 AC-R4: terminal event in omitted incomplete trailing interval surfaces in callout.
+  const omittedTailChart = structuredClone(chart);
+  omittedTailChart.view.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1.exit_bucket = '2026-01-01T00:10:00+00:00';
+  omittedTailChart.view.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1.terminal_event_bucket = '2026-01-01T00:10:00+00:00';
+  current = { ...current, chart: omittedTailChart };
+  await panel.getByRole('button', { name: 'Reference OHLC' }).click();
+  await page.getByRole('button', { name: 'Revalidate' }).click();
+  await expect(panel.getByLabel('Omitted-interval lifecycle events')).toContainText('Modeled exit (TARGET): 2026-01-01T00:10:00+00:00');
+  await expect(panel.getByLabel('Omitted-interval lifecycle events')).toContainText('(1/5m admitted)');
   current = { ...current, chart: unavailable };
   await page.getByRole('button', { name: 'Revalidate' }).click();
   await expect(page.getByText('Saved chart · UNAVAILABLE / NOT_PERSISTED')).toBeVisible();
@@ -243,8 +254,9 @@ test('SF450 qualified 5m Strategy default, standard-timing renewal continuity, s
     const tfGroup = panel.getByRole('group', { name: 'Chart timeframe' });
     await expect(tfGroup.getByRole('button', { name: '5m Strategy' })).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.getByText('Derived 5m strategy candles')).toBeVisible();
+    await expect(panel.getByText(/2 completed 5m candles admitted \(signal, 1 post-decision lifecycle\)/)).toBeVisible();
     await expect(panel.getByLabel('Exact candle')).toContainText(
-      '5m [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00',
+      '5m Signal candle [2026-01-01T00:00:00+00:00 – 2026-01-01T00:05:00+00:00) · Available 2026-01-01T00:05:00+00:00',
     );
 
     await canvas5m.evaluate(el => { el.dataset.sf450Continuity = 'original'; });
