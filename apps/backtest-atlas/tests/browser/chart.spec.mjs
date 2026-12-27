@@ -324,3 +324,101 @@ test('SF450 qualified 5m Strategy default, standard-timing renewal continuity, s
     await page.unrouteAll({ behavior: 'wait' });
   }
 });
+
+// SF-485 (REV03): discriminating real-chart browser proof that a zoomed visible
+// UTC time range on 5m Strategy is preserved across a representable 5m -> 1m
+// switch (narrower than Reset chart's full fitContent span) without debug hooks.
+test('SF485 real-chart C2 preserves zoomed visible UTC range across representable 5m to 1m switch', async ({ page }) => {
+  const extDecisionId = '2026-01-01T09:00:00+00:00';
+  const extStartMs = Date.parse('2026-01-01T08:55:00+00:00');
+  const extCandles = Array.from({ length: 40 }, (_, i) => ({
+    bucket_start: new Date(extStartMs + i * 60_000).toISOString().replace('.000Z', '+00:00'),
+    open: `${100 + i}.00`,
+    high: `${102 + i}.50`,
+    low: `${98 + i}.50`,
+    close: `${101 + i}.00`,
+    volume: null,
+  }));
+  const extChart = structuredClone(chart);
+  extChart.view.decision.signal_interval_start = '2026-01-01T08:55:00+00:00';
+  extChart.view.decision.signal_interval_end = extDecisionId;
+  extChart.view.candles = extCandles;
+  for (const profile of ['REFERENCE_RAW', 'ADVERSE_RAW']) {
+    for (const path of ['BTC_OHLC_PATH_V1', 'BTC_OLHC_PATH_V1']) {
+      const lane = extChart.view.lanes[profile][path];
+      if (lane.membership !== 'CREATED') continue;
+      lane.valid_until_boundary = '2026-01-01T09:05:00+00:00';
+      if (lane.state === 'CLOSED') {
+        lane.entry_bucket = '2026-01-01T09:02:00+00:00';
+        lane.exit_bucket = '2026-01-01T09:34:00+00:00';
+        lane.terminal_event_bucket = '2026-01-01T09:34:00+00:00';
+      } else {
+        lane.terminal_event_bucket = '2026-01-01T09:05:00+00:00';
+      }
+    }
+  }
+  const extDecision = { decision_id: extDecisionId, decision_end_utc: extDecisionId, scenarios };
+  const extChartPath = '/v2/studies/' + study_id + '/decisions/' + extDecisionId + '/chart';
+  const extPackets = {
+    ...packets,
+    [prefix + '/decisions']: { ...packets[prefix + '/decisions'], decisions: [extDecision] },
+    [prefix + '/decisions/' + extDecisionId]: { ...packets[prefix + '/decisions/' + decision_id], decision: extDecision },
+  };
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  await page.route('**/api/research/**', route => {
+    const path = new URL(route.request().url()).pathname.slice('/api/research'.length);
+    return route.fulfill({
+      json: path === extChartPath ? { ...common, study_id, decision_id: extDecisionId, chart: extChart } : extPackets[path],
+      headers: { 'cache-control': 'no-store, private' },
+    });
+  });
+
+  const probeEdgeTimestamp = async (panel, fractionX) => {
+    const box = await panel.locator('.price-canvas').boundingBox();
+    expect(box).not.toBeNull();
+    const x = box.x + Math.round(box.width * fractionX);
+    const y = box.y + Math.round(box.height * 0.45);
+    await page.mouse.move(x, y, { steps: 3 });
+    const text = await panel.getByLabel('Exact candle').textContent();
+    const m = /2026-01-01T\d{2}:\d{2}:00\+00:00/.exec(text ?? '');
+    expect(m).not.toBeNull();
+    return Date.parse(m[0]);
+  };
+
+  try {
+    await page.goto('/?' + new URLSearchParams({ mode: 'connected-authentic', study: study_id, decision: extDecisionId }));
+    const panel = page.getByLabel('Saved decision chart');
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    await expect(panel.getByText(/8 completed 5m candles admitted \(signal, 7 post-decision lifecycle\)/)).toBeVisible();
+
+    // Zoom in 4x on 5m Strategy (narrowing viewport around the middle of the 8-bar series).
+    const zoomIn = panel.getByRole('button', { name: 'Zoom in' });
+    for (let i = 0; i < 4; i++) {
+      await zoomIn.click();
+    }
+
+    // Switch 5m Strategy -> 1m Execution and probe visible left/right edge timestamps via real crosshair hover.
+    await panel.getByRole('button', { name: '1m Execution' }).click();
+    await expect(panel.getByText('Observed 1m candles')).toBeVisible();
+    await expect(panel.locator('canvas').first()).toBeVisible();
+    const preservedLeftMs = await probeEdgeTimestamp(panel, 0.12);
+    const preservedRightMs = await probeEdgeTimestamp(panel, 0.78);
+    const preservedSpanMs = preservedRightMs - preservedLeftMs;
+    expect(preservedSpanMs).toBeGreaterThan(0);
+
+    // Reset chart restores full fitContent() span across all 40 1m bars.
+    await panel.getByRole('button', { name: 'Reset chart' }).click();
+    const resetLeftMs = await probeEdgeTimestamp(panel, 0.12);
+    const resetRightMs = await probeEdgeTimestamp(panel, 0.78);
+    const resetSpanMs = resetRightMs - resetLeftMs;
+
+    // Discriminating assertion: preserved 1m viewport after 5m zoom must be strictly narrower than Reset fitContent().
+    expect(preservedLeftMs).toBeGreaterThan(resetLeftMs);
+    expect(preservedRightMs).toBeLessThan(resetRightMs);
+    expect(preservedSpanMs).toBeLessThan(resetSpanMs);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});

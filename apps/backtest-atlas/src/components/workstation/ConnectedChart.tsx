@@ -389,8 +389,10 @@ function CandlePanel({
         if (i >= 0) setIndex(i);
       });
       // Preserve visible UTC time-range intent across 5m <-> 1m mode switches
-      // where representable; fall back cleanly to fitContent() otherwise.
+      // where representable; consume/clear immediately so mismatched contexts
+      // cannot resurrect a stale range on A -> B -> A navigation.
       const savedRange = visibleRangeRef.current;
+      visibleRangeRef.current = null;
       const firstTime = data[0]?.time;
       const lastTime = data[data.length - 1]?.time;
       let rangeApplied = false;

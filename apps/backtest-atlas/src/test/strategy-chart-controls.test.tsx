@@ -167,7 +167,8 @@ describe('SF-485 strategy chart coverage disclosures and bounded C2 viewport con
     expect(chartHarness.setVisibleRange).not.toHaveBeenCalled();
     expect(chartHarness.fitContent).toHaveBeenCalledTimes(1);
 
-    // 5. Study/decision identity isolation: a different study sharing the same signal_interval_end does not restore stale range.
+    // 5. Study/decision identity isolation + A -> B -> A non-resurrection:
+    // switching to study B clears study A's saved range so returning to study A does not resurrect it.
     chartHarness.getVisibleRange.mockReturnValue({ from: t0000, to: t0005 });
     fireEvent.click(within(panel).getByRole('button', { name: '5m Strategy' }));
     await act(async () => { await Promise.resolve(); });
@@ -175,6 +176,14 @@ describe('SF-485 strategy chart coverage disclosures and bounded C2 viewport con
     chartHarness.setVisibleRange.mockClear();
     chartHarness.fitContent.mockClear();
     rerender(<ConnectedChart chart={makeAvailableChart()} study={studyB} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(chartHarness.setVisibleRange).not.toHaveBeenCalled();
+    expect(chartHarness.fitContent).toHaveBeenCalledTimes(1);
+
+    // Return B -> A: saved range from A was consumed/cleared on B, so A falls back to fitContent().
+    chartHarness.setVisibleRange.mockClear();
+    chartHarness.fitContent.mockClear();
+    rerender(<ConnectedChart chart={makeAvailableChart()} study={studyA} />);
     await act(async () => { await Promise.resolve(); });
     expect(chartHarness.setVisibleRange).not.toHaveBeenCalled();
     expect(chartHarness.fitContent).toHaveBeenCalledTimes(1);
