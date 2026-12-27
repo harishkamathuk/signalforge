@@ -179,17 +179,32 @@ The PR must state:
 - any unresolved blocker or required follow-up.
 
 
+## Project Flow — CI, review and conditional FIN policy
+
+[00 approved Project Flow](https://github.com/harishkamathuk/signalforge/issues/448#issuecomment-8100247637) for **future authorised delivery**; this is process guidance, not standing merge, release, LOCAL adoption, or strategy authority.
+
+1. **Overlap independent activities, not acceptance gates.** After appropriate focused checks, mandatory PR CI and truly independent adversarial REV may run concurrently. Capture the PR head commit, target/base commit, merge-method candidate, and for **each** mandatory workflow its event, run ID, attempt, checkout SHA/ref and **tested tree SHA**. Atlas PR checkout explicitly tests head SHA; Python/Explorer PR workflows generally test the synthetic integration/merge ref. Never infer tree equivalence merely from a green head check or an unchanged base. Reconcile reviews, required checks, review-driven edits and current head/base before FIN. On an advanced base, recompute the prospective integration tree and requalify affected evidence. An unchanged base alone is not permission to waive exact-tree checks.
+2. **Conditional FIN is per PR, explicit and revocable.** The owner may delegate an individual FIN operation only in a durable PR/issue record specifying PR, head SHA, target/base SHA, expected integration tree (or required pre-merge validation method), allowed **merge-commit** method, mandatory workflow IDs/attempts and review gates, acceptance conditions, named operator, and scope. The delegated operator may merge **only when every condition holds at execution**, all required outcomes are successful, and the actual candidate is verified against the tested/reviewed trees; do not use auto-merge. Changes to head/base/integration tree/merge method, unresolved findings, missing/cancelled/skipped/delayed/failed checks, or inconsistent provenance **suspend delegation** pending requalification and, for changed scope or authority, new owner consent. If exact integration-tree equivalence cannot be demonstrated, stop; do not infer it from a PR label. The ordinary explicit FIN-request path remains available.
+3. **Post-merge CI remains mandatory but need not block the owner's conversation.** After an authorised merge, create a durable record **`MERGED — POST-MERGE VERIFICATION PENDING`** with PR, merge SHA, target, push workflow IDs/attempts, mandatory checks and evidence, named accountable monitoring/resumption owner, escalation path and dependent activities held. Verify that the required **push** workflows on the actual merged `develop` SHA complete successfully; PR CI and push CI are not interchangeable. The owner may return to unrelated authorised work, but **do not** report FIN complete, close the issue, release, start dependent delivery, adopt LOCAL, or treat the integration baseline as verified while pending. No chat session constitutes durable unattended monitoring. If durable monitoring/resumption with a named accountable owner is unavailable, the pending work requires an explicit human follow-up; never claim it is automatically monitored. Failure, cancellation, unexpected skip, missing/delayed artifacts, revision/tree mismatch or interrupted monitoring must remain visible, block downstream gates and be escalated. Correction, rerun and revert need their own applicable authority.
+4. **Measure, do not manufacture, gains.** From natural authorised cycles record PR CI and push CI wall durations, workflow critical path, overlap with REV, owner blocking intervals (with start/end and exclusions), and post-merge outcomes. Separate observed from projected values; overlapping intervals must not be counted twice, and CI runtime reduction must not be inferred from reduced owner waiting. Do not execute additional tests solely for measurements.
+
+The scientific, protected-data, security, strategy, database/migration, static/coverage/branch-arc, review and independent CI gates remain unchanged. This section authorises no CI workflow changes, services, branch-protection changes or new infrastructure.
+
+### Project Flow handoff line
+
+`Project Flow | PR #… | head … | base/target … | integration tree … | CI: event/run/attempt/checkout SHA/tree/result … | independent REV: reviewer/revision/disposition … | delegation: owner authority/permitted merge method/conditions or NONE … | after merge: merge SHA; push runs/attempts; MERGED — POST-MERGE VERIFICATION PENDING; monitoring owner/escalation; dependent gates held … | next FIN/resumption owner …`
+
 ## Merge method and post-merge housekeeping
 
 For normal implementation and documentation pull requests into `develop`, use GitHub's **Create a merge commit** method (`merge`), not squash or rebase. This preserves the original implementation and review-remediation commits in the repository history. An exception requires explicit project-owner approval and a rationale recorded in the PR. A merge commit does not replace adversarial review, tests or acceptance evidence.
 
-Only merge after the pre-merge adversarial-review and final CI/validation requirements above are satisfied for the PR's current head. The checks below are post-merge verification and housekeeping, not substitutes for those gates.
+Only merge after the pre-merge adversarial-review and final CI/validation requirements above are satisfied for the exact eligible PR head and integration tree under the Project Flow policy. An explicit owner FIN request or a qualifying PR-specific conditional delegation is mandatory. Post-merge push verification is not a substitute for pre-merge gates.
 
 After merging:
 
 1. Verify GitHub reports the PR merged into the intended base, record the merge commit SHA and confirm retrospectively that the required CI and review gates were satisfied for the merged head.
-2. Update the linked issue with the PR, merge commit, completion evidence and any remaining follow-up. Close it only when its own acceptance criteria are satisfied; partial PRs must leave the issue open.
-3. Delete the merged feature branch when safe (not needed by another open PR or active work). Never delete protected integration or release branches as routine housekeeping.
+2. Record durable `MERGED — POST-MERGE VERIFICATION PENDING`, push-run identities/attempts, named monitoring and escalation ownership, then verify the actual merged `develop` SHA and mandatory post-merge workflows. Release owner control only with a reliable resumption path; do not close the issue or unblock dependent work until verified. A failed/missing/cancelled/skipped push gate remains an escalation, not successful FIN.
+3. After verified post-merge gates, update the linked issue with completion evidence and remaining follow-up; close only when all issue criteria are satisfied. Delete the merged feature branch only when safe (not needed by another open PR or active work). Never delete protected integration or release branches as routine housekeeping.
 4. Retain adversarial findings, dispositions and validation evidence in the PR or other canonical Git artefacts; do not rely on chat history alone.
 
 ## Completion rule
