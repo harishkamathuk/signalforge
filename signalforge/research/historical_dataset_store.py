@@ -34,7 +34,6 @@ from signalforge.research.historical_bars import (
 _PARQUET_MIN_ROWS = 100_000
 _PARQUET_REPRESENTATION = "historical-bars-parquet-v1"
 _PARQUET_SCHEMA_VERSION = "historical-bars-schema-v1"
-_LEGACY_ADMISSION_VERSION = "historical-legacy-admission-v1"
 ManifestAdmission = Callable[[Mapping[str, object]], None]
 
 
@@ -267,9 +266,8 @@ class LocalHistoricalDatasetStore:
     ) -> tuple[HistoricalBarDataset, dict[str, object]]:
         """Return validated bars and verified storage lineage.
 
-        An optional admission check runs against detached, bound metadata before
-        any bar payload is opened. Combined legacy JSON requires a separately
-        staged admission manifest for this mode; ordinary readers are unchanged.
+        Admission requires the separate Parquet manifest. Legacy JSON embeds
+        its manifest after the bars, so gated reads reject it before opening.
         """
         legacy_path = self._legacy_path(dataset_id)
         parquet_path = self._parquet_path(dataset_id)
@@ -278,7 +276,9 @@ class LocalHistoricalDatasetStore:
                 raise HistoricalDatasetStoreError(
                     "dataset identity exists in conflicting storage representations"
                 )
-            return self._load_legacy_with_lineage(dataset_id, admit_manifest=admit_manifest)
+            if admit_manifest is not None:
+                raise HistoricalDatasetStoreError("Gated ingestion requires Parquet")
+            return self._load_legacy_with_lineage(dataset_id)
         if parquet_path.exists():
             return self._load_parquet_with_lineage(dataset_id, admit_manifest=admit_manifest)
         raise HistoricalDatasetStoreError(
@@ -286,45 +286,14 @@ class LocalHistoricalDatasetStore:
         )
 
     def _load_legacy_with_lineage(
-        self, dataset_id: DatasetId, *, admit_manifest: ManifestAdmission | None = None
+        self, dataset_id: DatasetId
     ) -> tuple[HistoricalBarDataset, dict[str, object]]:
         path = self._legacy_path(dataset_id)
         try:
-            # Old JSON stores have bars before the embedded manifest. An explicit
-            # detached admission record binds metadata to the existing byte digest.
-            digest = path.with_suffix(".sha256").read_text(encoding="ascii")
-            admitted_manifest = None
-            if admit_manifest is not None:
-                admission = json.loads(
-                    path.with_suffix(".manifest.json").read_text(encoding="utf-8")
-                )
-                if (
-                    not isinstance(admission, dict)
-                    or admission.get("contract") != _LEGACY_ADMISSION_VERSION
-                    or admission.get("dataset_id") != str(dataset_id)
-                    or admission.get("source_manifest_sha256") != digest.rstrip("\n")
-                    or not isinstance(admission.get("manifest"), dict)
-                ):
-                    raise HistoricalDatasetStoreError("Detached legacy admission differs")
-                admitted_manifest = admission["manifest"]
-                admit_manifest(admitted_manifest)
             blob = path.read_bytes()
+            digest = path.with_suffix(".sha256").read_text(encoding="ascii")
             if digest != hashlib.sha256(blob).hexdigest() + "\n":
                 raise HistoricalDatasetStoreError("stored bytes disagree with frozen digest")
-            if admitted_manifest is not None:
-                # The canonical legacy writer uses sorted keys and a final newline.
-                # Check the embedded metadata against the admitted metadata before
-                # decoding the bar array, including when a detached record is forged.
-                manifest_suffix = (
-                    b',"manifest":'
-                    + json.dumps(admitted_manifest, sort_keys=True, separators=(",", ":"),
-                                 ensure_ascii=True).encode("utf-8")
-                    + b"}\n"
-                )
-                if not blob.startswith(b'{"bars":[') or not blob.endswith(manifest_suffix):
-                    raise HistoricalDatasetStoreError(
-                        "Embedded legacy manifest differs from admission"
-                    )
             dataset = parse_historical_bar_fixture_json(
                 blob.decode("utf-8"), canonical_storage=True
             )
@@ -456,13 +425,7 @@ class LocalHistoricalDatasetStore:
             )
         return rows
 
-    def save(self, dataset: HistoricalBarDataset, *, detached_manifest: bool = False) -> DatasetId:
-        """Save canonical data; optionally stage legacy metadata for gated readers.
-
-        Existing datasets and normal readers retain their original format. The
-        explicit option writes a separate manifest bound to the verified legacy
-        payload digest using the already-materialized trusted input dataset.
-        """
+    def save(self, dataset: HistoricalBarDataset) -> DatasetId:
         dataset_id = dataset.dataset_id
         legacy_path = self._legacy_path(dataset_id)
         parquet_path = self._parquet_path(dataset_id)
@@ -474,38 +437,10 @@ class LocalHistoricalDatasetStore:
             loaded = self.load(dataset_id)
             if loaded.manifest != dataset.manifest or loaded.bars != dataset.bars:
                 raise HistoricalDatasetStoreError("existing frozen dataset differs")
-            if detached_manifest and legacy_path.exists():
-                self._stage_legacy_manifest(dataset_id, loaded)
             return dataset_id
         if len(dataset.bars) >= self.parquet_min_rows:
             return self._save_parquet(dataset)
-        result = self._save_legacy(dataset)
-        if detached_manifest:
-            self._stage_legacy_manifest(result, dataset)
-        return result
-
-    def _stage_legacy_manifest(self, dataset_id: DatasetId, dataset: HistoricalBarDataset) -> None:
-        path = self._legacy_path(dataset_id)
-        digest = hashlib.sha256(_payload(dataset)).hexdigest()
-        if path.with_suffix(".sha256").read_text(encoding="ascii") != digest + "\n":
-            raise HistoricalDatasetStoreError("Legacy admission requires exact canonical bytes")
-        record = {
-            "contract": _LEGACY_ADMISSION_VERSION,
-            "dataset_id": str(dataset_id),
-            "source_manifest_sha256": digest,
-            "manifest": historical_manifest_payload(dataset),
-        }
-        blob = (json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-                + "\n").encode("utf-8")
-        admission_path = path.with_suffix(".manifest.json")
-        try:
-            _write_exclusive(admission_path, blob)
-        except FileExistsError:
-            if admission_path.read_bytes() != blob:
-                raise HistoricalDatasetStoreError(
-                    "Existing detached legacy admission differs"
-                ) from None
-        _fsync_directory(self.root)
+        return self._save_legacy(dataset)
 
     def _save_legacy(self, dataset: HistoricalBarDataset) -> DatasetId:
         dataset_id = dataset.dataset_id

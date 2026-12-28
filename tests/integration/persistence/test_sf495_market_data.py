@@ -88,10 +88,26 @@ def test_existing_hash_and_precision_guard(source):
         batch(changed)
 
 
-@pytest.mark.parametrize("parquet", [False, True])
-def test_cli_exact_replay_and_catalog(connect, source, tmp_path, capsys, parquet):
-    store = LocalHistoricalDatasetStore(tmp_path, parquet_min_rows=1 if parquet else 100000)
-    key = str(store.save(source, detached_manifest=True))
+def test_legacy_fixture_round_trip_via_ordinary_reader(connect, source, tmp_path):
+    store = LocalHistoricalDatasetStore(tmp_path)
+    key = store.save(source)
+    loaded, lineage = store.load_with_lineage(key)
+    assert loaded == source
+    prepared = prepare_fictional_batch(
+        loaded, Instrument(source.manifest.instrument_id, "NSE", "TEST"), "EQUITY", lineage
+    )
+    with connect() as conn:
+        assert publish(conn, prepared) == "INGESTED"
+        with conn.transaction():
+            parent, bars = verify(conn, str(key))
+        assert bars == source.bars
+        assert parent["manifest"] == prepared.parent["manifest"]
+        assert parent["source_manifest_sha256"] == lineage["source_manifest_sha256"]
+
+
+def test_cli_exact_replay_and_catalog(connect, source, tmp_path, capsys):
+    store = LocalHistoricalDatasetStore(tmp_path, parquet_min_rows=1)
+    key = str(store.save(source))
     args = [
         "ingest",
         "--fictional",
@@ -271,8 +287,8 @@ def test_sparse_and_source_duplicates_roundtrip(connect, source):
 def test_cli_uncertain_commit_reconciles(connect, source, tmp_path, capsys, monkeypatch):
     from signalforge.persistence import market_data_cli
 
-    store = LocalHistoricalDatasetStore(tmp_path)
-    key = str(store.save(source, detached_manifest=True))
+    store = LocalHistoricalDatasetStore(tmp_path, parquet_min_rows=1)
+    key = str(store.save(source))
     args = [
         "ingest",
         "--fictional",
@@ -450,19 +466,33 @@ def test_nonfictional_metadata_denied_before_bar_access(
 
     nonfictional = replace(source, manifest=replace(source.manifest, acquisition_adapter="actual"))
     store = LocalHistoricalDatasetStore(tmp_path, parquet_min_rows=1 if parquet else 100000)
-    key = store.save(nonfictional, detached_manifest=True)
+    key = store.save(nonfictional)
     payload_path = tmp_path / str(key) / "bars.parquet" if parquet else tmp_path / f"{key}.json"
-    original_read = Path.read_bytes
+    if not parquet:
+        from signalforge.research.historical_dataset_store import historical_manifest_payload
 
-    def fail_payload(path):
+        # The previous gate accepted this fictional claim paired with the real digest.
+        forged = {
+            "contract": "historical-legacy-admission-v1",
+            "dataset_id": str(key),
+            "source_manifest_sha256": payload_path.with_suffix(".sha256").read_text().strip(),
+            "manifest": historical_manifest_payload(source),
+        }
+        payload_path.with_suffix(".manifest.json").write_text(json.dumps(forged))
+    original_open = Path.open
+
+    def fail_payload(path, *args, **kwargs):
         if path == payload_path:
             pytest.fail("nonfictional payload opened before admission")
-        return original_read(path)
+        return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_bytes", fail_payload)
-    with pytest.raises(HistoricalDatasetStoreError, match="unavailable or invalid") as error:
+    monkeypatch.setattr(Path, "open", fail_payload)
+    with pytest.raises(HistoricalDatasetStoreError) as error:
         store.load_with_lineage(key, admit_manifest=require_fictional_manifest)
-    assert isinstance(error.value.__cause__, MarketDataError)
+    if parquet:
+        assert isinstance(error.value.__cause__, MarketDataError)
+    else:
+        assert "requires Parquet" in str(error.value)
     args = [
         "ingest",
         "--fictional",
@@ -483,55 +513,15 @@ def test_nonfictional_metadata_denied_before_bar_access(
         assert conn.execute("SELECT count(*) AS n FROM market_datasets").fetchone() == {"n": 0}
 
 
-def test_legacy_requires_bound_detached_manifest_before_payload(source, tmp_path, monkeypatch):
+def test_gated_load_rejects_even_fictional_legacy_before_open(source, tmp_path, monkeypatch):
     from signalforge.persistence.market_data import require_fictional_manifest
     from signalforge.research.historical_dataset_store import HistoricalDatasetStoreError
 
     store = LocalHistoricalDatasetStore(tmp_path)
     key = store.save(source)
-    payload_path = tmp_path / f"{key}.json"
-    assert store.load(key) == source  # Existing readers remain compatible.
-    original_read = Path.read_bytes
-
-    def fail_payload(path):
-        if path == payload_path:
-            pytest.fail("unadmitted legacy payload opened")
-        return original_read(path)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_bytes", fail_payload)
-        with pytest.raises(HistoricalDatasetStoreError):
-            store.load_with_lineage(key, admit_manifest=require_fictional_manifest)
-    assert store.save(source, detached_manifest=True) == key
-    admission_path = tmp_path / f"{key}.manifest.json"
-    admission = json.loads(admission_path.read_text())
-    admission["source_manifest_sha256"] = "0" * 64
-    admission_path.write_text(json.dumps(admission))
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_bytes", fail_payload)
-        with pytest.raises(HistoricalDatasetStoreError, match="Detached legacy admission differs"):
-            store.load_with_lineage(key, admit_manifest=require_fictional_manifest)
-
-
-def test_legacy_admission_mismatch_denied_before_bar_materialisation(source, tmp_path, monkeypatch):
-    from signalforge.persistence.market_data import require_fictional_manifest
-    from signalforge.research import historical_dataset_store as storage
-
-    nonfictional = replace(source, manifest=replace(source.manifest, acquisition_adapter="actual"))
-    store = LocalHistoricalDatasetStore(tmp_path)
-    key = store.save(nonfictional, detached_manifest=True)
-    admission_path = tmp_path / f"{key}.manifest.json"
-    admission = json.loads(admission_path.read_text())
-    admission["manifest"]["acquisition_adapter"] = "repository-fixture"
-    admission_path.write_text(json.dumps(admission))
-    monkeypatch.setattr(
-        storage,
-        "parse_historical_bar_fixture_json",
-        lambda *args, **kwargs: pytest.fail("bar payload materialised before matching metadata"),
-    )
-    with pytest.raises(
-        storage.HistoricalDatasetStoreError, match="Embedded legacy manifest differs"
-    ):
+    assert store.load(key) == source
+    monkeypatch.setattr(Path, "open", lambda *a, **kw: pytest.fail("legacy file opened"))
+    with pytest.raises(HistoricalDatasetStoreError, match="requires Parquet"):
         store.load_with_lineage(key, admit_manifest=require_fictional_manifest)
 
 

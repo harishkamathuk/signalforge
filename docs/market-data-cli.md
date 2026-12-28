@@ -7,16 +7,14 @@ This increment uses fictional fixtures in the disposable local test database onl
 
 ## Batch workflow
 
-1. Place an existing fictional canonical dataset in a staging directory using
-   `LocalHistoricalDatasetStore`. For a fictional legacy JSON fixture, explicitly
-   stage its detached admission metadata at save time with
-   `store.save(dataset, detached_manifest=True)`. Ordinary legacy readers and
-   existing JSON bytes are unchanged. Gated loading refuses a legacy store with
-   missing or inconsistent detached metadata before opening its combined payload.
-   Parquet admission uses the existing separately checksummed manifest. Both
-   paths verify source identity and component digests; fictional metadata must
-   pass admission before any bar reads. Original provider captures remain in
-   their custody location; acquisition and authentic ingestion require separate approval.
+1. Stage a fictional canonical dataset in a fresh directory with
+   `LocalHistoricalDatasetStore(stage_dir, parquet_min_rows=1).save(dataset)`.
+   Gated ingestion requires Parquet so the separately checksummed manifest
+   can be checked for fictional provenance before opening the bars. Legacy
+   JSON embeds its manifest after the bars and is rejected before opening,
+   even with a detached sidecar. Ordinary JSON readers remain unchanged.
+   Original provider captures remain in their custody location. Acquisition
+   and authentic ingestion require separate approval.
 2. Set `DATABASE_URL` to the disposable `signalforge_test` PostgreSQL database
    described in the [persistence guide](persistence-development.md). Apply the
    migration chain only to that disposable database.
