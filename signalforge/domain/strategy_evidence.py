@@ -24,6 +24,7 @@ from signalforge.domain.indicators import (
     RsiRequirement,
     indicator_requirement_key,
 )
+from signalforge.domain.provenance import StrategyIdentity
 from signalforge.domain.time import CandleInterval
 
 STRATEGY_EVIDENCE_SCHEMA = "sf-strategy-evidence-v1"
@@ -81,17 +82,23 @@ def _require_canonical_decimal_text(value: object, name: str) -> str:
     return value
 
 
-def _require_utc_minute(value: object, name: str) -> datetime:
+def _require_canonical_utc_minute(value: datetime, name: str) -> datetime:
+    if not isinstance(value, datetime):
+        raise TypeError(f"{name} must be a datetime")
+    if value.tzinfo is None or value.utcoffset() != timedelta(0):
+        raise ValueError(f"{name} must be in UTC")
+    if value.second != 0 or value.microsecond != 0:
+        raise ValueError(f"{name} must align to a whole UTC minute")
+    return value
+
+
+def _parse_canonical_utc_minute(value: object, name: str) -> datetime:
     text = _require_non_empty_str(value, name)
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError as exc:
         raise ValueError(f"{name} must be an ISO-8601 UTC timestamp") from exc
-    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
-        raise ValueError(f"{name} must be in UTC")
-    if parsed.second != 0 or parsed.microsecond != 0:
-        raise ValueError(f"{name} must align to a whole UTC minute")
-    return parsed
+    return _require_canonical_utc_minute(parsed, name)
 
 
 def _requirement_metadata(
@@ -425,6 +432,71 @@ def _reading_to_observation(
 
 
 @dataclass(frozen=True, slots=True)
+class StrategyEvidenceBindingV1:
+    """Trusted strategy identity, config hash, and indicator definitions (REV03)."""
+
+    strategy_id: str
+    strategy_version: str
+    strategy_config_hash: str
+    definitions: tuple[IndicatorDefinitionV1, ...]
+
+    def __post_init__(self) -> None:
+        _require_non_empty_str(self.strategy_id, "strategy_id")
+        _require_non_empty_str(self.strategy_version, "strategy_version")
+        if type(self.strategy_config_hash) is not str or not _SHA256_HEX_RE.fullmatch(
+            self.strategy_config_hash
+        ):
+            raise ValueError("strategy_config_hash must be a 64-char lowercase hex SHA-256")
+        if not self.definitions:
+            raise ValueError("definitions must not be empty")
+        keys = tuple(item.key for item in self.definitions)
+        if len(keys) != len(set(keys)) or keys != tuple(sorted(keys)):
+            raise ValueError("definitions must have unique sorted keys")
+        timeframes = {item.timeframe_minutes for item in self.definitions}
+        if len(timeframes) != 1:
+            raise ValueError("All definitions in a binding must share timeframe_minutes")
+        calc_versions = {item.calculation_version for item in self.definitions}
+        if len(calc_versions) != 1:
+            raise ValueError("All definitions in a binding must share calculation_version")
+
+    @property
+    def timeframe_minutes(self) -> int:
+        return self.definitions[0].timeframe_minutes
+
+    @property
+    def calculation_version(self) -> str:
+        return self.definitions[0].calculation_version
+
+    @classmethod
+    def for_strategy(
+        cls,
+        *,
+        strategy: StrategyIdentity,
+        strategy_config_hash: str,
+        requirements: IndicatorRequirements,
+        timeframe_minutes: int,
+        calculation_version: str,
+        diagnostic_only_keys: frozenset[str] = frozenset(),
+    ) -> StrategyEvidenceBindingV1:
+        """Build a trusted binding from strategy identity, config hash, and requirements."""
+
+        if not isinstance(strategy, StrategyIdentity):
+            raise TypeError("strategy must be a StrategyIdentity")
+        definitions = indicator_definitions_for_requirements(
+            requirements,
+            timeframe_minutes=timeframe_minutes,
+            calculation_version=calculation_version,
+            diagnostic_only_keys=diagnostic_only_keys,
+        )
+        return cls(
+            strategy_id=strategy.strategy_id,
+            strategy_version=strategy.strategy_version,
+            strategy_config_hash=strategy_config_hash,
+            definitions=definitions,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class IndicatorObservationV1:
     """Completed-candle indicator observation set bound to strategy & provenance."""
 
@@ -454,6 +526,8 @@ class IndicatorObservationV1:
             raise TypeError("instrument_id must be an InstrumentId")
         if not isinstance(self.interval, CandleInterval):
             raise TypeError("interval must be a CandleInterval")
+        _require_canonical_utc_minute(self.interval.start, "interval.start")
+        _require_canonical_utc_minute(self.interval.end, "interval.end")
         if self.interval.end - self.interval.start != timedelta(minutes=self.timeframe_minutes):
             raise ValueError(
                 "interval duration must match declared timeframe_minutes"
@@ -466,40 +540,38 @@ class IndicatorObservationV1:
         if keys != tuple(sorted(keys)) or len(keys) != len(set(keys)):
             raise ValueError("IndicatorObservationV1 readings must have unique sorted keys")
 
-    def validate_against_definitions(
+    def validate_against_binding(
         self,
-        definitions: tuple[IndicatorDefinitionV1, ...],
-        *,
-        expected_strategy_config_hash: str | None = None,
+        binding: StrategyEvidenceBindingV1,
     ) -> None:
-        """Fail closed unless readings, timeframe, version, and config hash match."""
+        """Fail closed unless identity, config hash, version, timeframe, and readings match."""
 
-        if not definitions:
-            raise ValueError("definitions must not be empty")
-        if (
-            expected_strategy_config_hash is not None
-            and self.strategy_config_hash != expected_strategy_config_hash
-        ):
+        if not isinstance(binding, StrategyEvidenceBindingV1):
+            raise TypeError("binding must be a StrategyEvidenceBindingV1")
+        if self.strategy_id != binding.strategy_id:
+            raise ValueError(
+                f"strategy_id {self.strategy_id!r} does not match expected {binding.strategy_id!r}"
+            )
+        if self.strategy_version != binding.strategy_version:
+            raise ValueError(
+                f"strategy_version {self.strategy_version!r} does not match "
+                f"expected {binding.strategy_version!r}"
+            )
+        if self.strategy_config_hash != binding.strategy_config_hash:
             raise ValueError("strategy_config_hash does not match expected strategy configuration")
-        def_by_key = {item.key: item for item in definitions}
-        if len(def_by_key) != len(definitions):
-            raise ValueError("definitions contain duplicate keys")
+        def_by_key = {item.key: item for item in binding.definitions}
         expected_keys = tuple(sorted(def_by_key))
         actual_keys = tuple(item.key for item in self.readings)
         if actual_keys != expected_keys:
             raise ValueError(
                 f"Observation keys {actual_keys!r} do not match declared {expected_keys!r}"
             )
+        if self.timeframe_minutes != binding.timeframe_minutes:
+            raise ValueError("Observation timeframe_minutes does not match binding")
+        if self.calculation_version != binding.calculation_version:
+            raise ValueError("Observation calculation_version does not match binding")
         for reading in self.readings:
             definition = def_by_key[reading.key]
-            if definition.timeframe_minutes != self.timeframe_minutes:
-                raise ValueError(
-                    f"Definition {definition.key!r} timeframe_minutes mismatch"
-                )
-            if definition.calculation_version != self.calculation_version:
-                raise ValueError(
-                    f"Definition {definition.key!r} calculation_version mismatch"
-                )
             if tuple(name for name, _ in reading.values) != definition.outputs:
                 raise ValueError(f"Reading {reading.key!r} outputs mismatch definition")
 
@@ -508,25 +580,32 @@ class IndicatorObservationV1:
         cls,
         snapshot: IndicatorSnapshot,
         *,
-        definitions: tuple[IndicatorDefinitionV1, ...],
-        strategy_id: str,
-        strategy_version: str,
-        strategy_config_hash: str,
+        binding: StrategyEvidenceBindingV1,
         provenance: EvidenceProvenance,
-        continuity_healthy: bool = True,
+        continuity_healthy: bool,
     ) -> IndicatorObservationV1:
-        """Build a canonical observation directly from an IndicatorSnapshot."""
+        """Build a canonical observation directly from an IndicatorSnapshot.
 
-        if not definitions:
-            raise ValueError("definitions must not be empty")
-        def_by_key = {item.key: item for item in definitions}
-        if len(def_by_key) != len(definitions):
-            raise ValueError("definitions contain duplicate keys")
-        timeframes = {item.timeframe_minutes for item in definitions}
-        if len(timeframes) != 1:
-            raise ValueError("All definitions in one observation must share timeframe_minutes")
-        timeframe_minutes = next(iter(timeframes))
+        Requires explicit continuity evidence (no silent healthy default) and
+        rejects incompatible legacy snapshots whose aggregate ready override is
+        False despite all individual readings being populated (REV05).
+        """
 
+        if not isinstance(binding, StrategyEvidenceBindingV1):
+            raise TypeError("binding must be a StrategyEvidenceBindingV1")
+        if type(continuity_healthy) is not bool:
+            raise TypeError("continuity_healthy must be an explicit bool")
+        if (
+            continuity_healthy
+            and not snapshot.ready
+            and all(item.ready for item in snapshot.readings)
+        ):
+            raise ValueError(
+                "Incompatible legacy IndicatorSnapshot: snapshot.ready is False "
+                "despite all individual readings being populated"
+            )
+
+        def_by_key = {item.key: item for item in binding.definitions}
         snapshot_keys = tuple(
             indicator_requirement_key(item.requirement) for item in snapshot.readings
         )
@@ -543,17 +622,17 @@ class IndicatorObservationV1:
         )
         observation = cls(
             schema_version=STRATEGY_EVIDENCE_SCHEMA,
-            strategy_id=strategy_id,
-            strategy_version=strategy_version,
-            strategy_config_hash=strategy_config_hash,
+            strategy_id=binding.strategy_id,
+            strategy_version=binding.strategy_version,
+            strategy_config_hash=binding.strategy_config_hash,
             calculation_version=snapshot.calculation_version,
-            timeframe_minutes=timeframe_minutes,
+            timeframe_minutes=binding.timeframe_minutes,
             instrument_id=snapshot.instrument_id,
             interval=snapshot.interval,
             provenance=provenance,
             readings=encoded_readings,
         )
-        observation.validate_against_definitions(definitions)
+        observation.validate_against_binding(binding)
         return observation
 
     def to_mapping(self) -> dict[str, Any]:
@@ -578,11 +657,12 @@ class IndicatorObservationV1:
         cls,
         payload: Mapping[str, Any],
         *,
-        definitions: tuple[IndicatorDefinitionV1, ...],
-        expected_strategy_config_hash: str | None = None,
+        binding: StrategyEvidenceBindingV1,
     ) -> IndicatorObservationV1:
-        """Deserialize strictly from a mapping and validate against declared definitions."""
+        """Deserialize strictly from a mapping and fail closed against a trusted binding."""
 
+        if not isinstance(binding, StrategyEvidenceBindingV1):
+            raise TypeError("binding must be a StrategyEvidenceBindingV1")
         expected_fields = {
             "schema_version",
             "strategy_id",
@@ -598,7 +678,7 @@ class IndicatorObservationV1:
         }
         if not isinstance(payload, Mapping) or set(payload.keys()) != expected_fields:
             raise ValueError("IndicatorObservationV1 payload keys do not match schema")
-        def_by_key = {item.key: item for item in definitions}
+        def_by_key = {item.key: item for item in binding.definitions}
         raw_readings = payload["readings"]
         if not isinstance(raw_readings, (list, tuple)):
             raise TypeError("IndicatorObservationV1 readings must be a sequence")
@@ -617,8 +697,8 @@ class IndicatorObservationV1:
         except ValueError as exc:
             raise ValueError("Invalid EvidenceProvenance value") from exc
 
-        start = _require_utc_minute(payload["interval_start"], "interval_start")
-        end = _require_utc_minute(payload["interval_end"], "interval_end")
+        start = _parse_canonical_utc_minute(payload["interval_start"], "interval_start")
+        end = _parse_canonical_utc_minute(payload["interval_end"], "interval_end")
         observation = cls(
             schema_version=payload["schema_version"],
             strategy_id=payload["strategy_id"],
@@ -633,8 +713,5 @@ class IndicatorObservationV1:
             provenance=provenance,
             readings=tuple(parsed_readings),
         )
-        observation.validate_against_definitions(
-            definitions,
-            expected_strategy_config_hash=expected_strategy_config_hash,
-        )
+        observation.validate_against_binding(binding)
         return observation
