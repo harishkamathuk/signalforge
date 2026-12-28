@@ -266,18 +266,33 @@ def test_btc_momentum_projection_rejects_contradictions_and_wrong_identity() -> 
         project_btc_momentum_decision(dec_actionable, context=_btc_context(rsi14=Decimal("40")))
 
     # Contradictory MACD sign.
-    with pytest.raises(ValueError, match="macd_signal_positive contradicts"):
+    with pytest.raises(ValueError, match="contradicts evaluation context"):
         project_btc_momentum_decision(
             dec_actionable,
             context=_btc_context(macd_signal=Decimal("-0.1")),
         )
 
-    # Wrong strategy identity rejected.
-    with pytest.raises(ValueError, match="requires strategy_id"):
+    # Same-sign substituted numeric MACD value rejected fail-closed (REV04).
+    with pytest.raises(ValueError, match="contradicts evaluation context"):
+        project_btc_momentum_decision(
+            dec_actionable,
+            context=_btc_context(macd_signal=Decimal("0.5000")),
+        )
+
+    # Wrong strategy_id rejected.
+    with pytest.raises(ValueError, match="exact strategy identity"):
         project_btc_momentum_decision(
             dec_actionable,
             context=ctx_actionable,
             strategy=StrategyIdentity("rsi_mean_reversion_v1", "1.0.0"),
+        )
+
+    # Wrong BTC strategy_version rejected fail-closed (REV04).
+    with pytest.raises(ValueError, match="exact strategy identity"):
+        project_btc_momentum_decision(
+            dec_actionable,
+            context=ctx_actionable,
+            strategy=StrategyIdentity("btc_momentum_baseline_v0", "0.2.0"),
         )
 
     # Mismatched instrument/interval rejected.

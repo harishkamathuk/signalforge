@@ -3,12 +3,16 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from signalforge.config.btc_momentum_baseline_v0 import BtcMomentumBaselineV0Config
 from signalforge.domain.decision_facts import DecisionDiagnosticValue, StrategyDecisionFact
 from signalforge.domain.identity import canonical_decimal
 from signalforge.domain.market import CandleQuality
 from signalforge.domain.provenance import StrategyIdentity
 from signalforge.domain.strategy import StrategyEvaluation
-from signalforge.runtime.btc_momentum_baseline_v0 import BtcMomentumBaselineDecision
+from signalforge.runtime.btc_momentum_baseline_v0 import (
+    BtcMomentumBaselineDecision,
+    BtcMomentumBaselineV0Strategy,
+)
 from signalforge.runtime.eligibility import MarketDataFeedState
 from signalforge.runtime.indicators import IndicatorContinuity
 from signalforge.runtime.rsi_mean_reversion_v1 import RsiMeanReversionDecision
@@ -18,7 +22,8 @@ from signalforge.runtime.strategy_evaluator import StrategyEvaluatorResult
 V1_DECISION_KIND = "intraday_momentum_v1.evaluation.v1"
 RSI_MEAN_REVERSION_DECISION_KIND = "rsi_mean_reversion_v1.evaluation.v1"
 BTC_MOMENTUM_BASELINE_DECISION_KIND = "btc_momentum_baseline_v0.evaluation.v1"
-_DEFAULT_BTC_STRATEGY = StrategyIdentity("btc_momentum_baseline_v0", "0.1.0-experimental")
+_DEFAULT_BTC_EVALUATOR = BtcMomentumBaselineV0Strategy(BtcMomentumBaselineV0Config())
+_DEFAULT_BTC_STRATEGY = _DEFAULT_BTC_EVALUATOR.identity
 
 
 def project_v1_decision(
@@ -75,17 +80,22 @@ def project_btc_momentum_decision(
 ) -> StrategyDecisionFact:
     """Project BTC Momentum baseline evaluation into StrategyDecisionFact (SF-451).
 
-    Binds projected rationale and operands directly to the actual
-    CompletedCandleStrategyContext, fails closed on any contradiction between
-    context operands and decision outcomes/reasons, distinguishes unspecified
-    feed state (None) from observed healthy feed (True), and preserves
+    Re-evaluates ``context`` through the canonical BTC Momentum baseline
+    evaluator and fails closed on any discrepancy in strategy identity/version,
+    outcomes, gate reasons, or numeric MACD reasons. Distinguishes unspecified
+    feed state (``None``) from observed healthy feed (``True``) and preserves
     diagnostic-only MACD semantics without altering strategy rules.
+
+    Note: Matching decision outcomes and reasons proves consistency between
+    ``decision`` and ``context``; callers remain responsible for trusted
+    capture of the original evaluation context for operands not encoded inside
+    ``BtcMomentumBaselineDecision``.
     """
 
-    if strategy.strategy_id != _DEFAULT_BTC_STRATEGY.strategy_id:
+    if strategy != _DEFAULT_BTC_STRATEGY:
         raise ValueError(
-            f"BTC momentum projection requires strategy_id "
-            f"{_DEFAULT_BTC_STRATEGY.strategy_id!r}, got {strategy.strategy_id!r}"
+            f"BTC momentum projection requires exact strategy identity "
+            f"{_DEFAULT_BTC_STRATEGY!r}, got {strategy!r}"
         )
     candle = context.candle
     snapshot = context.indicators
@@ -96,6 +106,12 @@ def project_btc_momentum_decision(
         or snapshot.interval != decision.interval
     ):
         raise ValueError("Evaluation context must match decision instrument and interval")
+
+    expected_decision = _DEFAULT_BTC_EVALUATOR.evaluate_completed_candle(context)
+    if decision != expected_decision:
+        raise ValueError(
+            "Decision contradicts evaluation context (outcomes, gate reasons, or MACD values)"
+        )
 
     ema9 = snapshot.ema9
     ema20 = snapshot.ema20
@@ -118,46 +134,6 @@ def project_btc_momentum_decision(
     setup_passed = candle.close is not None and ema9 is not None and candle.close.value > ema9
     rsi_passed = rsi14 is not None and Decimal("58") <= rsi14 <= Decimal("65")
     adx_passed = adx14 is not None and adx14 > Decimal("22")
-
-    reason_set = set(decision.reasons)
-    expected_checks: tuple[tuple[str, bool, bool], ...] = (
-        (
-            "non_canonical_timeframe",
-            not timeframe_canonical,
-            "non_canonical_timeframe" in reason_set,
-        ),
-        ("invalid_candle_quality", not quality_passed, "invalid_candle_quality" in reason_set),
-        ("indicators_not_ready", not indicators_ready, "indicators_not_ready" in reason_set),
-        ("continuity_broken", not continuity_healthy, "continuity_broken" in reason_set),
-        ("insufficient_warmup", not warmup_passed, "insufficient_warmup" in reason_set),
-        ("feed_not_healthy", feed_healthy is False, "feed_not_healthy" in reason_set),
-        ("trend_not_met", not trend_passed, "trend_not_met" in reason_set),
-        ("setup_not_met", not setup_passed, "setup_not_met" in reason_set),
-        ("rsi_not_met", not rsi_passed, "rsi_not_met" in reason_set),
-        ("adx_not_met", not adx_passed, "adx_not_met" in reason_set),
-    )
-    for reason_name, expected_present, actual_present in expected_checks:
-        if expected_present != actual_present:
-            raise ValueError(
-                f"Decision contradicts evaluation context on gate {reason_name!r}"
-            )
-
-    expected_qualified = trend_passed and setup_passed and rsi_passed and adx_passed
-    expected_actionable = (
-        expected_qualified
-        and timeframe_canonical
-        and quality_passed
-        and indicators_ready
-        and continuity_healthy
-        and warmup_passed
-        and (feed_healthy is not False)
-    )
-    if decision.qualified != expected_qualified or decision.actionable != expected_actionable:
-        raise ValueError("Decision qualified/actionable outcome contradicts evaluation context")
-
-    expected_macd_positive = None if macd.signal is None else macd.signal > 0
-    if decision.macd_signal_positive != expected_macd_positive:
-        raise ValueError("Decision macd_signal_positive contradicts evaluation context")
 
     diagnostics: dict[str, DecisionDiagnosticValue] = {
         "adx14": None if adx14 is None else canonical_decimal(adx14),
