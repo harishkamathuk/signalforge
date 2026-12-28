@@ -8,6 +8,7 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 
 from alembic import context
+from signalforge.persistence.market_data_models import metadata as market_metadata
 from signalforge.persistence.models import Base
 from signalforge.persistence.research_models import metadata as research_metadata
 
@@ -21,7 +22,7 @@ if not _database_url:
     raise RuntimeError("DATABASE_URL is required for Alembic migrations")
 config.set_main_option("sqlalchemy.url", _database_url.replace("%", "%%"))
 
-target_metadata = [Base.metadata, research_metadata]
+target_metadata = [Base.metadata, research_metadata, market_metadata]
 
 
 def run_migrations_offline() -> None:

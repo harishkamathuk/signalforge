@@ -24,6 +24,7 @@ except ModuleNotFoundError:
 
 from signalforge.domain.ids import DatasetId
 from signalforge.research.historical_bars import (
+    HistoricalBar,
     HistoricalBarDataset,
     parse_historical_bar_fixture_json,
     parse_historical_bar_storage_payload,
@@ -48,7 +49,7 @@ def _serialize(value: object) -> object:
     return value
 
 
-def _manifest_payload(dataset: HistoricalBarDataset) -> dict[str, object]:
+def historical_manifest_payload(dataset: HistoricalBarDataset) -> dict[str, object]:
     manifest = {
         field.name: _serialize(getattr(dataset.manifest, field.name))
         for field in fields(dataset.manifest)
@@ -63,36 +64,35 @@ def _manifest_payload(dataset: HistoricalBarDataset) -> dict[str, object]:
     return manifest
 
 
+def historical_bar_payload(bar: HistoricalBar) -> dict[str, object]:
+    """Serialize one validated canonical bar using the existing storage representation."""
+    return {
+        "bucket_start": bar.interval.start.isoformat(),
+        "open": str(bar.open.value),
+        "high": str(bar.high.value),
+        "low": str(bar.low.value),
+        "close": str(bar.close.value),
+        "volume": bar.volume,
+        "quality": bar.quality.value,
+        "source_provider": bar.source_provider,
+        "source_record_count": bar.source_record_count,
+        "provider_timestamp_raw": bar.provider_timestamp_raw,
+        "provider_timestamp_interpreted": (
+            bar.provider_timestamp_interpreted.isoformat()
+            if bar.provider_timestamp_interpreted is not None else None
+        ),
+        "canonicalisation_version": bar.canonicalisation_version,
+    }
+
+
 def _bar_payloads(dataset: HistoricalBarDataset) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for bar in dataset.bars:
-        rows.append(
-            {
-                "bucket_start": bar.interval.start.isoformat(),
-                "open": str(bar.open.value),
-                "high": str(bar.high.value),
-                "low": str(bar.low.value),
-                "close": str(bar.close.value),
-                "volume": bar.volume,
-                "quality": bar.quality.value,
-                "source_provider": bar.source_provider,
-                "source_record_count": bar.source_record_count,
-                "provider_timestamp_raw": bar.provider_timestamp_raw,
-                "provider_timestamp_interpreted": (
-                    bar.provider_timestamp_interpreted.isoformat()
-                    if bar.provider_timestamp_interpreted is not None
-                    else None
-                ),
-                "canonicalisation_version": bar.canonicalisation_version,
-            }
-        )
-    return rows
+    return [historical_bar_payload(bar) for bar in dataset.bars]
 
 
 def _payload(dataset: HistoricalBarDataset) -> bytes:
     return (
         json.dumps(
-            {"manifest": _manifest_payload(dataset), "bars": _bar_payloads(dataset)},
+            {"manifest": historical_manifest_payload(dataset), "bars": _bar_payloads(dataset)},
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=True,
@@ -257,6 +257,12 @@ class LocalHistoricalDatasetStore:
         return self.root / value
 
     def load(self, dataset_id: DatasetId) -> HistoricalBarDataset:
+        return self.load_with_lineage(dataset_id)[0]
+
+    def load_with_lineage(
+        self, dataset_id: DatasetId
+    ) -> tuple[HistoricalBarDataset, dict[str, object]]:
+        """Return validated bars and the digest of the exact checked storage manifest."""
         legacy_path = self._legacy_path(dataset_id)
         parquet_path = self._parquet_path(dataset_id)
         if legacy_path.exists() or legacy_path.with_suffix(".sha256").exists():
@@ -264,14 +270,16 @@ class LocalHistoricalDatasetStore:
                 raise HistoricalDatasetStoreError(
                     "dataset identity exists in conflicting storage representations"
                 )
-            return self._load_legacy(dataset_id)
+            return self._load_legacy_with_lineage(dataset_id)
         if parquet_path.exists():
-            return self._load_parquet(dataset_id)
+            return self._load_parquet_with_lineage(dataset_id)
         raise HistoricalDatasetStoreError(
             f"frozen dataset unavailable or invalid: {dataset_id}"
         )
 
-    def _load_legacy(self, dataset_id: DatasetId) -> HistoricalBarDataset:
+    def _load_legacy_with_lineage(
+        self, dataset_id: DatasetId
+    ) -> tuple[HistoricalBarDataset, dict[str, object]]:
         path = self._legacy_path(dataset_id)
         try:
             blob = path.read_bytes()
@@ -283,7 +291,10 @@ class LocalHistoricalDatasetStore:
             )
             if dataset.dataset_id != dataset_id:
                 raise HistoricalDatasetStoreError("dataset semantic identity mismatch")
-            return dataset
+            return dataset, {
+                "representation": "legacy-json",
+                "source_manifest_sha256": hashlib.sha256(blob).hexdigest(),
+            }
         except HistoricalDatasetStoreError:
             raise
         except (OSError, ValueError, TypeError, ArithmeticError) as exc:
@@ -291,7 +302,9 @@ class LocalHistoricalDatasetStore:
                 f"frozen dataset unavailable or invalid: {dataset_id}"
             ) from exc
 
-    def _load_parquet(self, dataset_id: DatasetId) -> HistoricalBarDataset:
+    def _load_parquet_with_lineage(
+        self, dataset_id: DatasetId
+    ) -> tuple[HistoricalBarDataset, dict[str, object]]:
         directory = self._parquet_path(dataset_id)
         try:
             content_manifest_path = directory / "content-manifest.json"
@@ -342,7 +355,11 @@ class LocalHistoricalDatasetStore:
             )
             if dataset.dataset_id != dataset_id:
                 raise HistoricalDatasetStoreError("dataset semantic identity mismatch")
-            return dataset
+            return dataset, {
+                "representation": _PARQUET_REPRESENTATION,
+                "source_manifest_sha256": hashlib.sha256(content_manifest_blob).hexdigest(),
+                "content_manifest": content_manifest,
+            }
         except HistoricalDatasetStoreError:
             raise
         except (OSError, ValueError, TypeError, ArithmeticError) as exc:
@@ -438,7 +455,7 @@ class LocalHistoricalDatasetStore:
         directory = self._parquet_path(dataset_id)
         manifest_blob = (
             json.dumps(
-                _manifest_payload(dataset),
+                historical_manifest_payload(dataset),
                 sort_keys=True,
                 separators=(",", ":"),
                 ensure_ascii=True,
@@ -482,7 +499,7 @@ class LocalHistoricalDatasetStore:
         except FileExistsError as exc:
             raise HistoricalDatasetStoreError("concurrent/conflicting dataset write") from exc
 
-        restored = self._load_parquet(dataset_id)
+        restored, _ = self._load_parquet_with_lineage(dataset_id)
         if restored.manifest != dataset.manifest or restored.bars != dataset.bars:
             raise HistoricalDatasetStoreError("serialized Parquet dataset round-trip differs")
         return dataset_id

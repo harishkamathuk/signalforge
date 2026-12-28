@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 
-from signalforge.config.identity import config_hash
+from signalforge.config.identity import canonical_config_json
 from signalforge.config.strategy_registry import (
     DEFAULT_STRATEGY_REGISTRY,
     StrategyRegistry,
@@ -385,18 +386,33 @@ class HistoricalBarDataset:
     def content_hash(self) -> str:
         """Return semantic content identity independent of path/acquisition wall clock."""
 
-        return config_hash(
-            {
-                "manifest": self.manifest.semantic_mapping(),
-                "bars": [bar.semantic_mapping() for bar in self.bars],
-            }
-        )
+        return historical_content_hash(self.manifest.semantic_mapping(), self.bars)
 
     @property
     def dataset_id(self) -> DatasetId:
         """Return the canonical historical dataset identifier."""
 
         return DatasetId(self.content_hash)
+
+def historical_content_hash(
+    manifest: dict[str, object], bars: Iterable[HistoricalBar]
+) -> str:
+    """Hash the existing canonical two-key map without materializing its bar list.
+
+    Each row and the manifest use the same canonical configuration encoding.
+    The surrounding type-tagged map/list bytes match config_hash exactly.
+    """
+    digest = hashlib.sha256()
+    digest.update(b'["map",[["bars",["list",[')
+    for index, bar in enumerate(bars):
+        if index:
+            digest.update(b",")
+        digest.update(canonical_config_json(bar.semantic_mapping()).encode())
+    digest.update(b']]],["manifest",')
+    digest.update(canonical_config_json(manifest).encode())
+    digest.update(b']]]')
+    return digest.hexdigest()
+
 
 class HistoricalContinuityError(RuntimeError):
     """Raised when a non-valid derived bucket prevents deterministic continuation."""
@@ -638,13 +654,53 @@ def parse_historical_bar_storage_payload(
     if not isinstance(bars_raw, list):
         raise ValueError("Historical fixture bars must be a list")
 
+    manifest = parse_historical_manifest(manifest_raw)
+    instrument_id = manifest.instrument_id
+
+    bars: list[HistoricalBar] = []
+    for index, raw in enumerate(bars_raw):
+        row = _mapping(raw, f"bars[{index}]")
+        start = _datetime(row, "bucket_start")
+        bars.append(
+            HistoricalBar(
+                instrument_id=instrument_id,
+                interval=CandleInterval(start=start, end=start + _ONE_MINUTE),
+                open=Price(Decimal(_string(row, "open"))),
+                high=Price(Decimal(_string(row, "high"))),
+                low=Price(Decimal(_string(row, "low"))),
+                close=Price(Decimal(_string(row, "close"))),
+                volume=_integer(row, "volume"),
+                quality=CandleQuality(_string(row, "quality")),
+                source_provider=_string(row, "source_provider"),
+                source_record_count=_integer(row, "source_record_count"),
+                provider_timestamp_raw=_optional_string(
+                    row.get("provider_timestamp_raw"),
+                    f"bars[{index}].provider_timestamp_raw",
+                ),
+                provider_timestamp_interpreted=(
+                    None
+                    if row.get("provider_timestamp_interpreted") is None
+                    else _parse_datetime(
+                        row["provider_timestamp_interpreted"],
+                        f"bars[{index}].provider_timestamp_interpreted",
+                    )
+                ),
+                canonicalisation_version=_string(row, "canonicalisation_version"),
+            )
+        )
+    if canonical_storage:
+        return HistoricalBarDataset.from_canonical_storage(manifest, tuple(bars))
+    return HistoricalBarDataset(manifest=manifest, bars=tuple(bars))
+
+
+def parse_historical_manifest(manifest_raw: Mapping[str, object]) -> HistoricalDatasetManifest:
+    """Reconstruct the existing typed storage manifest independently of its rows."""
     if "grid" not in manifest_raw and "expected_session_dates" not in manifest_raw:
         raise ValueError("Legacy historical fixture requires expected_session_dates")
     if "grid" in manifest_raw and manifest_raw["grid"] is None:
         raise ValueError("Explicit historical grid must not be null")
-
     instrument_id = InstrumentId(_string(manifest_raw, "instrument_id"))
-    manifest = HistoricalDatasetManifest(
+    return HistoricalDatasetManifest(
         provider=_string(manifest_raw, "provider"),
         acquisition_adapter=_string(manifest_raw, "acquisition_adapter"),
         acquisition_version=_string(manifest_raw, "acquisition_version"),
@@ -688,41 +744,6 @@ def parse_historical_bar_storage_payload(
             else None
         ),
     )
-
-    bars: list[HistoricalBar] = []
-    for index, raw in enumerate(bars_raw):
-        row = _mapping(raw, f"bars[{index}]")
-        start = _datetime(row, "bucket_start")
-        bars.append(
-            HistoricalBar(
-                instrument_id=instrument_id,
-                interval=CandleInterval(start=start, end=start + _ONE_MINUTE),
-                open=Price(Decimal(_string(row, "open"))),
-                high=Price(Decimal(_string(row, "high"))),
-                low=Price(Decimal(_string(row, "low"))),
-                close=Price(Decimal(_string(row, "close"))),
-                volume=_integer(row, "volume"),
-                quality=CandleQuality(_string(row, "quality")),
-                source_provider=_string(row, "source_provider"),
-                source_record_count=_integer(row, "source_record_count"),
-                provider_timestamp_raw=_optional_string(
-                    row.get("provider_timestamp_raw"),
-                    f"bars[{index}].provider_timestamp_raw",
-                ),
-                provider_timestamp_interpreted=(
-                    None
-                    if row.get("provider_timestamp_interpreted") is None
-                    else _parse_datetime(
-                        row["provider_timestamp_interpreted"],
-                        f"bars[{index}].provider_timestamp_interpreted",
-                    )
-                ),
-                canonicalisation_version=_string(row, "canonicalisation_version"),
-            )
-        )
-    if canonical_storage:
-        return HistoricalBarDataset.from_canonical_storage(manifest, tuple(bars))
-    return HistoricalBarDataset(manifest=manifest, bars=tuple(bars))
 
 
 def _mapping(value: object, field: str) -> Mapping[str, object]:
