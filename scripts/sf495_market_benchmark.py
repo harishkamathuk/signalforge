@@ -19,7 +19,12 @@ from sqlalchemy.engine import make_url
 
 from signalforge.domain.instruments import Instrument
 from signalforge.domain.time import CandleInterval
-from signalforge.persistence.market_data import prepare_fictional_batch, publish, verify
+from signalforge.persistence.market_data import (
+    prepare_fictional_batch,
+    publish,
+    require_fictional_manifest,
+    verify,
+)
 from signalforge.research.historical_bars import load_historical_bar_fixture
 from signalforge.research.historical_dataset_store import LocalHistoricalDatasetStore
 from signalforge.research.historical_grid import HistoricalBarGrid
@@ -83,7 +88,9 @@ def run(root: Path, key: str) -> None:
     report: dict[str, Any] = {"rows": ROWS}
     store = LocalHistoricalDatasetStore(root)
     start = perf_counter()
-    dataset, lineage = store.load_with_lineage(DatasetId(key))
+    dataset, lineage = store.load_with_lineage(
+        DatasetId(key), admit_manifest=require_fictional_manifest
+    )
     report["parquet_full_first_s"] = perf_counter() - start
     assert len(dataset.bars) == ROWS
     start = perf_counter()
@@ -151,7 +158,14 @@ def run(root: Path, key: str) -> None:
         for table_name in ("market_candles", "market_datasets", "market_instruments"):
             conn.execute(f"VACUUM FULL {table_name}")
     start = perf_counter()
-    assert len(store.load(DatasetId(key)).bars) == ROWS
+    assert (
+        len(
+            store.load_with_lineage(DatasetId(key), admit_manifest=require_fictional_manifest)[
+                0
+            ].bars
+        )
+        == ROWS
+    )
     report["parquet_full_warm_s"] = perf_counter() - start
     report["parquet_storage_bytes"] = sum(path.stat().st_size for path in (root / key).iterdir())
     report["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss

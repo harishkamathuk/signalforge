@@ -8,9 +8,15 @@ This increment uses fictional fixtures in the disposable local test database onl
 ## Batch workflow
 
 1. Place an existing fictional canonical dataset in a staging directory using
-   `LocalHistoricalDatasetStore`. The source manifest and component digests are
-   verified by that store. Original provider captures remain in their custody
-   location; acquisition and authentic ingestion require separate approval.
+   `LocalHistoricalDatasetStore`. For a fictional legacy JSON fixture, explicitly
+   stage its detached admission metadata at save time with
+   `store.save(dataset, detached_manifest=True)`. Ordinary legacy readers and
+   existing JSON bytes are unchanged. Gated loading refuses a legacy store with
+   missing or inconsistent detached metadata before opening its combined payload.
+   Parquet admission uses the existing separately checksummed manifest. Both
+   paths verify source identity and component digests; fictional metadata must
+   pass admission before any bar reads. Original provider captures remain in
+   their custody location; acquisition and authentic ingestion require separate approval.
 2. Set `DATABASE_URL` to the disposable `signalforge_test` PostgreSQL database
    described in the [persistence guide](persistence-development.md). Apply the
    migration chain only to that disposable database.
@@ -43,9 +49,13 @@ This increment uses fictional fixtures in the disposable local test database onl
 COPY staging, instrument catalog insertion, dataset insertion and verification
 run in one transaction. Exact retries return `ALREADY_INGESTED`; contradictory
 catalog or payload evidence fails. After interruption or an uncertain commit,
-reconnect and verify the original storage key, then retry the original input.
-The CLI never moves stage files. A future separately approved archive operation
-must verify the committed database and original source hashes before moving any
+reconnect and verify the original storage key while synchronising on the same
+publication locks. An outstanding transaction must resolve before absence can
+be reported; if the recovery lock wait times out, the outcome remains unknown.
+The publication function owns a top-level transaction and requires an idle
+connection with autocommit enabled, refusing an outer transaction or savepoint
+before starting work. The CLI never moves stage files. A future separately
+approved archive operation must verify the committed database and original source hashes before moving any
 eligible files; immutable evidence and current readers must be preserved.
 
 The hash compatibility envelope uses the existing canonical encoding, explicit

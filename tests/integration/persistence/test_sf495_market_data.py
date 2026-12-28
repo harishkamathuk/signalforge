@@ -91,7 +91,7 @@ def test_existing_hash_and_precision_guard(source):
 @pytest.mark.parametrize("parquet", [False, True])
 def test_cli_exact_replay_and_catalog(connect, source, tmp_path, capsys, parquet):
     store = LocalHistoricalDatasetStore(tmp_path, parquet_min_rows=1 if parquet else 100000)
-    key = str(store.save(source))
+    key = str(store.save(source, detached_manifest=True))
     args = [
         "ingest",
         "--fictional",
@@ -272,7 +272,7 @@ def test_cli_uncertain_commit_reconciles(connect, source, tmp_path, capsys, monk
     from signalforge.persistence import market_data_cli
 
     store = LocalHistoricalDatasetStore(tmp_path)
-    key = str(store.save(source))
+    key = str(store.save(source, detached_manifest=True))
     args = [
         "ingest",
         "--fictional",
@@ -353,3 +353,208 @@ def test_copy_overflow_rolls_back_catalog(connect, source):
         assert conn.execute("SELECT count(*) AS n FROM market_instruments").fetchone() == {"n": 0}
         assert conn.execute("SELECT count(*) AS n FROM market_datasets").fetchone() == {"n": 0}
         assert conn.execute("SELECT count(*) AS n FROM market_candles").fetchone() == {"n": 0}
+
+
+@pytest.mark.parametrize("commits", [True, False])
+def test_uncertain_commit_waits_for_outstanding_publication(connect, source, monkeypatch, commits):
+    """Reconciliation must wait for the actual transaction to commit or roll back."""
+    from threading import Event
+    from time import monotonic, sleep
+
+    from signalforge.persistence import market_data, market_data_cli
+
+    prepared = batch(source)
+    entered = Event()
+    release = Event()
+    original = market_data.verify
+
+    def held_verify(conn, key):
+        result = original(conn, key)
+        entered.set()
+        if not release.wait(15):
+            raise RuntimeError("test publication was not released")
+        if not commits:
+            raise MarketDataError("fixture rollback")
+        return result
+
+    def lost_response(*args):
+        raise psycopg.OperationalError("fictional lost response while original transaction settles")
+
+    monkeypatch.setattr(market_data, "verify", held_verify)
+    monkeypatch.setattr(market_data_cli, "publish", lost_response)
+    url = make_url(os.environ["DATABASE_URL"])
+    dsn = url.set(drivername="postgresql").render_as_string(hide_password=False)
+
+    def ingest():
+        with connect() as conn:
+            return publish(conn, prepared)
+
+    def reconcile():
+        with connect() as conn:
+            return market_data_cli._publish_reconciled(conn, dsn, prepared)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        publisher = pool.submit(ingest)
+        try:
+            assert entered.wait(10), "publisher never reached uncommitted verification"
+            recovery = pool.submit(reconcile)
+            # Observe a genuine PostgreSQL advisory lock wait; a fresh snapshot
+            # alone would immediately (incorrectly) report no committed dataset.
+            with connect() as conn:
+                deadline = monotonic() + 3
+                while not conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE "
+                    "locktype='advisory' AND NOT granted) AS waiting"
+                ).fetchone()["waiting"]:
+                    assert not recovery.done(), (
+                        "reconciliation concluded before publication resolved"
+                    )
+                    assert monotonic() < deadline, "reconciliation never acquired a waiting lock"
+                    sleep(0.02)
+            assert not recovery.done()
+        finally:
+            release.set()
+        if commits:
+            assert publisher.result(timeout=10) == "INGESTED"
+            assert recovery.result(timeout=10) == "INGESTED_RECONCILED"
+        else:
+            with pytest.raises(MarketDataError, match="fixture rollback"):
+                publisher.result(timeout=10)
+            assert recovery.result(timeout=10) == "NOT_COMMITTED_RETRY"
+
+
+def test_publication_rejects_outer_transactions(connect, source):
+    prepared = batch(source)
+    with connect() as conn:
+        with conn.transaction(force_rollback=True):
+            with pytest.raises(MarketDataError, match="idle autocommit"):
+                publish(conn, prepared)
+            assert conn.execute("SELECT count(*) AS n FROM market_instruments").fetchone() == {
+                "n": 0
+            }
+        conn.autocommit = False
+        with pytest.raises(MarketDataError, match="idle autocommit"):
+            publish(conn, prepared)
+        conn.autocommit = True
+        assert publish(conn, prepared) == "INGESTED"
+    with connect() as fresh, fresh.transaction():
+        assert verify(fresh, prepared.parent["storage_key"])[1] == source.bars
+
+
+@pytest.mark.parametrize("parquet", [False, True])
+def test_nonfictional_metadata_denied_before_bar_access(
+    connect, source, tmp_path, monkeypatch, capsys, parquet
+):
+    from signalforge.persistence.market_data import require_fictional_manifest
+    from signalforge.research.historical_dataset_store import HistoricalDatasetStoreError
+
+    nonfictional = replace(source, manifest=replace(source.manifest, acquisition_adapter="actual"))
+    store = LocalHistoricalDatasetStore(tmp_path, parquet_min_rows=1 if parquet else 100000)
+    key = store.save(nonfictional, detached_manifest=True)
+    payload_path = tmp_path / str(key) / "bars.parquet" if parquet else tmp_path / f"{key}.json"
+    original_read = Path.read_bytes
+
+    def fail_payload(path):
+        if path == payload_path:
+            pytest.fail("nonfictional payload opened before admission")
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_payload)
+    with pytest.raises(HistoricalDatasetStoreError, match="unavailable or invalid") as error:
+        store.load_with_lineage(key, admit_manifest=require_fictional_manifest)
+    assert isinstance(error.value.__cause__, MarketDataError)
+    args = [
+        "ingest",
+        "--fictional",
+        "--store-dir",
+        str(tmp_path),
+        "--dataset-id",
+        str(key),
+        "--exchange",
+        "NSE",
+        "--symbol",
+        "TEST",
+        "--instrument-kind",
+        "EQUITY",
+    ]
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "FAILED"
+    with connect() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM market_datasets").fetchone() == {"n": 0}
+
+
+def test_legacy_requires_bound_detached_manifest_before_payload(source, tmp_path, monkeypatch):
+    from signalforge.persistence.market_data import require_fictional_manifest
+    from signalforge.research.historical_dataset_store import HistoricalDatasetStoreError
+
+    store = LocalHistoricalDatasetStore(tmp_path)
+    key = store.save(source)
+    payload_path = tmp_path / f"{key}.json"
+    assert store.load(key) == source  # Existing readers remain compatible.
+    original_read = Path.read_bytes
+
+    def fail_payload(path):
+        if path == payload_path:
+            pytest.fail("unadmitted legacy payload opened")
+        return original_read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", fail_payload)
+        with pytest.raises(HistoricalDatasetStoreError):
+            store.load_with_lineage(key, admit_manifest=require_fictional_manifest)
+    assert store.save(source, detached_manifest=True) == key
+    admission_path = tmp_path / f"{key}.manifest.json"
+    admission = json.loads(admission_path.read_text())
+    admission["source_manifest_sha256"] = "0" * 64
+    admission_path.write_text(json.dumps(admission))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", fail_payload)
+        with pytest.raises(HistoricalDatasetStoreError, match="Detached legacy admission differs"):
+            store.load_with_lineage(key, admit_manifest=require_fictional_manifest)
+
+
+def test_legacy_admission_mismatch_denied_before_bar_materialisation(source, tmp_path, monkeypatch):
+    from signalforge.persistence.market_data import require_fictional_manifest
+    from signalforge.research import historical_dataset_store as storage
+
+    nonfictional = replace(source, manifest=replace(source.manifest, acquisition_adapter="actual"))
+    store = LocalHistoricalDatasetStore(tmp_path)
+    key = store.save(nonfictional, detached_manifest=True)
+    admission_path = tmp_path / f"{key}.manifest.json"
+    admission = json.loads(admission_path.read_text())
+    admission["manifest"]["acquisition_adapter"] = "repository-fixture"
+    admission_path.write_text(json.dumps(admission))
+    monkeypatch.setattr(
+        storage,
+        "parse_historical_bar_fixture_json",
+        lambda *args, **kwargs: pytest.fail("bar payload materialised before matching metadata"),
+    )
+    with pytest.raises(
+        storage.HistoricalDatasetStoreError, match="Embedded legacy manifest differs"
+    ):
+        store.load_with_lineage(key, admit_manifest=require_fictional_manifest)
+
+
+def test_uncertain_commit_lock_timeout_remains_unknown(connect, source, monkeypatch):
+    from signalforge.persistence import market_data_cli
+    from signalforge.persistence.market_data import lock_publication_identity
+
+    prepared = batch(source)
+
+    def lost_response(*args):
+        raise psycopg.OperationalError("fictional lost response")
+
+    monkeypatch.setattr(market_data_cli, "publish", lost_response)
+    dsn = (
+        make_url(os.environ["DATABASE_URL"])
+        .set(drivername="postgresql")
+        .render_as_string(hide_password=False)
+    )
+    with connect() as unresolved, unresolved.transaction(force_rollback=True):
+        lock_publication_identity(unresolved, prepared)
+        with connect() as caller:
+            assert market_data_cli._publish_reconciled(caller, dsn, prepared) == (
+                "COMMIT_UNKNOWN_RETRY_VERIFY"
+            )
+    with connect() as fresh:
+        assert fresh.execute("SELECT count(*) AS n FROM market_datasets").fetchone() == {"n": 0}

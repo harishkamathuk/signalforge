@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, Inexact, localcontext
 from typing import Any
 
 import psycopg
+from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
 from signalforge.domain.instruments import Instrument
@@ -88,6 +89,15 @@ class MarketBatch:
     bars: tuple[HistoricalBar, ...]
 
 
+def require_fictional_manifest(manifest: Mapping[str, object]) -> None:
+    """Reject non-fixture source metadata before a storage loader opens bars."""
+    if (
+        manifest.get("provider") != "fixture"
+        or manifest.get("acquisition_adapter") != "repository-fixture"
+    ):
+        raise MarketDataError("Only repository fictional fixtures are supported")
+
+
 def prepare_fictional_batch(
     dataset: HistoricalBarDataset,
     instrument: Instrument,
@@ -100,8 +110,8 @@ def prepare_fictional_batch(
 ) -> MarketBatch:
     """Bind immutable canonical bars to a full or explicitly fictional bounded identity."""
     manifest = dataset.manifest
-    if manifest.provider != "fixture" or manifest.acquisition_adapter != "repository-fixture":
-        raise MarketDataError("Only repository fictional fixtures are supported")
+    stored_manifest = historical_manifest_payload(dataset)
+    require_fictional_manifest(stored_manifest)
     if manifest.instrument_id != instrument.instrument_id or manifest.interval_minutes != 1:
         raise MarketDataError("Instrument or interval contradicts canonical manifest")
     if instrument_kind not in {
@@ -127,7 +137,6 @@ def prepare_fictional_batch(
         not isinstance(content_manifest, dict) or content_manifest.get("dataset_id") != source_id
     ):
         raise MarketDataError("Source content manifest identity differs")
-    stored_manifest = historical_manifest_payload(dataset)
     bars = dataset.bars
     coverage_start, coverage_end = manifest.requested_start, manifest.requested_end
     kind = "FULL"
@@ -353,8 +362,40 @@ def verify(conn: Connection, key: str) -> tuple[dict[str, Any], tuple[Historical
     return parent, bars
 
 
+def lock_publication_identity(conn: Connection, batch: MarketBatch) -> None:
+    """Serialize a publication or reconciliation against its catalog and dataset keys.
+
+    READ COMMITTED is necessary: the query after a lock wait must see the
+    transaction that just resolved, rather than a pre-wait snapshot.
+    """
+    if conn.info.transaction_status != TransactionStatus.INTRANS:
+        raise MarketDataError("Publication identity locks require an active transaction")
+    if conn.execute("SHOW transaction_isolation").fetchone() != {
+        "transaction_isolation": "read committed"
+    }:
+        raise MarketDataError("Publication requires READ COMMITTED isolation")
+    instrument = batch.instrument
+    if str(instrument.instrument_id) != batch.parent["instrument_id"]:
+        raise MarketDataError("Instrument binding differs")
+    for lock_key in sorted(
+        (
+            f"market:id:{instrument.instrument_id}",
+            f"market:alias:{_json([instrument.exchange, instrument.symbol]).decode()}",
+            f"market:dataset:{batch.parent['storage_key']}",
+        )
+    ):
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock_key,))
+
+
 def publish(conn: Connection, batch: MarketBatch) -> str:
-    """COPY and atomically publish, accepting only exact immutable replays."""
+    """Own a top-level publication transaction on an idle autocommit connection.
+
+    A successful return means the transaction committed (or an already
+    committed, exact dataset was verified). Outer transactions are rejected
+    before any reads or writes to avoid reporting savepoint success as durable.
+    """
+    if not conn.autocommit or conn.info.transaction_status != TransactionStatus.IDLE:
+        raise MarketDataError("Publication requires an idle autocommit connection")
     parent = batch.parent
     key = parent["storage_key"]
     if (
@@ -365,23 +406,8 @@ def publish(conn: Connection, batch: MarketBatch) -> str:
     ):
         raise MarketDataError("Outside fictional ingestion scope")
     with conn.transaction():
-        # Serialize instrument identity and aliases before dataset publication. This
-        # also prevents competing same-instrument imports from racing catalog inserts.
-        if conn.execute("SHOW transaction_isolation").fetchone() != {
-            "transaction_isolation": "read committed"
-        }:
-            raise MarketDataError("Publication requires READ COMMITTED isolation")
+        lock_publication_identity(conn, batch)
         instrument = batch.instrument
-        if str(instrument.instrument_id) != parent["instrument_id"]:
-            raise MarketDataError("Instrument binding differs")
-        for lock_key in sorted(
-            (
-                f"market:id:{instrument.instrument_id}",
-                f"market:alias:{_json([instrument.exchange, instrument.symbol]).decode()}",
-                f"market:dataset:{key}",
-            )
-        ):
-            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock_key,))
         record = (
             str(instrument.instrument_id),
             instrument.exchange,

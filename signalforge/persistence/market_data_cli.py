@@ -20,8 +20,10 @@ from signalforge.persistence.market_data import (
     Connection,
     MarketBatch,
     MarketDataError,
+    lock_publication_identity,
     prepare_fictional_batch,
     publish,
+    require_fictional_manifest,
     verify,
 )
 from signalforge.research.historical_dataset_store import LocalHistoricalDatasetStore
@@ -34,7 +36,12 @@ def _fictional_store(root: Path, dataset_id: str) -> LocalHistoricalDatasetStore
         raise MarketDataError("Protected source paths are outside this CLI's scope")
     if len(dataset_id) != 64 or any(c not in "0123456789abcdef" for c in dataset_id):
         raise MarketDataError("Invalid dataset ID")
-    for path in (root / f"{dataset_id}.json", root / f"{dataset_id}.sha256", root / dataset_id):
+    for path in (
+        root / f"{dataset_id}.json",
+        root / f"{dataset_id}.sha256",
+        root / f"{dataset_id}.manifest.json",
+        root / dataset_id,
+    ):
         if path.is_symlink():
             raise MarketDataError("Linked source components are unsupported")
     directory = root / dataset_id
@@ -70,6 +77,11 @@ def _publish_reconciled(conn: Connection, dsn: str, batch: MarketBatch) -> str:
             with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as fresh:
                 _require_disposable(fresh)
                 with fresh.transaction():
+                    # A missing row is meaningful only after the original publisher
+                    # releases the same transaction locks. Bound the wait; timeout
+                    # leaves the commit outcome explicitly unknown.
+                    fresh.execute("SET LOCAL lock_timeout = '5s'")
+                    lock_publication_identity(fresh, batch)
                     key = batch.parent["storage_key"]
                     if (
                         fresh.execute(
@@ -82,7 +94,7 @@ def _publish_reconciled(conn: Connection, dsn: str, batch: MarketBatch) -> str:
                     if parent != batch.parent or bars != batch.bars:
                         raise MarketDataError("Reconciled dataset conflict")
                 return "INGESTED_RECONCILED"
-        except psycopg.OperationalError:
+        except (psycopg.OperationalError, psycopg.errors.LockNotAvailable):
             return "COMMIT_UNKNOWN_RETRY_VERIFY"
 
 
@@ -113,7 +125,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "ingest":
                 store = _fictional_store(args.store_dir, args.dataset_id)
                 with localcontext(_HASH_CONTEXT):
-                    dataset, lineage = store.load_with_lineage(DatasetId(args.dataset_id))
+                    dataset, lineage = store.load_with_lineage(
+                        DatasetId(args.dataset_id), admit_manifest=require_fictional_manifest
+                    )
                 batch = prepare_fictional_batch(
                     dataset,
                     Instrument(
