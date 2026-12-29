@@ -255,6 +255,16 @@ def test_sf491_economics_import_api_fidelity_binding_revocation_and_concurrent_t
 
         # 6. REV-02: Concurrent lane mutation between Transaction 1 and Transaction 2
         # (report payload_sha256 untouched) must fail closed with 503.
+        with engine.connect() as conn:
+            original_r_total = conn.scalar(
+                sa.select(economics_lanes.c.gross_modeled_r_total_text).where(
+                    economics_lanes.c.study_id == study_id,
+                    economics_lanes.c.policy == "BTC_OHLC_PATH_V1",
+                    economics_lanes.c.profile == "REFERENCE_RAW",
+                )
+            )
+        assert original_r_total is not None and original_r_total != "999.00"
+
         calls = 0
         orig_read = read_study_economics
 
@@ -282,7 +292,7 @@ def test_sf491_economics_import_api_fidelity_binding_revocation_and_concurrent_t
         assert json.loads(conc_body)["code"] == "EVIDENCE_UNAVAILABLE"
         monkeypatch.setattr(api_mod, "read_study_economics", orig_read)
 
-        # Restore lane value and verify live qualification revocation returns 503.
+        # Restore exact captured lane value and verify live qualification revocation returns 503.
         with engine.begin() as conn:
             conn.execute(
                 sa.update(economics_lanes)
@@ -291,7 +301,7 @@ def test_sf491_economics_import_api_fidelity_binding_revocation_and_concurrent_t
                     economics_lanes.c.policy == "BTC_OHLC_PATH_V1",
                     economics_lanes.c.profile == "REFERENCE_RAW",
                 )
-                .values(gross_modeled_r_total_text="12.50")
+                .values(gross_modeled_r_total_text=original_r_total)
             )
         assert api.request("/v1/studies/sf491-study/economics")[0] == 200
 
