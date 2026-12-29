@@ -326,3 +326,78 @@ def test_cli_authentic_rejects_signalforge_test_before_connect(monkeypatch, tmp_
         "status": "FAILED",
         "error_type": "MarketDataError",
     }
+
+
+@pytest.mark.parametrize(
+    ("flag", "bad_value"),
+    [
+        ("--exchange", "NSE"),
+        ("--symbol", "ETHUSD"),
+        ("--instrument-kind", "EQUITY"),
+        ("--metadata-qualification-status", "QUALIFIED"),
+        ("--price-unit", "INR"),
+        ("--volume-unit", "BTC"),
+    ],
+)
+def test_cli_authentic_rejects_contradictory_caller_metadata_before_parquet_open(
+    synthetic_authentic_source, tmp_path, monkeypatch, capsys, flag, bad_value
+):
+    from signalforge.persistence import market_data_cli
+
+    store = LocalHistoricalDatasetStore(tmp_path, parquet_min_rows=1)
+    key = str(store.save(synthetic_authentic_source))
+    parquet_path = tmp_path / key / "bars.parquet"
+
+    class _FakeConn:
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *_args: Any) -> None:
+            return None
+
+        def execute(self, _query: str) -> Any:
+            class _Result:
+                def fetchone(self) -> dict[str, str]:
+                    return {"description": LOCAL_MARKET_DATA_DB_MARKER}
+
+            return _Result()
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://127.0.0.1/signalforge_market_data")
+    monkeypatch.setattr(market_data_cli.psycopg, "connect", lambda *_a, **_kw: _FakeConn())
+
+    original_open = Path.open
+
+    def fail_parquet_open(self: Path, *args: Any, **kwargs: Any):
+        if self == parquet_path:
+            pytest.fail("bars.parquet opened despite contradictory caller metadata")
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_parquet_open)
+
+    argv_map = {
+        "--store-dir": str(tmp_path),
+        "--dataset-id": key,
+        "--exchange": "DELTA_INDIA",
+        "--symbol": "BTCUSD",
+        "--instrument-kind": "PERPETUAL",
+        "--price-unit": "USD",
+        "--volume-unit": "CONTRACT_COUNT",
+        "--metadata-qualification-status": "UNQUALIFIED_HISTORICAL_METADATA",
+    }
+    argv_map[flag] = bad_value
+    argv = ["ingest", "--authentic"]
+    for k, v in argv_map.items():
+        argv.extend([k, v])
+    argv.extend(
+        [
+            "--window",
+            synthetic_authentic_source.bars[0].interval.start.isoformat(),
+            (synthetic_authentic_source.bars[0].interval.start + timedelta(minutes=2)).isoformat(),
+        ]
+    )
+
+    assert main(argv) == 1
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "FAILED",
+        "error_type": "MarketDataError",
+    }

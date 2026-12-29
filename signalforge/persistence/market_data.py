@@ -140,6 +140,36 @@ def _validate_window(
     return start, end
 
 
+def require_authentic_caller_metadata(
+    *,
+    exchange: str,
+    symbol: str,
+    instrument_kind: str,
+    metadata_qualification_status: str,
+    price_unit: str,
+    volume_unit: str,
+) -> None:
+    """Reject contradictory authentic caller metadata before opening any store or Parquet."""
+    if (
+        exchange != _AUTHENTIC_EXCHANGE
+        or symbol != _AUTHENTIC_SYMBOL
+        or instrument_kind != _AUTHENTIC_INSTRUMENT_KIND
+    ):
+        raise MarketDataError("Caller instrument metadata contradicts approved SF-088 source")
+    if metadata_qualification_status != "UNQUALIFIED_HISTORICAL_METADATA":
+        raise MarketDataError(
+            "Authentic ingestion requires UNQUALIFIED_HISTORICAL_METADATA status"
+        )
+    if price_unit.strip() != _AUTHENTIC_PRICE_UNIT:
+        raise MarketDataError(
+            f"Caller price_unit contradicts source-backed {_AUTHENTIC_PRICE_UNIT}"
+        )
+    if volume_unit.strip() != _AUTHENTIC_VOLUME_UNIT:
+        raise MarketDataError(
+            f"Caller volume_unit contradicts source-backed {_AUTHENTIC_VOLUME_UNIT}"
+        )
+
+
 def require_authentic_manifest(
     manifest: Mapping[str, object],
     *,
@@ -228,18 +258,16 @@ def _prepare_batch(
     elif classification == "AUTHENTIC":
         if window is None:
             raise MarketDataError("Authentic ingestion requires an explicit bounded window")
-        if metadata_qualification_status != "UNQUALIFIED_HISTORICAL_METADATA":
-            raise MarketDataError(
-                "Authentic ingestion requires UNQUALIFIED_HISTORICAL_METADATA status"
-            )
         if not price_unit.strip() or not volume_unit.strip():
             raise MarketDataError("Explicit price_unit and volume_unit are required")
-        if (
-            instrument.exchange != _AUTHENTIC_EXCHANGE
-            or instrument.symbol != _AUTHENTIC_SYMBOL
-            or instrument_kind != _AUTHENTIC_INSTRUMENT_KIND
-        ):
-            raise MarketDataError("Caller instrument metadata contradicts approved SF-088 source")
+        require_authentic_caller_metadata(
+            exchange=instrument.exchange,
+            symbol=instrument.symbol,
+            instrument_kind=instrument_kind,
+            metadata_qualification_status=metadata_qualification_status,
+            price_unit=price_unit,
+            volume_unit=volume_unit,
+        )
         require_authentic_manifest(
             stored_manifest, window=window, price_unit=price_unit, volume_unit=volume_unit
         )

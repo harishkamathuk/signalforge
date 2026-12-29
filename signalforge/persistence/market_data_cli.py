@@ -25,6 +25,7 @@ from signalforge.persistence.market_data import (
     prepare_authentic_batch,
     prepare_fictional_batch,
     publish,
+    require_authentic_caller_metadata,
     require_fictional_manifest,
     verify,
 )
@@ -157,7 +158,6 @@ def main(argv: list[str] | None = None) -> int:
         with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as conn:
             _require_database_marker(conn, authentic=authentic)
             if args.command == "ingest":
-                store = _open_store(args.store_dir, args.dataset_id)
                 window = tuple(args.window) if args.window else None
                 if authentic:
                     if window is None:
@@ -170,6 +170,14 @@ def main(argv: list[str] | None = None) -> int:
                         raise MarketDataError(
                             "Authentic ingest requires --metadata-qualification-status"
                         )
+                    require_authentic_caller_metadata(
+                        exchange=args.exchange,
+                        symbol=args.symbol,
+                        instrument_kind=args.instrument_kind,
+                        metadata_qualification_status=args.metadata_qualification_status,
+                        price_unit=args.price_unit,
+                        volume_unit=args.volume_unit,
+                    )
                     admitter = authentic_manifest_admitter(
                         window=window,
                         price_unit=args.price_unit,
@@ -177,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 else:
                     admitter = require_fictional_manifest
+                store = _open_store(args.store_dir, args.dataset_id)
                 with localcontext(_HASH_CONTEXT):
                     dataset, lineage = store.load_with_lineage(
                         DatasetId(args.dataset_id), admit_manifest=admitter
