@@ -50,7 +50,10 @@ from signalforge.research.historical_grid import HistoricalBarGrid
 STAGING_CONTRACT = "sf088-bounded-parquet-staging-v1"
 CANONICALISATION_VERSION = "sf088-bounded-staging-v1"
 UNQUALIFIED_STATUS = "UNQUALIFIED_HISTORICAL_METADATA"
+EXPECTED_PRICE_UNIT = "USD"
 EXPECTED_VOLUME_UNIT = "CONTRACT_COUNT"
+SF496_AUTHORISED_START = SF088_START
+SF496_AUTHORISED_END = datetime(2026, 7, 1, 0, 0, tzinfo=UTC)
 _ONE_MINUTE = timedelta(minutes=1)
 _FIVE_MINUTES = timedelta(minutes=5)
 
@@ -61,8 +64,11 @@ def _validate_bounds(start: datetime, end: datetime) -> tuple[datetime, datetime
     start_utc, end_utc = to_utc(start), to_utc(end)
     if any(instant.second or instant.microsecond for instant in (start_utc, end_utc)):
         raise ValueError("staging bounds must align to exact UTC minutes")
-    if not SF088_START <= start_utc < end_utc <= SF088_END:
-        raise ValueError("staging bounds must lie inside frozen SF-088 coverage")
+    if not SF496_AUTHORISED_START <= start_utc < end_utc <= SF496_AUTHORISED_END:
+        raise ValueError(
+            "staging bounds must lie inside owner-authorised warmup+IS window "
+            f"[{SF496_AUTHORISED_START.isoformat()}, {SF496_AUTHORISED_END.isoformat()})"
+        )
     if (end_utc - start_utc) % _FIVE_MINUTES != timedelta(0):
         raise ValueError("staging window length must be a multiple of 5 minutes")
     return start_utc, end_utc
@@ -117,6 +123,8 @@ def stage_sf088_bounded_parquet(
     volume_unit_clean = volume_unit.strip()
     if not price_unit_clean or not volume_unit_clean:
         raise ValueError("explicit non-empty price_unit and volume_unit are required")
+    if price_unit_clean != EXPECTED_PRICE_UNIT:
+        raise ValueError(f"SF-088 BTCUSD price_unit must be {EXPECTED_PRICE_UNIT}")
     if volume_unit_clean != EXPECTED_VOLUME_UNIT:
         raise ValueError(
             f"SF-088 BTCUSD volume is integer contract quantity; "
@@ -184,6 +192,11 @@ def stage_sf088_bounded_parquet(
         # Never open or parse chunks that lie completely outside [start_utc, end_utc).
         if chunk.end <= start_utc or chunk.start >= end_utc:
             continue
+        if chunk.end > SF496_AUTHORISED_END:
+            raise ValueError(
+                f"chunk {chunk.index} straddles authorised OOS boundary "
+                f"({chunk.end.isoformat()} > {SF496_AUTHORISED_END.isoformat()})"
+            )
         chunks_read += 1
         p1_prefix = root / "pass-1" / f"chunk-{chunk.index:06d}"
         capture, _ = _load_capture(

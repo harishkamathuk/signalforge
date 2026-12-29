@@ -33,7 +33,8 @@ def test_validate_bounds_accepts_warmup_plus_is_window() -> None:
     [
         (datetime(2025, 10, 30, 0, 0), datetime(2025, 10, 30, 0, 5, tzinfo=UTC)),
         (datetime(2025, 10, 29, 23, 55, tzinfo=UTC), datetime(2025, 10, 30, 0, 5, tzinfo=UTC)),
-        (datetime(2026, 10, 30, 0, 0, tzinfo=UTC), SF088_END),
+        (datetime(2025, 10, 30, 0, 0, tzinfo=UTC), datetime(2026, 7, 1, 0, 5, tzinfo=UTC)),
+        (datetime(2026, 7, 1, 0, 0, tzinfo=UTC), SF088_END),
         (datetime(2025, 10, 30, 0, 0, 30, tzinfo=UTC), datetime(2025, 10, 30, 0, 5, tzinfo=UTC)),
         (datetime(2025, 10, 30, 0, 0, tzinfo=UTC), datetime(2025, 10, 30, 0, 3, tzinfo=UTC)),
     ],

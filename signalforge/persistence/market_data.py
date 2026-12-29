@@ -52,6 +52,32 @@ _COLUMN_SQL = ", ".join(_COLUMNS)
 _HASH_CONTEXT = Context(prec=28, rounding=ROUND_HALF_EVEN)
 _HASH_CONTEXT.traps[Inexact] = True
 _MINUTE = timedelta(minutes=1)
+_AUTHENTIC_START_BOUND = datetime(2025, 10, 30, 0, 0, tzinfo=UTC)
+_AUTHENTIC_END_BOUND = datetime(2026, 7, 1, 0, 0, tzinfo=UTC)
+_AUTHENTIC_PROVIDER = "delta-india"
+_AUTHENTIC_ADAPTER = "sf088-evidence-only-offline-staging"
+_AUTHENTIC_INSTRUMENT_ID = "DELTA_INDIA:BTCUSD"
+_AUTHENTIC_RESOLVED_INSTRUMENT = "BTCUSD#27"
+_AUTHENTIC_EXCHANGE = "DELTA_INDIA"
+_AUTHENTIC_SYMBOL = "BTCUSD"
+_AUTHENTIC_INSTRUMENT_KIND = "PERPETUAL"
+_AUTHENTIC_PRICE_UNIT = "USD"
+_AUTHENTIC_VOLUME_UNIT = "CONTRACT_COUNT"
+_AUTHENTIC_REQUIRED_LIMITATIONS = frozenset(
+    {
+        "UNQUALIFIED_HISTORICAL_METADATA",
+        "RAW_DIAGNOSTIC",
+        "EXECUTION_VALID=FALSE",
+        "price_unit=USD",
+        "volume_unit=CONTRACT_COUNT",
+    }
+)
+_AUTHENTIC_REQUIRED_EVIDENCE = frozenset(
+    {
+        "staging_contract=sf088-bounded-parquet-staging-v1",
+        "two_pass_semantic_match=true",
+    }
+)
 
 
 class MarketDataError(ValueError):
@@ -118,38 +144,67 @@ def require_authentic_manifest(
     manifest: Mapping[str, object],
     *,
     window: tuple[datetime, datetime] | None = None,
+    price_unit: str | None = None,
+    volume_unit: str | None = None,
 ) -> None:
-    """Reject fixture or out-of-window metadata before a storage loader opens bars."""
-    provider = manifest.get("provider")
-    adapter = manifest.get("acquisition_adapter")
+    """Reject non-approved, mixed/OOS, or contradictory metadata before opening bars."""
     if (
-        not isinstance(provider, str)
-        or not provider.strip()
-        or provider == "fixture"
-        or not isinstance(adapter, str)
-        or not adapter.strip()
-        or adapter == "repository-fixture"
+        manifest.get("provider") != _AUTHENTIC_PROVIDER
+        or manifest.get("acquisition_adapter") != _AUTHENTIC_ADAPTER
+        or manifest.get("instrument_id") != _AUTHENTIC_INSTRUMENT_ID
+        or manifest.get("resolved_provider_instrument") != _AUTHENTIC_RESOLVED_INSTRUMENT
     ):
-        raise MarketDataError("Authentic ingestion requires non-fixture source provenance")
-    if window is not None:
-        req_start = manifest.get("requested_start")
-        req_end = manifest.get("requested_end")
-        if not isinstance(req_start, str) or not isinstance(req_end, str):
-            raise MarketDataError("Source manifest coverage bounds required")
-        _validate_window(
-            window,
-            datetime.fromisoformat(req_start).astimezone(UTC),
-            datetime.fromisoformat(req_end).astimezone(UTC),
+        raise MarketDataError("Authentic ingestion requires approved SF-088 source identity")
+    limitations = manifest.get("limitations")
+    if not isinstance(limitations, list) or not _AUTHENTIC_REQUIRED_LIMITATIONS.issubset(
+        set(limitations)
+    ):
+        raise MarketDataError("Authentic manifest missing required diagnostic/unit limitations")
+    evidence = manifest.get("acquisition_evidence")
+    if not isinstance(evidence, list) or not _AUTHENTIC_REQUIRED_EVIDENCE.issubset(set(evidence)):
+        raise MarketDataError("Authentic manifest missing required staging contract evidence")
+    if price_unit is not None and price_unit.strip() != _AUTHENTIC_PRICE_UNIT:
+        raise MarketDataError(
+            f"Caller price_unit contradicts source-backed {_AUTHENTIC_PRICE_UNIT}"
         )
+    if volume_unit is not None and volume_unit.strip() != _AUTHENTIC_VOLUME_UNIT:
+        raise MarketDataError(
+            f"Caller volume_unit contradicts source-backed {_AUTHENTIC_VOLUME_UNIT}"
+        )
+    req_start_raw = manifest.get("requested_start")
+    req_end_raw = manifest.get("requested_end")
+    if not isinstance(req_start_raw, str) or not isinstance(req_end_raw, str):
+        raise MarketDataError("Source manifest coverage bounds required")
+    req_start = datetime.fromisoformat(req_start_raw).astimezone(UTC)
+    req_end = datetime.fromisoformat(req_end_raw).astimezone(UTC)
+    if not _AUTHENTIC_START_BOUND <= req_start < req_end <= _AUTHENTIC_END_BOUND:
+        raise MarketDataError(
+            "Authentic Parquet container exceeds authorised warmup+IS boundary (mixed/OOS rejected)"
+        )
+    for key in ("returned_start", "returned_end"):
+        raw = manifest.get(key)
+        if isinstance(raw, str):
+            bound = datetime.fromisoformat(raw).astimezone(UTC)
+            if not _AUTHENTIC_START_BOUND <= bound <= _AUTHENTIC_END_BOUND:
+                raise MarketDataError(
+                    "Authentic Parquet returned bounds exceed authorised warmup+IS boundary"
+                )
+    if window is not None:
+        _validate_window(window, req_start, req_end)
 
 
 def authentic_manifest_admitter(
-    *, window: tuple[datetime, datetime]
+    *,
+    window: tuple[datetime, datetime],
+    price_unit: str | None = None,
+    volume_unit: str | None = None,
 ) -> Callable[[Mapping[str, object]], None]:
     """Build a pre-payload manifest admitter enforcing authentic provenance and window."""
 
     def _admit(manifest: Mapping[str, object]) -> None:
-        require_authentic_manifest(manifest, window=window)
+        require_authentic_manifest(
+            manifest, window=window, price_unit=price_unit, volume_unit=volume_unit
+        )
 
     return _admit
 
@@ -179,7 +234,15 @@ def _prepare_batch(
             )
         if not price_unit.strip() or not volume_unit.strip():
             raise MarketDataError("Explicit price_unit and volume_unit are required")
-        require_authentic_manifest(stored_manifest, window=window)
+        if (
+            instrument.exchange != _AUTHENTIC_EXCHANGE
+            or instrument.symbol != _AUTHENTIC_SYMBOL
+            or instrument_kind != _AUTHENTIC_INSTRUMENT_KIND
+        ):
+            raise MarketDataError("Caller instrument metadata contradicts approved SF-088 source")
+        require_authentic_manifest(
+            stored_manifest, window=window, price_unit=price_unit, volume_unit=volume_unit
+        )
     else:
         raise MarketDataError("Unsupported dataset classification")
     if manifest.instrument_id != instrument.instrument_id or manifest.interval_minutes != 1:
@@ -382,7 +445,12 @@ def _read_bars(conn: Connection, parent: dict[str, Any]) -> Iterator[HistoricalB
             )
 
 
-def verify(conn: Connection, key: str) -> tuple[dict[str, Any], tuple[HistoricalBar, ...]]:
+def verify(
+    conn: Connection,
+    key: str,
+    *,
+    expected_classification: str | None = None,
+) -> tuple[dict[str, Any], tuple[HistoricalBar, ...]]:
     """Verify stored metadata and all ordered rows inside a transaction."""
     parent = conn.execute("SELECT * FROM market_datasets WHERE storage_key=%s", (key,)).fetchone()
     if parent is None:
@@ -391,6 +459,8 @@ def verify(conn: Connection, key: str) -> tuple[dict[str, Any], tuple[Historical
     if classification not in {"FICTIONAL", "AUTHENTIC"} or parent["execution_valid"]:
         scope = "fictional" if classification != "AUTHENTIC" else "authentic"
         raise MarketDataError(f"Dataset missing or outside {scope} scope")
+    if expected_classification is not None and classification != expected_classification:
+        raise MarketDataError("Dataset classification does not match expected mode")
     parent.pop("ingested_at")
     for name in ("coverage_start", "coverage_end"):
         parent[name] = parent[name].astimezone(UTC)

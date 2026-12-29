@@ -111,7 +111,11 @@ def _publish_reconciled(
                         is None
                     ):
                         return "NOT_COMMITTED_RETRY"
-                    parent, bars = verify(fresh, key)
+                    parent, bars = verify(
+                        fresh,
+                        key,
+                        expected_classification="AUTHENTIC" if authentic else "FICTIONAL",
+                    )
                     if parent != batch.parent or bars != batch.bars:
                         raise MarketDataError("Reconciled dataset conflict")
                 return "INGESTED_RECONCILED"
@@ -166,7 +170,11 @@ def main(argv: list[str] | None = None) -> int:
                         raise MarketDataError(
                             "Authentic ingest requires --metadata-qualification-status"
                         )
-                    admitter = authentic_manifest_admitter(window=window)
+                    admitter = authentic_manifest_admitter(
+                        window=window,
+                        price_unit=args.price_unit,
+                        volume_unit=args.volume_unit,
+                    )
                 else:
                     admitter = require_fictional_manifest
                 with localcontext(_HASH_CONTEXT):
@@ -205,11 +213,11 @@ def main(argv: list[str] | None = None) -> int:
                     "storage_key": batch.parent["storage_key"],
                 }
             elif args.command == "verify":
-                with conn.transaction():
-                    parent, _ = verify(conn, args.storage_key)
                 expected_class = "AUTHENTIC" if authentic else "FICTIONAL"
-                if parent["classification"] != expected_class:
-                    raise MarketDataError("Dataset classification does not match CLI mode")
+                with conn.transaction():
+                    parent, _ = verify(
+                        conn, args.storage_key, expected_classification=expected_class
+                    )
                 output = {
                     "status": "VERIFIED",
                     "storage_key": args.storage_key,
