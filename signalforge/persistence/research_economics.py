@@ -22,6 +22,7 @@ from signalforge.persistence.research_models import (
     qualifications,
     studies,
 )
+from signalforge.persistence.research_provenance import parse_provenance
 
 ECONOMICS_SCHEMA = "sf-research-economics-v1"
 V3_REPORT_SCHEMA = "sf308-private-owner-is-gross-r-v3"
@@ -239,11 +240,13 @@ class ValidatedEconomicsLane:
 class ValidatedEconomicsBundle:
     """Validated report-level + 4-lane SF-308 V3 IS economics bundle."""
 
+    source_study_id: str
     classification: str
     report_schema: str
     report_sha256: str
     receipt_sha256: str
     execution_valid: bool
+    t09b_status: str
     certainty: str
     window_scope: str
     oos_status: str
@@ -262,6 +265,7 @@ def _compute_bundle_sha256(
     report_schema: str,
     report_sha256: str,
     receipt_sha256: str,
+    t09b_status: str,
     economic_basis: str,
     four_set_classification: Mapping[str, Any],
     assumption_sensitivity: Mapping[str, Any],
@@ -277,6 +281,7 @@ def _compute_bundle_sha256(
                 "report_sha256": report_sha256,
                 "receipt_sha256": receipt_sha256,
                 "execution_valid": False,
+                "t09b_status": t09b_status,
                 "certainty": "SCENARIO_CONDITIONED",
                 "window_scope": "IS_ONLY",
                 "oos_status": "SEALED",
@@ -314,10 +319,13 @@ def parse_v3_economics_bundle(
 
     if raw.get("schema") != V3_REPORT_SCHEMA:
         raise ValueError(f"Unsupported V3 economics schema: {raw.get('schema')!r}")
+    source_study_id = _require_non_empty_str(raw.get("study_id"), "study_id")
     if raw.get("oos") != "SEALED":
         raise ValueError("V3 economics report must declare oos == 'SEALED'")
     if raw.get("execution_valid") is not False:
         raise ValueError("V3 economics report must declare execution_valid == False")
+    if raw.get("t09b") != "UNPROVEN_NOT_PASS":
+        raise ValueError("V3 economics report must declare t09b == 'UNPROVEN_NOT_PASS'")
     if raw.get("certainty") != "SCENARIO_CONDITIONED":
         raise ValueError("V3 economics report must declare certainty == 'SCENARIO_CONDITIONED'")
     if (
@@ -449,6 +457,7 @@ def parse_v3_economics_bundle(
         report_schema=V3_REPORT_SCHEMA,
         report_sha256=actual_hash,
         receipt_sha256=receipt_hash,
+        t09b_status="UNPROVEN_NOT_PASS",
         economic_basis=economic_basis,
         four_set_classification=four_set_classification,
         assumption_sensitivity=assumption_sensitivity,
@@ -457,11 +466,13 @@ def parse_v3_economics_bundle(
         lane_digests=lane_digests,
     )
     return ValidatedEconomicsBundle(
+        source_study_id=source_study_id,
         classification=classification,
         report_schema=V3_REPORT_SCHEMA,
         report_sha256=actual_hash,
         receipt_sha256=receipt_hash,
         execution_valid=False,
+        t09b_status="UNPROVEN_NOT_PASS",
         certainty="SCENARIO_CONDITIONED",
         window_scope="IS_ONLY",
         oos_status="SEALED",
@@ -475,6 +486,39 @@ def parse_v3_economics_bundle(
     )
 
 
+def _verify_bundle_study_binding(
+    *,
+    study_id: str,
+    classification: str,
+    raw_provenance: str | None,
+    provenance_sha256: str | None,
+    bundle: ValidatedEconomicsBundle,
+) -> None:
+    """Bind source V3 report identity strictly to the destination study (REV-01)."""
+    if classification == "FICTIONAL":
+        if bundle.source_study_id != study_id:
+            raise ValueError(
+                "V3 report study_id does not match destination fictional study_id"
+            )
+        return
+
+    if raw_provenance is None or provenance_sha256 is None:
+        raise ValueError("Authentic destination study is missing canonical provenance")
+    study_prov = parse_provenance(raw_provenance, provenance_sha256)
+    report_prov = bundle.provenance
+    strategy = report_prov.get("strategy")
+    if (
+        not isinstance(strategy, Mapping)
+        or strategy.get("id") != study_prov.strategy_id
+        or strategy.get("version") != study_prov.strategy_version
+        or report_prov.get("source_dataset_sha256") != study_prov.source_content_hash
+        or report_prov.get("source_audit_sha256") != study_prov.original_audit_sha256
+        or report_prov.get("matrix_sha256") != study_prov.matrix_sha256
+        or report_prov.get("execution_revision") != study_prov.producer_revision
+    ):
+        raise ValueError("V3 report provenance does not match destination authentic study identity")
+
+
 def import_v3_economics(
     connection: Connection,
     study_id: str,
@@ -486,6 +530,8 @@ def import_v3_economics(
         sa.select(
             studies.c.study_id,
             studies.c.classification,
+            studies.c.provenance,
+            studies.c.provenance_sha256,
             qualifications.c.valid,
         )
         .select_from(
@@ -505,6 +551,13 @@ def import_v3_economics(
             f"Bundle classification {bundle.classification!r} does not match "
             f"study classification {study_row.classification!r}"
         )
+    _verify_bundle_study_binding(
+        study_id=study_id,
+        classification=study_row.classification,
+        raw_provenance=study_row.provenance,
+        provenance_sha256=study_row.provenance_sha256,
+        bundle=bundle,
+    )
 
     existing = connection.execute(
         sa.select(economics_reports.c.payload_sha256).where(
@@ -535,6 +588,7 @@ def import_v3_economics(
             report_sha256=bundle.report_sha256,
             receipt_sha256=bundle.receipt_sha256,
             execution_valid=bundle.execution_valid,
+            t09b_status=bundle.t09b_status,
             certainty=bundle.certainty,
             window_scope=bundle.window_scope,
             oos_status=bundle.oos_status,
@@ -629,6 +683,7 @@ def read_study_economics(
         report_row.classification != expected_classification
         or report_row.report_schema != V3_REPORT_SCHEMA
         or report_row.execution_valid is not False
+        or report_row.t09b_status != "UNPROVEN_NOT_PASS"
         or report_row.certainty != "SCENARIO_CONDITIONED"
         or report_row.window_scope != "IS_ONLY"
         or report_row.oos_status != "SEALED"
@@ -690,6 +745,7 @@ def read_study_economics(
         report_schema=report_row.report_schema,
         report_sha256=report_row.report_sha256,
         receipt_sha256=report_row.receipt_sha256,
+        t09b_status=report_row.t09b_status,
         economic_basis=report_row.economic_basis,
         four_set_classification=report_row.four_set_classification,
         assumption_sensitivity=report_row.assumption_sensitivity,
@@ -704,6 +760,7 @@ def read_study_economics(
         "schema": ECONOMICS_SCHEMA,
         "status": "AVAILABLE",
         "execution_valid": False,
+        "t09b": report_row.t09b_status,
         "certainty": "SCENARIO_CONDITIONED",
         "window_scope": "IS_ONLY",
         "oos": "SEALED",

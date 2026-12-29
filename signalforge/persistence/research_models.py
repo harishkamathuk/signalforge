@@ -206,6 +206,7 @@ economics_reports = sa.Table(
     sa.Column("report_sha256", sa.CHAR(64), nullable=False),
     sa.Column("receipt_sha256", sa.CHAR(64), nullable=False),
     sa.Column("execution_valid", sa.Boolean, nullable=False),
+    sa.Column("t09b_status", sa.String(32), nullable=False),
     sa.Column("certainty", sa.String(32), nullable=False),
     sa.Column("window_scope", sa.String(16), nullable=False),
     sa.Column("oos_status", sa.String(16), nullable=False),
@@ -231,6 +232,7 @@ economics_reports = sa.Table(
     ),
     sa.CheckConstraint(
         "execution_valid IS FALSE AND "
+        "t09b_status = 'UNPROVEN_NOT_PASS' AND "
         "certainty = 'SCENARIO_CONDITIONED' AND "
         "window_scope = 'IS_ONLY' AND "
         "oos_status = 'SEALED' AND "

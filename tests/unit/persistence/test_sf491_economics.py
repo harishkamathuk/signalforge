@@ -18,7 +18,7 @@ from signalforge.persistence.research_economics import (
 )
 
 
-def make_fictional_v3_report() -> dict[str, Any]:
+def make_fictional_v3_report(study_id: str = "fictional-sf491-study") -> dict[str, Any]:
     """Build a canonical fictional sf308-private-owner-is-gross-r-v3 report."""
     lanes: dict[str, Any] = {}
     for idx, (policy, profile) in enumerate(sorted(LANES)):
@@ -82,7 +82,7 @@ def make_fictional_v3_report() -> dict[str, Any]:
             "basis": "INDEPENDENT_OBSERVATIONAL_REFERENCE_NOT_SCENARIO_EXECUTION",
             "execution_eligibility_proven": False,
         },
-        "study_id": "fictional-sf491-study",
+        "study_id": study_id,
         "attempt_id": "attempt-1",
         "is_start_inclusive": "2025-10-31T00:00:00Z",
         "is_end_exclusive": "2026-07-01T00:00:00Z",
@@ -131,6 +131,7 @@ def test_parse_v3_economics_bundle_preserves_14_fields_and_3_explicit_absent_mar
     assert bundle.report_sha256 == digest
     assert bundle.receipt_sha256 == receipt_hash
     assert bundle.execution_valid is False
+    assert bundle.t09b_status == "UNPROVEN_NOT_PASS"
     assert bundle.window_scope == "IS_ONLY"
     assert bundle.oos_status == "SEALED"
     assert bundle.absent_fields == ABSENT_V3_FIELDS
@@ -228,6 +229,29 @@ def test_parse_v3_economics_bundle_rejects_tamper_floats_and_scientific_violatio
         parse_v3_economics_bundle(
             k_raw,
             expected_report_sha256=k_digest,
+            receipt_sha256=receipt_hash,
+            classification="FICTIONAL",
+        )
+
+    # 8. Missing or altered t09b scientific status rejected (REV-04).
+    missing_t09b = copy.deepcopy(base)
+    del missing_t09b["t09b"]
+    mt_raw, mt_digest = _encode(missing_t09b)
+    with pytest.raises(ValueError, match="t09b == 'UNPROVEN_NOT_PASS'"):
+        parse_v3_economics_bundle(
+            mt_raw,
+            expected_report_sha256=mt_digest,
+            receipt_sha256=receipt_hash,
+            classification="FICTIONAL",
+        )
+
+    altered_t09b = copy.deepcopy(base)
+    altered_t09b["t09b"] = "PASS"
+    at_raw, at_digest = _encode(altered_t09b)
+    with pytest.raises(ValueError, match="t09b == 'UNPROVEN_NOT_PASS'"):
+        parse_v3_economics_bundle(
+            at_raw,
+            expected_report_sha256=at_digest,
             receipt_sha256=receipt_hash,
             classification="FICTIONAL",
         )

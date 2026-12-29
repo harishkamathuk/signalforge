@@ -25,10 +25,7 @@ from signalforge.explorer.inventory_projection import CATEGORIES
 from signalforge.explorer.scope import LANES, utc
 from signalforge.persistence.research_chart import SCHEMA as CHART_SCHEMA
 from signalforge.persistence.research_chart import read_chart
-from signalforge.persistence.research_economics import (
-    economics_payload_digest,
-    read_study_economics,
-)
+from signalforge.persistence.research_economics import read_study_economics
 from signalforge.persistence.research_inventory import (
     Projection,
     _decision_lanes_sql,
@@ -314,6 +311,7 @@ class ResearchAPI:
                     "schema": SCHEMA, "data_mode": self.mode, "execution_valid": False,
                     "certainty": "SCENARIO_CONDITIONED", "window": "IS",
                 }
+                economics_payload: dict[str, object] | None = None
                 economics_digest: str | None = None
                 if route == "/v1/status":
                     body: dict[str, object] = {
@@ -374,7 +372,10 @@ class ResearchAPI:
                 ):
                     raise AdapterUnavailable()
                 if route == prefix + "/economics":
-                    if economics_payload_digest(connection, self.study_id) != economics_digest:
+                    fresh_econ, fresh_digest = read_study_economics(
+                        connection, self.study_id, expected_classification=self.mode,
+                    )
+                    if fresh_digest != economics_digest or fresh_econ != economics_payload:
                         raise AdapterUnavailable()
             if authentic:
                 assert self.store is not None and self.case is not None

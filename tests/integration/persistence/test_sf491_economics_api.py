@@ -16,6 +16,7 @@ from alembic.config import Config
 from sqlalchemy.engine import Engine, make_url
 
 from alembic import command
+from signalforge.explorer import research_api as api_mod
 from signalforge.explorer.contracts import IS_END, IS_START
 from signalforge.explorer.research_api import ResearchAPI
 from signalforge.explorer.scope import LANES
@@ -27,10 +28,12 @@ from signalforge.persistence.research_economics import (
     import_v3_economics,
     import_v3_economics_files,
     parse_v3_economics_bundle,
+    read_study_economics,
 )
 from signalforge.persistence.research_inventory import (
     Projection,
     _inventory,
+    _publish_projection,
     import_fictional_projection,
     invalidate_qualification,
 )
@@ -42,6 +45,7 @@ from signalforge.persistence.research_models import (
     qualifications,
     studies,
 )
+from signalforge.persistence.research_provenance import StudyProvenance
 from tests.unit.persistence.test_sf491_economics import make_fictional_v3_report
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -100,15 +104,41 @@ def _cleanup_study(engine: Engine, study_id: str, qualification_id: str) -> None
         )
 
 
-def test_sf491_alembic_0015_downgrade_and_upgrade_round_trip() -> None:
+def test_sf491_alembic_0015_downgrade_guard_and_round_trip(tmp_path: Path) -> None:
     engine = _disposable_engine()
+    study_id = secrets.token_hex(32)
+    qualification_id = secrets.token_hex(32)
+    rows, _ = _sample_projection()
+    cfg = Config(str(ROOT / "alembic.ini"))
     try:
-        cfg = Config(str(ROOT / "alembic.ini"))
         command.upgrade(cfg, "head")
         tables_head = set(sa.inspect(engine).get_table_names())
         assert "research_study_economics_reports" in tables_head
         assert "research_study_economics_lanes" in tables_head
 
+        # Populated economics tables must refuse downgrade (REV-05).
+        import_fictional_projection(engine, study_id, qualification_id, rows)
+        report = make_fictional_v3_report(study_id=study_id)
+        report_bytes = json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        report_path = tmp_path / "r.json"
+        receipt_path = tmp_path / "rc.json"
+        report_path.write_bytes(report_bytes)
+        receipt_path.write_text(
+            json.dumps({"report_sha256": hashlib.sha256(report_bytes).hexdigest()}),
+            encoding="utf-8",
+        )
+        import_v3_economics_files(
+            engine,
+            study_id=study_id,
+            report_path=report_path,
+            receipt_path=receipt_path,
+            classification="FICTIONAL",
+        )
+        with pytest.raises(RuntimeError, match="Research economics evidence exists"):
+            command.downgrade(cfg, "20261228_0014")
+
+        # Empty tables downgrade and upgrade cleanly.
+        _cleanup_study(engine, study_id, qualification_id)
         command.downgrade(cfg, "20261228_0014")
         tables_prev = set(sa.inspect(engine).get_table_names())
         assert "research_study_economics_reports" not in tables_prev
@@ -119,17 +149,24 @@ def test_sf491_alembic_0015_downgrade_and_upgrade_round_trip() -> None:
         assert "research_study_economics_reports" in tables_restored
         assert "research_study_economics_lanes" in tables_restored
     finally:
+        command.upgrade(cfg, "head")
+        _cleanup_study(engine, study_id, qualification_id)
         engine.dispose()
 
 
-def test_sf491_economics_import_api_fidelity_revocation_and_tamper(tmp_path: Path) -> None:
+def test_sf491_economics_import_api_fidelity_binding_revocation_and_concurrent_tamper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     engine = _disposable_engine()
     study_id = secrets.token_hex(32)
+    other_study_id = secrets.token_hex(32)
     qualification_id = secrets.token_hex(32)
+    other_qualification_id = secrets.token_hex(32)
     rows, keys = _sample_projection()
 
     try:
         import_fictional_projection(engine, study_id, qualification_id, rows)
+        import_fictional_projection(engine, other_study_id, other_qualification_id, rows)
         api = ResearchAPI(engine, "sf491-study", fictional_id=study_id)
 
         # 1. Before economics import: truthful UNAVAILABLE / NOT_PERSISTED; inventory unchanged.
@@ -142,8 +179,21 @@ def test_sf491_economics_import_api_fidelity_revocation_and_tamper(tmp_path: Pat
         assert inv_status == 200
         assert json.loads(inv_body)["inventory"] == _inventory(rows, len(keys))
 
-        # 2. Import via report + receipt files on disk (exact Trusted LOCAL import path).
-        report = make_fictional_v3_report()
+        # 2. REV-01: Report bound to other_study_id must fail closed when attached to study_id.
+        wrong_report = make_fictional_v3_report(study_id=other_study_id)
+        wrong_bytes = json.dumps(wrong_report, sort_keys=True, separators=(",", ":")).encode()
+        wrong_bundle = parse_v3_economics_bundle(
+            wrong_bytes,
+            expected_report_sha256=hashlib.sha256(wrong_bytes).hexdigest(),
+            receipt_sha256="a" * 64,
+            classification="FICTIONAL",
+        )
+        with pytest.raises(ValueError, match="does not match destination fictional study_id"):
+            with engine.begin() as conn:
+                import_v3_economics(conn, study_id, wrong_bundle)
+
+        # 3. Import matching report via report + receipt files on disk.
+        report = make_fictional_v3_report(study_id=study_id)
         report_bytes = json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
         report_sha = hashlib.sha256(report_bytes).hexdigest()
         report_path = tmp_path / "v3_report.json"
@@ -158,7 +208,6 @@ def test_sf491_economics_import_api_fidelity_revocation_and_tamper(tmp_path: Pat
             receipt_path=receipt_path,
             classification="FICTIONAL",
         )
-        # Idempotent re-import of identical bundle succeeds with identical digest.
         digest2 = import_v3_economics_files(
             engine,
             study_id=study_id,
@@ -168,7 +217,7 @@ def test_sf491_economics_import_api_fidelity_revocation_and_tamper(tmp_path: Pat
         )
         assert digest2 == digest1
 
-        # 3. Conflicting payload on same study_id fails closed.
+        # 4. Conflicting payload on same study_id fails closed.
         mutated = copy.deepcopy(report)
         next(iter(mutated["scenario_sets"].values()))["gross_modeled_r_total"] = "99.99"
         mut_bytes = json.dumps(mutated, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -182,13 +231,14 @@ def test_sf491_economics_import_api_fidelity_revocation_and_tamper(tmp_path: Pat
             with engine.begin() as conn:
                 import_v3_economics(conn, study_id, mut_bundle)
 
-        # 4. API serves exact 14 present fields, 3 explicit absent markers, withheld per-trade R.
+        # 5. API serves exact 14 present fields, t09b, 3 explicit absent markers, withheld R.
         status, body = api.request("/v1/studies/sf491-study/economics")
         assert status == 200
         econ = json.loads(body)["economics"]
         assert econ["schema"] == ECONOMICS_SCHEMA
         assert econ["status"] == "AVAILABLE"
         assert econ["execution_valid"] is False
+        assert econ["t09b"] == "UNPROVEN_NOT_PASS"
         assert econ["certainty"] == "SCENARIO_CONDITIONED"
         assert econ["window_scope"] == "IS_ONLY"
         assert econ["oos"] == "SEALED"
@@ -199,26 +249,38 @@ def test_sf491_economics_import_api_fidelity_revocation_and_tamper(tmp_path: Pat
             for absent_name in ABSENT_V3_FIELDS:
                 assert lane[absent_name] == ABSENT_FROM_V3_MARKER
 
-        # Query parameters rejected with 400 INVALID_QUERY.
-        q_status, _ = api.request("/v1/studies/sf491-study/economics?foo=1")
-        assert q_status == 400
+        assert api.request("/v1/studies/sf491-study/economics?foo=1")[0] == 400
 
-        # 5. Live DB tamper on a lane row fails closed with 503 EVIDENCE_UNAVAILABLE.
-        with engine.begin() as conn:
-            conn.execute(
-                sa.update(economics_lanes)
-                .where(
-                    economics_lanes.c.study_id == study_id,
-                    economics_lanes.c.policy == "BTC_OHLC_PATH_V1",
-                    economics_lanes.c.profile == "REFERENCE_RAW",
-                )
-                .values(gross_modeled_r_total_text="999.00")
-            )
-        tamper_status, tamper_body = api.request("/v1/studies/sf491-study/economics")
-        assert tamper_status == 503
-        assert json.loads(tamper_body)["code"] == "EVIDENCE_UNAVAILABLE"
+        # 6. REV-02: Concurrent lane mutation between Transaction 1 and Transaction 2
+        # (report payload_sha256 untouched) must fail closed with 503.
+        calls = 0
+        orig_read = read_study_economics
 
-        # Restore lane value and verify live qualification revocation also returns 503.
+        def mutate_after_tx1(conn, sid, *, expected_classification):
+            nonlocal calls
+            calls += 1
+            res = orig_read(conn, sid, expected_classification=expected_classification)
+            if calls == 1:
+                with engine.begin() as attacker:
+                    attacker.execute(
+                        sa.update(economics_lanes)
+                        .where(
+                            economics_lanes.c.study_id == study_id,
+                            economics_lanes.c.policy == "BTC_OHLC_PATH_V1",
+                            economics_lanes.c.profile == "REFERENCE_RAW",
+                        )
+                        .values(gross_modeled_r_total_text="999.00")
+                    )
+            return res
+
+        monkeypatch.setattr(api_mod, "read_study_economics", mutate_after_tx1)
+        conc_status, conc_body = api.request("/v1/studies/sf491-study/economics")
+        assert calls == 2
+        assert conc_status == 503
+        assert json.loads(conc_body)["code"] == "EVIDENCE_UNAVAILABLE"
+        monkeypatch.setattr(api_mod, "read_study_economics", orig_read)
+
+        # Restore lane value and verify live qualification revocation returns 503.
         with engine.begin() as conn:
             conn.execute(
                 sa.update(economics_lanes)
@@ -231,10 +293,89 @@ def test_sf491_economics_import_api_fidelity_revocation_and_tamper(tmp_path: Pat
             )
         assert api.request("/v1/studies/sf491-study/economics")[0] == 200
 
-        invalidate_qualification(engine, qualification_id)
+        with engine.begin() as conn:
+            invalidate_qualification(conn, qualification_id)
         revoked_status, revoked_body = api.request("/v1/studies/sf491-study/economics")
         assert revoked_status == 503
         assert json.loads(revoked_body)["code"] == "EVIDENCE_UNAVAILABLE"
     finally:
         _cleanup_study(engine, study_id, qualification_id)
+        _cleanup_study(engine, other_study_id, other_qualification_id)
+        engine.dispose()
+
+
+def test_sf491_authentic_study_rejects_mismatched_provenance_pins() -> None:
+    """REV-01: Authentic study import rejects V3 report whose provenance pins differ."""
+    engine = _disposable_engine()
+    rows, _ = _sample_projection()
+    provenance = StudyProvenance.model_validate(
+        {
+            "qualification_id": secrets.token_hex(32),
+            "dataset_id": "sf491-auth-binding-test",
+            "status_authority_sha256": "5" * 64,
+            "source_content_hash": "c" * 64,
+            "source_diagnostic_id": "d" * 64,
+            "original_audit_sha256": "e" * 64,
+            "matrix_sha256": "f" * 64,
+            "strategy_id": "btc_momentum_baseline_v0",
+            "strategy_version": "0.1.0-experimental",
+            "config_hash": "a" * 64,
+            "engine_calculation_version": "engine-v1",
+            "producer_revision": "1" * 40,
+            "verifier_revision": "1" * 40,
+            "is_start": IS_START.isoformat(),
+            "is_end": IS_END.isoformat(),
+            "lanes": [
+                {
+                    "path": path,
+                    "profile": profile,
+                    "run_id": f"{index:064x}",
+                    "result_sha256": "2" * 64,
+                    "oracle_sha256": "3" * 64,
+                    "custody_sha256": "4" * 64,
+                }
+                for index, (path, profile) in enumerate(sorted(LANES))
+            ],
+        }
+    )
+    sid, qid = provenance.study_id(), provenance.qualification_id
+    try:
+        with engine.begin() as conn:
+            assert _publish_projection(conn, sid, qid, rows, provenance)
+
+        # Mismatched matrix_sha256 must fail closed.
+        bad_report = make_fictional_v3_report(study_id="sf308-auth-study")
+        bad_report["provenance"] = {
+            "strategy": {"id": "btc_momentum_baseline_v0", "version": "0.1.0-experimental"},
+            "source_dataset_sha256": "c" * 64,
+            "source_audit_sha256": "e" * 64,
+            "matrix_sha256": "0" * 64,  # mismatch!
+            "execution_revision": "1" * 40,
+        }
+        bad_bytes = json.dumps(bad_report, sort_keys=True, separators=(",", ":")).encode()
+        bad_bundle = parse_v3_economics_bundle(
+            bad_bytes,
+            expected_report_sha256=hashlib.sha256(bad_bytes).hexdigest(),
+            receipt_sha256="9" * 64,
+            classification="AUTHENTIC",
+        )
+        with pytest.raises(ValueError, match="does not match destination authentic study"):
+            with engine.begin() as conn:
+                import_v3_economics(conn, sid, bad_bundle)
+
+        # Matching provenance pins succeed cleanly.
+        good_report = copy.deepcopy(bad_report)
+        good_report["provenance"]["matrix_sha256"] = "f" * 64
+        good_bytes = json.dumps(good_report, sort_keys=True, separators=(",", ":")).encode()
+        good_bundle = parse_v3_economics_bundle(
+            good_bytes,
+            expected_report_sha256=hashlib.sha256(good_bytes).hexdigest(),
+            receipt_sha256="9" * 64,
+            classification="AUTHENTIC",
+        )
+        with engine.begin() as conn:
+            digest = import_v3_economics(conn, sid, good_bundle)
+        assert digest == good_bundle.payload_sha256
+    finally:
+        _cleanup_study(engine, sid, qid)
         engine.dispose()

@@ -34,6 +34,7 @@ def upgrade() -> None:
         sa.Column("report_sha256", sa.CHAR(64), nullable=False),
         sa.Column("receipt_sha256", sa.CHAR(64), nullable=False),
         sa.Column("execution_valid", sa.Boolean, nullable=False),
+        sa.Column("t09b_status", sa.String(32), nullable=False),
         sa.Column("certainty", sa.String(32), nullable=False),
         sa.Column("window_scope", sa.String(16), nullable=False),
         sa.Column("oos_status", sa.String(16), nullable=False),
@@ -59,6 +60,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "execution_valid IS FALSE AND "
+            "t09b_status = 'UNPROVEN_NOT_PASS' AND "
             "certainty = 'SCENARIO_CONDITIONED' AND "
             "window_scope = 'IS_ONLY' AND "
             "oos_status = 'SEALED' AND "
@@ -120,6 +122,26 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop additive SF-491 IS economics tables only."""
+    """Refuse downgrade if any retained SF-491 economics evidence exists (REV-05)."""
+    connection = op.get_bind()
+    if connection.get_isolation_level() != "READ COMMITTED":
+        raise RuntimeError("Research economics downgrade requires READ COMMITTED isolation")
+    # Lock referenced research parent tables before child economics tables, matching
+    # 20261216_0013_research_chart.py so FK drops never deadlock concurrent publishers.
+    connection.execute(
+        sa.text(
+            "LOCK TABLE research_qualifications, research_studies, "
+            "research_decisions, research_outcomes IN ACCESS EXCLUSIVE MODE"
+        )
+    )
+    connection.execute(
+        sa.text(
+            "LOCK TABLE research_study_economics_reports, research_study_economics_lanes "
+            "IN ACCESS EXCLUSIVE MODE"
+        )
+    )
+    for table in ("research_study_economics_reports", "research_study_economics_lanes"):
+        if connection.scalar(sa.text(f"SELECT EXISTS (SELECT 1 FROM {table})")):
+            raise RuntimeError("Research economics evidence exists; explicit retirement required")
     op.drop_table("research_study_economics_lanes")
     op.drop_table("research_study_economics_reports")
