@@ -117,7 +117,8 @@ def test_sf491_alembic_0015_downgrade_guard_and_round_trip(tmp_path: Path) -> No
         assert "research_study_economics_lanes" in tables_head
 
         # Populated economics tables must refuse downgrade (REV-05).
-        import_fictional_projection(engine, study_id, qualification_id, rows)
+        with engine.begin() as conn:
+            import_fictional_projection(conn, study_id, qualification_id, rows)
         report = make_fictional_v3_report(study_id=study_id)
         report_bytes = json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
         report_path = tmp_path / "r.json"
@@ -165,8 +166,9 @@ def test_sf491_economics_import_api_fidelity_binding_revocation_and_concurrent_t
     rows, keys = _sample_projection()
 
     try:
-        import_fictional_projection(engine, study_id, qualification_id, rows)
-        import_fictional_projection(engine, other_study_id, other_qualification_id, rows)
+        with engine.begin() as conn:
+            import_fictional_projection(conn, study_id, qualification_id, rows)
+            import_fictional_projection(conn, other_study_id, other_qualification_id, rows)
         api = ResearchAPI(engine, "sf491-study", fictional_id=study_id)
 
         # 1. Before economics import: truthful UNAVAILABLE / NOT_PERSISTED; inventory unchanged.
