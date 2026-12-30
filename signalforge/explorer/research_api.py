@@ -25,6 +25,7 @@ from signalforge.explorer.inventory_projection import CATEGORIES
 from signalforge.explorer.scope import LANES, utc
 from signalforge.persistence.research_chart import SCHEMA as CHART_SCHEMA
 from signalforge.persistence.research_chart import read_chart
+from signalforge.persistence.research_economics import read_study_economics
 from signalforge.persistence.research_inventory import (
     Projection,
     _decision_lanes_sql,
@@ -254,7 +255,7 @@ class ResearchAPI:
             raise InvalidQuery()
         prefix = "/v1/studies/" + self.alias
         route = parsed.path
-        if route in ("/v1/status", "/v1/studies", prefix + "/inventory"):
+        if route in ("/v1/status", "/v1/studies", prefix + "/inventory", prefix + "/economics"):
             if query:
                 raise InvalidQuery()
         elif route == prefix + "/decisions":
@@ -310,6 +311,8 @@ class ResearchAPI:
                     "schema": SCHEMA, "data_mode": self.mode, "execution_valid": False,
                     "certainty": "SCENARIO_CONDITIONED", "window": "IS",
                 }
+                economics_payload: dict[str, object] | None = None
+                economics_digest: str | None = None
                 if route == "/v1/status":
                     body: dict[str, object] = {
                         **result, "ready": True, "chart": False, "economics": False,
@@ -336,6 +339,14 @@ class ResearchAPI:
                             connection, self.study_id, header.decision_count,
                         ),
                     }
+                elif route == prefix + "/economics":
+                    economics_payload, economics_digest = read_study_economics(
+                        connection, self.study_id, expected_classification=self.mode,
+                    )
+                    body = {
+                        **result, "study_id": self.alias,
+                        "economics": economics_payload,
+                    }
                 else:
                     key = route.removeprefix(prefix + "/decisions/")
                     lanes = _decision_lanes_sql(connection, self.study_id, key)
@@ -360,6 +371,12 @@ class ResearchAPI:
                     or fresh.classification != header.classification
                 ):
                     raise AdapterUnavailable()
+                if route == prefix + "/economics":
+                    fresh_econ, fresh_digest = read_study_economics(
+                        connection, self.study_id, expected_classification=self.mode,
+                    )
+                    if fresh_digest != economics_digest or fresh_econ != economics_payload:
+                        raise AdapterUnavailable()
             if authentic:
                 assert self.store is not None and self.case is not None
                 assert header.identity is not None
