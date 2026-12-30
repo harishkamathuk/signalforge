@@ -548,3 +548,107 @@ def test_uncertain_commit_lock_timeout_remains_unknown(connect, source, monkeypa
             )
     with connect() as fresh:
         assert fresh.execute("SELECT count(*) AS n FROM market_datasets").fetchone() == {"n": 0}
+
+
+def test_authentic_publish_conflict_and_reconciled_recovery(connect, source, monkeypatch):
+    """Verify authentic idempotency, conflict rejection, and uncertain-commit recovery."""
+    from datetime import UTC, datetime
+
+    from signalforge.domain.ids import InstrumentId
+    from signalforge.domain.time import CandleInterval
+    from signalforge.persistence import market_data_cli
+    from signalforge.persistence.market_data import prepare_authentic_batch
+    from signalforge.research.historical_grid import HistoricalBarGrid
+
+    start = datetime(2025, 10, 30, 0, 0, tzinfo=UTC)
+    inst_id = InstrumentId("DELTA_INDIA:BTCUSD")
+    bars = tuple(
+        replace(
+            bar,
+            instrument_id=inst_id,
+            interval=CandleInterval(
+                start=start + timedelta(minutes=i),
+                end=start + timedelta(minutes=i + 1),
+            ),
+            source_provider="delta-india",
+            provider_timestamp_interpreted=start + timedelta(minutes=i),
+        )
+        for i, bar in enumerate(source.bars)
+    )
+    end = start + timedelta(minutes=len(bars))
+    auth_source = replace(
+        source,
+        manifest=replace(
+            source.manifest,
+            provider="delta-india",
+            acquisition_adapter="sf088-evidence-only-offline-staging",
+            instrument_id=inst_id,
+            requested_instrument="BTCUSD#27",
+            resolved_provider_instrument="BTCUSD#27",
+            requested_start=start,
+            requested_end=end,
+            returned_start=bars[0].interval.start,
+            returned_end=bars[-1].interval.end,
+            expected_session_dates=(),
+            grid=HistoricalBarGrid(
+                grid_id="sf088-synth-pg",
+                version="1",
+                coverage=(CandleInterval(start=start, end=end),),
+            ),
+            limitations=(
+                "UNQUALIFIED_HISTORICAL_METADATA",
+                "RAW_DIAGNOSTIC",
+                "EXECUTION_VALID=FALSE",
+                "price_unit=USD",
+                "volume_unit=CONTRACT_COUNT",
+            ),
+            acquisition_evidence=(
+                "staging_contract=sf088-bounded-parquet-staging-v1",
+                "two_pass_semantic_match=true",
+            ),
+        ),
+        bars=bars,
+    )
+    prepared = prepare_authentic_batch(
+        auth_source,
+        Instrument(inst_id, "DELTA_INDIA", "BTCUSD"),
+        "PERPETUAL",
+        {"source_manifest_sha256": "b" * 64},
+        metadata_qualification_status="UNQUALIFIED_HISTORICAL_METADATA",
+        price_unit="USD",
+        volume_unit="CONTRACT_COUNT",
+        window=(start, start + timedelta(minutes=3)),
+    )
+    key = prepared.parent["storage_key"]
+
+    with connect() as conn:
+        assert publish(conn, prepared) == "INGESTED"
+        assert publish(conn, prepared) == "ALREADY_INGESTED"
+        with conn.transaction():
+            parent, stored_bars = verify(conn, key, expected_classification="AUTHENTIC")
+            assert len(stored_bars) == 3
+            assert parent["classification"] == "AUTHENTIC"
+            assert parent["volume_unit"] == "CONTRACT_COUNT"
+            assert not parent["execution_valid"]
+        with conn.transaction(), pytest.raises(MarketDataError, match="classification"):
+            verify(conn, key, expected_classification="FICTIONAL")
+        # Conflicting catalog metadata for same instrument fails closed.
+        with pytest.raises(MarketDataError, match="catalog conflict"):
+            publish(conn, replace(prepared, instrument_kind="FUTURE"))
+
+    # Uncertain-commit reconciliation on authentic mode.
+    def lost_after_commit(_conn, _batch):
+        raise psycopg.OperationalError("synthetic lost commit response")
+
+    monkeypatch.setattr(market_data_cli, "publish", lost_after_commit)
+    monkeypatch.setattr(market_data_cli, "_require_database_marker", lambda *_a, **_kw: None)
+    dsn = (
+        make_url(os.environ["DATABASE_URL"])
+        .set(drivername="postgresql")
+        .render_as_string(hide_password=False)
+    )
+    with connect() as conn:
+        assert (
+            market_data_cli._publish_reconciled(conn, dsn, prepared, authentic=True)
+            == "INGESTED_RECONCILED"
+        )

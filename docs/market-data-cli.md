@@ -1,9 +1,10 @@
-# Fictional historical market data storage
+# Historical market data storage CLI
 
 SF495 adds a PostgreSQL backend for existing canonical historical datasets. The
 three tables are `market_instruments`, `market_datasets` and `market_candles`.
 The existing JSON and Parquet stores retain their current readers and identities.
-This increment uses fictional fixtures in the disposable local test database only.
+SF496 extends the CLI with an explicit bounded `--authentic` mode targeting a
+dedicated local PostgreSQL database, separated from the disposable test database.
 
 ## Batch workflow
 
@@ -61,6 +62,40 @@ The hash compatibility envelope uses the existing canonical encoding, explicit
 hashing is rejected. Numeric columns preserve exact values and accompanying text
 retains canonical Decimal representation including scientific notation. The
 underlying source token spelling remains in original source evidence.
+
+## Bounded authentic local workflow (SF496)
+
+Authentic ingestion is strictly gated and owner-run on a trusted local machine.
+It requires:
+
+- A dedicated local PostgreSQL database (never `signalforge_test` and never the
+  research database) marked with:
+
+  ```sql
+  COMMENT ON DATABASE <local_market_data_db> IS 'signalforge:local-market-data:v1';
+  ```
+
+- A staged canonical Parquet dataset outside `.signalforge-data` (symlinks and
+  legacy JSON are rejected before payload access).
+- Explicit `--authentic`, `--window START END` (UTC, minute-aligned, half-open;
+  no full-year authentic publication), `--metadata-qualification-status
+  UNQUALIFIED_HISTORICAL_METADATA`, `--price-unit`, and `--volume-unit`.
+
+```bash
+python -m signalforge.persistence.market_data_cli ingest \
+  --authentic --store-dir /path/to/staged-dir --dataset-id "$DATASET_ID" \
+  --exchange <EXCHANGE> --symbol <SYMBOL> --instrument-kind <KIND> \
+  --price-unit <PRICE_UNIT> --volume-unit <VOLUME_UNIT> \
+  --metadata-qualification-status UNQUALIFIED_HISTORICAL_METADATA \
+  --window <START_ISO_UTC> <END_ISO_UTC>
+python -m signalforge.persistence.market_data_cli verify --authentic --storage-key "$STORAGE_KEY"
+python -m signalforge.persistence.market_data_cli list --authentic
+```
+
+Authentic datasets always preserve `execution_valid=false`,
+`UNQUALIFIED_HISTORICAL_METADATA`, and source `RAW_DIAGNOSTIC` limitations.
+Original provider files remain untouched; cutover and source retirement require
+separate owner approval.
 
 ## Fictional benchmark
 
