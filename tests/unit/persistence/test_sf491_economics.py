@@ -16,6 +16,12 @@ from signalforge.persistence.research_economics import (
     V3_REPORT_SCHEMA,
     parse_v3_economics_bundle,
 )
+from signalforge.research.sf308_historical_identity import POLICIES, PROFILES
+from signalforge.research.sf308_is_economic_report import (
+    _expectancy_difference,
+    _is_pair,
+    classify_four,
+)
 
 
 def make_fictional_v3_report(
@@ -255,14 +261,24 @@ def test_parse_v3_economics_bundle_rejects_tamper_floats_and_scientific_violatio
             classification="FICTIONAL",
         )
 
-    # 7. Missing nested cutoff_lifecycle key rejected.
+    # 7. Invalid cutoff_lifecycle keys (missing or extra) rejected.
     bad_cutoff = copy.deepcopy(base)
     del next(iter(bad_cutoff["scenario_sets"].values()))["cutoff_lifecycle"]["right_censored_open"]
     k_raw, k_digest = _encode(bad_cutoff)
-    with pytest.raises(ValueError, match="cutoff_lifecycle missing required keys"):
+    with pytest.raises(ValueError, match="cutoff_lifecycle keys must equal"):
         parse_v3_economics_bundle(
             k_raw,
             expected_report_sha256=k_digest,
+            receipt_sha256=receipt_hash,
+            classification="FICTIONAL",
+        )
+    extra_cutoff = copy.deepcopy(base)
+    next(iter(extra_cutoff["scenario_sets"].values()))["cutoff_lifecycle"]["EXTRA"] = 0
+    ec_raw, ec_digest = _encode(extra_cutoff)
+    with pytest.raises(ValueError, match="cutoff_lifecycle keys must equal"):
+        parse_v3_economics_bundle(
+            ec_raw,
+            expected_report_sha256=ec_digest,
             receipt_sha256=receipt_hash,
             classification="FICTIONAL",
         )
@@ -303,12 +319,16 @@ def test_parse_v3_economics_bundle_rejects_tamper_floats_and_scientific_violatio
                 classification="FICTIONAL",
             )
 
-    # 10. AC-LOCAL-02: Invalid maximum_cumulative_r_drawdown shapes/values rejected.
+    # 10. REV-V3-01: Invalid maximum_cumulative_r_drawdown shapes, unhashable reason,
+    # and empty-cohort inconsistencies rejected as ValueError (never TypeError).
     for bad_dd in (
         {"status": "DEFINED", "value": "4.25"},
         {"value": "-1.0", "basis": "MODELED_CLOSE_BUCKET_ORDER", "reason": None},
         {"value": "4.25", "basis": "WRONG_BASIS", "reason": None},
         {"value": "4.25", "basis": "MODELED_CLOSE_BUCKET_ORDER", "reason": "OTHER"},
+        {"value": "4.25", "basis": "MODELED_CLOSE_BUCKET_ORDER", "reason": ["EMPTY_COHORT"]},
+        {"value": "4.25", "basis": "MODELED_CLOSE_BUCKET_ORDER", "reason": {"k": "v"}},
+        {"value": "4.25", "basis": "MODELED_CLOSE_BUCKET_ORDER", "reason": "EMPTY_COHORT"},
     ):
         bad_dd_report = copy.deepcopy(base)
         next(iter(bad_dd_report["scenario_sets"].values()))[
@@ -322,3 +342,206 @@ def test_parse_v3_economics_bundle_rejects_tamper_floats_and_scientific_violatio
                 receipt_sha256=receipt_hash,
                 classification="FICTIONAL",
             )
+
+    # 11. REV-V3-02: Strict nested metric, exit-reason, holding-duration, and economic_basis checks.
+    bad_basis = copy.deepcopy(base)
+    bad_basis["economic_basis"] = "NET_LIVE_PROFITABILITY"
+    bb_raw, bb_digest = _encode(bad_basis)
+    with pytest.raises(ValueError, match="economic_basis must be"):
+        parse_v3_economics_bundle(
+            bb_raw,
+            expected_report_sha256=bb_digest,
+            receipt_sha256=receipt_hash,
+            classification="FICTIONAL",
+        )
+
+    bad_metric = copy.deepcopy(base)
+    next(iter(bad_metric["scenario_sets"].values()))["win_rate"] = {"status": "DEFINED"}
+    bm_raw, bm_digest = _encode(bad_metric)
+    with pytest.raises(ValueError, match="win_rate DEFINED keys"):
+        parse_v3_economics_bundle(
+            bm_raw,
+            expected_report_sha256=bm_digest,
+            receipt_sha256=receipt_hash,
+            classification="FICTIONAL",
+        )
+
+    bad_exit = copy.deepcopy(base)
+    next(iter(bad_exit["scenario_sets"].values()))["modeled_exit_reason_counts"] = {
+        "TARGET": 50,
+        "STOP": 44,
+        "MANUAL": 1,
+    }
+    be_raw, be_digest = _encode(bad_exit)
+    with pytest.raises(ValueError, match="modeled_exit_reason_counts keys must be subset"):
+        parse_v3_economics_bundle(
+            be_raw,
+            expected_report_sha256=be_digest,
+            receipt_sha256=receipt_hash,
+            classification="FICTIONAL",
+        )
+
+    bad_hold = copy.deepcopy(base)
+    next(iter(bad_hold["scenario_sets"].values()))["holding_duration_1m_buckets"] = {
+        "status": "DEFINED",
+        "min": 5,
+    }
+    bh_raw, bh_digest = _encode(bad_hold)
+    with pytest.raises(ValueError, match="holding_duration_1m_buckets DEFINED keys"):
+        parse_v3_economics_bundle(
+            bh_raw,
+            expected_report_sha256=bh_digest,
+            receipt_sha256=receipt_hash,
+            classification="FICTIONAL",
+        )
+
+
+def _build_producer_generated_v3_report(outcomes_per_lane: list[dict[str, Any]]) -> dict[str, Any]:
+    """Generate a V3 report using the real producer functions _is_pair/classify_four."""
+    manifest = {
+        "session_and_window": {
+            "is_start": "2025-10-31T00:00:00Z",
+            "oos_start": "2026-07-01T00:00:00Z",
+        }
+    }
+    expected_5m = 69984
+    pairs: dict[tuple[str, str], dict[str, object]] = {}
+    rows: dict[str, Any] = {}
+    for policy in POLICIES:
+        for profile in PROFILES:
+            result = {"is_observed": expected_5m, "outcomes": outcomes_per_lane}
+            population = {
+                "created_opportunities": len(outcomes_per_lane),
+                "blocked_actionable_signals": 0,
+            }
+            row = _is_pair(manifest, result, population)
+            pairs[(policy, profile)] = row
+            lane_key = f"science-{policy.lower()}-{profile.lower()}"
+            rows[lane_key] = {
+                "policy": policy,
+                "profile": profile,
+                "actionable_d": row["total_actionable_a_plus_b"],
+                "created_a": row["created_opportunities_a"],
+                "blocked_b": row["blocked_actionable_signals_b"],
+                "qualified_is_closed_q": row["qualified_is_contained_closed_q"],
+                "excluded_unresolved_x": row["excluded_or_censored_x"],
+                "gross_modeled_r_total": row["total_gross_modeled_r"],
+                "gross_modeled_r_mean_per_q": row["average_r_expectancy"],
+                "win_rate": row["win_rate"],
+                "holding_duration_1m_buckets": row["holding_duration_1m_buckets"],
+                "profit_factor_r": row["profit_factor_r"],
+                "maximum_cumulative_r_drawdown": row["maximum_cumulative_r_drawdown"],
+                "frequency_per_1000_expected_5m_decisions": (
+                    row["frequency_per_1000_expected_5m_decisions"]
+                ),
+                "modeled_exit_reason_counts": row["modeled_exit_reason_counts"],
+                "cutoff_lifecycle": row["cutoff_lifecycle"],
+            }
+    return {
+        "schema": V3_REPORT_SCHEMA,
+        "science_admission_contract": "sf308-v2-saved-evidence-admission-v1",
+        "strict_reference": {
+            "scope": "IS_ONLY",
+            "basis": "INDEPENDENT_OBSERVATIONAL_REFERENCE_NOT_SCENARIO_EXECUTION",
+            "status_by_scenario": {k: "UNKNOWN" for k in sorted(rows)},
+            "execution_eligibility_proven": False,
+        },
+        "study_id": "fictional-producer-generated",
+        "attempt_id": "attempt-1",
+        "is_start_inclusive": "2025-10-31T00:00:00Z",
+        "is_end_exclusive": "2026-07-01T00:00:00Z",
+        "oos": "SEALED",
+        "execution_valid": False,
+        "t09b": "UNPROVEN_NOT_PASS",
+        "certainty": "SCENARIO_CONDITIONED",
+        "economic_basis": "GROSS_MODELED_PRICE_DISTANCE_R_NOT_NET_OR_EXECUTABLE",
+        "classification": classify_four(pairs),
+        "scenario_sets": rows,
+        "assumption_sensitivity": {
+            "basis": "INDEPENDENT_NON_POOLED_RESULTS",
+            "path_ohlc_minus_olhc_by_profile": {
+                profile: _expectancy_difference(
+                    pairs[(POLICIES[0], profile)], pairs[(POLICIES[1], profile)],
+                )
+                for profile in PROFILES
+            },
+            "raw_reference_minus_adverse_by_path": {
+                policy: _expectancy_difference(
+                    pairs[(policy, PROFILES[0])], pairs[(policy, PROFILES[1])],
+                )
+                for policy in POLICIES
+            },
+        },
+        "provenance": {
+            "strategy": {"id": "btc_momentum_baseline_v0", "version": "0.1.0-experimental"},
+            "instrument": "DELTA:BTCUSD",
+        },
+    }
+
+
+def test_producer_generated_empty_and_nonempty_cohorts_including_exponent_notation() -> None:
+    """REV-V3-01 & REV-V3-02: Actual producer functions round-trip cleanly."""
+    receipt_hash = "e" * 64
+
+    # 1. Empty cohort (Q=0): UNDEFINED metrics + EMPTY_COHORT zero drawdown.
+    empty_report = _build_producer_generated_v3_report([])
+    e_raw, e_digest = _encode(empty_report)
+    empty_bundle = parse_v3_economics_bundle(
+        e_raw,
+        expected_report_sha256=e_digest,
+        receipt_sha256=receipt_hash,
+        classification="FICTIONAL",
+    )
+    assert empty_bundle.four_set_classification == "INCONCLUSIVE"
+    lane0 = empty_bundle.lanes[0]
+    assert lane0.maximum_cumulative_r_drawdown == {
+        "value": "0",
+        "basis": "MODELED_CLOSE_BUCKET_ORDER",
+        "reason": "EMPTY_COHORT",
+    }
+    assert lane0.win_rate == {"status": "UNDEFINED", "reason": "NO_CLOSED_TRADES", "value": None}
+    assert lane0.holding_duration_1m_buckets == {
+        "status": "UNDEFINED",
+        "reason": "NO_CLOSED_TRADES",
+    }
+
+    # 2. Non-empty cohort with tiny negative loss producing exponent-notation drawdown ("1E-7").
+    nonempty_outcomes = [
+        {
+            "signal_interval_end": "2025-11-01T00:05:00Z",
+            "entry_bucket": "2025-11-01T00:06:00Z",
+            "exit_bucket": "2025-11-01T00:10:00Z",
+            "terminal_event_bucket": "2025-11-01T00:10:00Z",
+            "state": "CLOSED",
+            "reason": "TARGET",
+            "r": "1.50",
+            "holding_span_1m_buckets": 4,
+        },
+        {
+            "signal_interval_end": "2025-11-01T00:15:00Z",
+            "entry_bucket": "2025-11-01T00:16:00Z",
+            "exit_bucket": "2025-11-01T00:20:00Z",
+            "terminal_event_bucket": "2025-11-01T00:20:00Z",
+            "state": "CLOSED",
+            "reason": "STOP",
+            "r": "-0.0000001",
+            "holding_span_1m_buckets": 4,
+        },
+    ]
+    nonempty_report = _build_producer_generated_v3_report(nonempty_outcomes)
+    assert (
+        nonempty_report["scenario_sets"]["science-btc_ohlc_path_v1-reference_raw"][
+            "maximum_cumulative_r_drawdown"
+        ]["value"]
+        == "1E-7"
+    )
+    n_raw, n_digest = _encode(nonempty_report)
+    nonempty_bundle = parse_v3_economics_bundle(
+        n_raw,
+        expected_report_sha256=n_digest,
+        receipt_sha256=receipt_hash,
+        classification="FICTIONAL",
+    )
+    assert nonempty_bundle.lanes[0].maximum_cumulative_r_drawdown["value"] == "1E-7"
+    assert nonempty_bundle.lanes[0].maximum_cumulative_r_drawdown["reason"] is None
+    assert nonempty_bundle.lanes[0].modeled_exit_reason_counts == {"STOP": 1, "TARGET": 1}
