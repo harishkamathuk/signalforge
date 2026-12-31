@@ -1,0 +1,306 @@
+"""Fictional mock-HTTP unit tests for DeltaIndiaHistoricalAdapter (SF-510 / S1)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from signalforge.adapters.delta_india.historical_adapter import (
+    FICTIONAL_ADAPTER,
+    FICTIONAL_PROVIDER,
+    AcquisitionStatus,
+    DeltaIndiaHistoricalAdapter,
+    HistoricalAcquisitionRequest,
+    MockHttpResponse,
+    TrustedAcquisitionPolicy,
+)
+
+
+def _product_body(symbol: str = "BTCUSD") -> bytes:
+    return json.dumps(
+        {
+            "success": True,
+            "result": {
+                "id": 27,
+                "symbol": symbol,
+                "contract_type": "perpetual_futures",
+                "contract_unit_currency": "BTC",
+                "quoting_asset": {"symbol": "USD"},
+                "settling_asset": {"symbol": "USD"},
+                "tick_size": "0.5",
+                "contract_value": "0.001",
+            },
+        }
+    ).encode("utf-8")
+
+
+def _candles_body(start_epoch: int, end_epoch: int) -> bytes:
+    rows = []
+    ts = start_epoch
+    while ts <= end_epoch:
+        rows.append(
+            {
+                "time": ts,
+                "open": 100.0,
+                "high": 101.5,
+                "low": 99.5,
+                "close": 100.5,
+                "volume": 25,
+            }
+        )
+        ts += 60
+    return json.dumps({"success": True, "result": rows}).encode("utf-8")
+
+
+def _make_request(
+    custody_dir: Path,
+    *,
+    start: datetime = datetime(2025, 11, 1, 0, 0, tzinfo=UTC),
+    end: datetime = datetime(2025, 11, 1, 0, 10, tzinfo=UTC),
+    chunk_minutes: int = 5,
+    classification: str = "FICTIONAL",
+    provider: str = FICTIONAL_PROVIDER,
+    logical_instrument_id: str = "SYNTH_DELTA:BTCUSD",
+    refresh_reason: str | None = None,
+    refresh_id: str | None = None,
+) -> HistoricalAcquisitionRequest:
+    return HistoricalAcquisitionRequest(
+        logical_instrument_id=logical_instrument_id,
+        provider_symbol="BTCUSD",
+        provider=provider,
+        interval_minutes=1,
+        requested_start=start,
+        requested_end=end,
+        classification=classification,
+        raw_custody_dir=custody_dir,
+        chunk_minutes=chunk_minutes,
+        refresh_reason=refresh_reason,
+        refresh_id=refresh_id,
+    )
+
+
+def _mock_transport(calls: list[str]):
+    def _transport(url: str) -> MockHttpResponse:
+        calls.append(url)
+        parsed = urlparse(url)
+        if parsed.path.startswith("/v2/products/"):
+            return MockHttpResponse(200, _product_body())
+        qs = parse_qs(parsed.query)
+        return MockHttpResponse(200, _candles_body(int(qs["start"][0]), int(qs["end"][0])))
+
+    return _transport
+
+
+def test_happy_path_and_idempotent_repeat_zero_http(tmp_path: Path) -> None:
+    calls: list[str] = []
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=_mock_transport(calls),
+        clock=lambda: datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+    )
+    req = _make_request(tmp_path / "custody")
+
+    first = adapter.acquire(req)
+    assert first.status == AcquisitionStatus.ACQUIRED
+    assert first.classification == "FICTIONAL"
+    assert first.provider == FICTIONAL_PROVIDER
+    assert first.adapter == FICTIONAL_ADAPTER
+    assert first.chunks_total == 2
+    assert first.chunks_acquired == 2
+    assert first.chunks_reused == 0
+    assert len(calls) == 3  # product + 2 chunks
+    assert {"preflight_ms", "metadata_verify_ms", "fetch_ms", "total_ms"} <= set(first.timings_ms)
+
+    # Exact repeat makes zero HTTP calls and reuses all chunks.
+    calls.clear()
+    repeat = adapter.acquire(req)
+    assert repeat.status == AcquisitionStatus.ALREADY_ACQUIRED
+    assert repeat.acquisition_plan_id == first.acquisition_plan_id
+    assert repeat.chunks_acquired == 0
+    assert repeat.chunks_reused == 2
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_status"),
+    [
+        ({"classification": "AUTHENTIC"}, AcquisitionStatus.ACCESS_DENIED),
+        ({"provider": "delta-india"}, AcquisitionStatus.ACCESS_DENIED),
+        ({"logical_instrument_id": "DELTA_INDIA:BTCUSD"}, AcquisitionStatus.ACCESS_DENIED),
+        (
+            {
+                "start": datetime(2026, 6, 30, 23, 55, tzinfo=UTC),
+                "end": datetime(2026, 7, 1, 0, 5, tzinfo=UTC),
+            },
+            AcquisitionStatus.ACCESS_DENIED,
+        ),
+        (
+            {
+                "start": datetime(2026, 7, 1, 0, 0, tzinfo=UTC),
+                "end": datetime(2026, 7, 1, 0, 10, tzinfo=UTC),
+            },
+            AcquisitionStatus.ACCESS_DENIED,
+        ),
+    ],
+)
+def test_zero_io_on_denied_preflight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: dict[str, Any],
+    expected_status: AcquisitionStatus,
+) -> None:
+    def fail_http(_url: str) -> MockHttpResponse:
+        pytest.fail("HTTP transport must not be called when preflight denies request")
+
+    def fail_mkdir(self: Path, *_a: Any, **_kw: Any) -> None:
+        pytest.fail(f"Filesystem mkdir must not be called on denied preflight: {self}")
+
+    monkeypatch.setattr(Path, "mkdir", fail_mkdir)
+    adapter = DeltaIndiaHistoricalAdapter(transport=fail_http)
+    req = _make_request(tmp_path / "custody", **overrides)
+    res = adapter.acquire(req)
+    assert res.status == expected_status
+    assert res.acquisition_plan_id is None
+    assert res.custody_dir is None
+
+
+def test_zero_io_on_protected_signalforge_data_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_http(_url: str) -> MockHttpResponse:
+        pytest.fail("HTTP transport must not be called for protected custody path")
+
+    monkeypatch.setattr(Path, "mkdir", lambda *_a, **_kw: pytest.fail("mkdir called"))
+    adapter = DeltaIndiaHistoricalAdapter(transport=fail_http)
+    req = _make_request(tmp_path / ".signalforge-data" / "custody")
+    res = adapter.acquire(req)
+    assert res.status == AcquisitionStatus.ACCESS_DENIED
+    assert res.error_code == "PROTECTED_CUSTODY_PATH"
+
+
+def test_interruption_and_resumable_acquisition(tmp_path: Path) -> None:
+    calls: list[str] = []
+    fail_second_chunk = {"active": True}
+
+    def flaky_transport(url: str) -> MockHttpResponse:
+        calls.append(url)
+        parsed = urlparse(url)
+        if parsed.path.startswith("/v2/products/"):
+            return MockHttpResponse(200, _product_body())
+        qs = parse_qs(parsed.query)
+        start_epoch = int(qs["start"][0])
+        end_epoch = int(qs["end"][0])
+        if fail_second_chunk["active"] and start_epoch > int(
+            datetime(2025, 11, 1, 0, 0, tzinfo=UTC).timestamp()
+        ):
+            return MockHttpResponse(503, b"service unavailable")
+        return MockHttpResponse(200, _candles_body(start_epoch, end_epoch))
+
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=flaky_transport,
+        policy=TrustedAcquisitionPolicy(max_retries=1),
+    )
+    req = _make_request(tmp_path / "custody")
+
+    partial = adapter.acquire(req)
+    assert partial.status == AcquisitionStatus.INCOMPLETE_ACQUISITION
+    assert partial.chunks_acquired == 1
+    assert partial.retries_performed == 1
+
+    # Resume after outage: chunk 0 is reused, only chunk 1 is fetched.
+    fail_second_chunk["active"] = False
+    calls.clear()
+    resumed = adapter.acquire(req)
+    assert resumed.status == AcquisitionStatus.ACQUIRED
+    assert resumed.chunks_reused == 1
+    assert resumed.chunks_acquired == 1
+    assert len(calls) == 1
+
+
+def test_bounded_retry_on_429_and_fail_closed_on_401_and_schema_drift(tmp_path: Path) -> None:
+    attempts = {"n": 0}
+    sleeps: list[float] = []
+
+    def retry_then_ok(url: str) -> MockHttpResponse:
+        parsed = urlparse(url)
+        if parsed.path.startswith("/v2/products/"):
+            return MockHttpResponse(200, _product_body())
+        attempts["n"] += 1
+        if attempts["n"] <= 2:
+            return MockHttpResponse(429, b"rate limited")
+        qs = parse_qs(parsed.query)
+        return MockHttpResponse(200, _candles_body(int(qs["start"][0]), int(qs["end"][0])))
+
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=retry_then_ok,
+        sleep_fn=sleeps.append,
+    )
+    res = adapter.acquire(
+        _make_request(tmp_path / "c1", end=datetime(2025, 11, 1, 0, 5, tzinfo=UTC))
+    )
+    assert res.status == AcquisitionStatus.ACQUIRED
+    assert res.retries_performed == 2
+    assert len(sleeps) == 2
+
+    # HTTP 401 fails closed immediately with 0 retries.
+    auth_calls = {"n": 0}
+
+    def auth_fail(_url: str) -> MockHttpResponse:
+        auth_calls["n"] += 1
+        return MockHttpResponse(401, b"unauthorized")
+
+    denied = DeltaIndiaHistoricalAdapter(transport=auth_fail).acquire(
+        _make_request(tmp_path / "c2")
+    )
+    assert denied.status == AcquisitionStatus.ACCESS_DENIED
+    assert denied.retries_performed == 0
+    assert auth_calls["n"] == 1
+
+    # Schema drift fails closed with VALIDATION_FAILED.
+    def bad_schema(url: str) -> MockHttpResponse:
+        if "/v2/products/" in url:
+            return MockHttpResponse(200, _product_body())
+        return MockHttpResponse(200, b'{"success": true, "result": "not-a-list"}')
+
+    drift = DeltaIndiaHistoricalAdapter(transport=bad_schema).acquire(
+        _make_request(tmp_path / "c3")
+    )
+    assert drift.status == AcquisitionStatus.VALIDATION_FAILED
+    assert drift.error_code == "CANDLE_SCHEMA_DRIFT"
+
+
+def test_tamper_and_conflict_rejection_and_explicit_refresh(tmp_path: Path) -> None:
+    calls: list[str] = []
+    adapter = DeltaIndiaHistoricalAdapter(transport=_mock_transport(calls))
+    req = _make_request(tmp_path / "custody")
+
+    first = adapter.acquire(req)
+    assert first.status == AcquisitionStatus.ACQUIRED
+    assert first.custody_dir is not None
+
+    # Explicit refresh creates a brand-new custody directory without touching the original.
+    refresh_req = _make_request(
+        tmp_path / "custody",
+        refresh_reason="provider restatement",
+        refresh_id="r1",
+    )
+    refreshed = adapter.acquire(refresh_req)
+    assert refreshed.status == AcquisitionStatus.ACQUIRED
+    assert refreshed.custody_dir != first.custody_dir
+    assert refreshed.custody_dir is not None and refreshed.custody_dir.exists()
+
+    # Duplicate refresh_id fails closed.
+    dup_refresh = adapter.acquire(refresh_req)
+    assert dup_refresh.status == AcquisitionStatus.CONFLICT_REJECTED
+    assert dup_refresh.error_code == "REFRESH_DIR_EXISTS"
+
+    # Tampering raw chunk bytes fails closed with INTEGRITY_FAILED.
+    chunk0 = first.custody_dir / "chunk-000000.json"
+    chunk0.write_bytes(chunk0.read_bytes() + b" ")
+    tampered = adapter.acquire(req)
+    assert tampered.status == AcquisitionStatus.INTEGRITY_FAILED
+    assert tampered.error_code == "RAW_DIGEST_MISMATCH"
