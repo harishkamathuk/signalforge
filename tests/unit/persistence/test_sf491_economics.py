@@ -18,8 +18,12 @@ from signalforge.persistence.research_economics import (
 )
 
 
-def make_fictional_v3_report(study_id: str = "fictional-sf491-study") -> dict[str, Any]:
-    """Build a canonical fictional sf308-private-owner-is-gross-r-v3 report."""
+def make_fictional_v3_report(
+    study_id: str = "fictional-sf491-study",
+    *,
+    classification: str = "INCONCLUSIVE",
+) -> dict[str, Any]:
+    """Build a producer-faithful fictional sf308-private-owner-is-gross-r-v3 report."""
     lanes: dict[str, Any] = {}
     for idx, (policy, profile) in enumerate(sorted(LANES)):
         lane_key = f"science-{policy.lower()}-{profile.lower()}"
@@ -31,18 +35,21 @@ def make_fictional_v3_report(study_id: str = "fictional-sf491-study") -> dict[st
             "blocked_b": 20,
             "qualified_is_closed_q": 95,
             "excluded_unresolved_x": 5,
+            "coverage_q_over_a": {
+                "status": "DEFINED",
+                "numerator": 95,
+                "denominator": 100,
+                "value": "0.95",
+                "reason": None,
+            },
             "gross_modeled_r_total": f"{12 + idx}.50",
             "gross_modeled_r_mean_per_q": {
                 "status": "DEFINED",
                 "value": f"0.13{idx}",
-                "numerator": f"{12 + idx}.50",
-                "denominator": 95,
             },
             "win_rate": {
                 "status": "DEFINED",
                 "value": "0.5263",
-                "numerator": 50,
-                "denominator": 95,
             },
             "profit_factor_r": {
                 "status": "DEFINED",
@@ -51,12 +58,13 @@ def make_fictional_v3_report(study_id: str = "fictional-sf491-study") -> dict[st
             "frequency_per_1000_expected_5m_decisions": {
                 "status": "DEFINED",
                 "value": "1.714",
+                "unit": "CLOSED_CONTAINED_PER_1000_EXPECTED_5M_DECISIONS",
             },
             "holding_duration_1m_buckets": {
                 "status": "DEFINED",
-                "min": 5,
-                "max": 180,
-                "mean": "42.5",
+                "minimum_1m_buckets": 5,
+                "maximum_1m_buckets": 180,
+                "average_1m_buckets": "42.5",
             },
             "cutoff_lifecycle": {
                 "CLOSED": 95,
@@ -66,20 +74,29 @@ def make_fictional_v3_report(study_id: str = "fictional-sf491-study") -> dict[st
                 "right_censored_armed": 1,
             },
             "maximum_cumulative_r_drawdown": {
-                "status": "DEFINED",
                 "value": "4.25",
+                "basis": "MODELED_CLOSE_BUCKET_ORDER",
+                "reason": None,
             },
             "modeled_exit_reason_counts": {
                 "TARGET": 50,
                 "STOP": 45,
             },
+            "predeclared_screens": {
+                "a_positive": True,
+                "q_at_least_100": False,
+                "four_x_at_most_a": True,
+                "signed_positive_0_10_per_q": None,
+                "signed_negative_0_10_per_q": None,
+            },
         }
     return {
         "schema": V3_REPORT_SCHEMA,
-        "science_admission_contract": "sf308-scenario-conditioned-scientific-contract-v2",
+        "science_admission_contract": "sf308-v2-saved-evidence-admission-v1",
         "strict_reference": {
             "scope": "IS_ONLY",
             "basis": "INDEPENDENT_OBSERVATIONAL_REFERENCE_NOT_SCENARIO_EXECUTION",
+            "status_by_scenario": {key: "UNKNOWN" for key in sorted(lanes)},
             "execution_eligibility_proven": False,
         },
         "study_id": study_id,
@@ -91,7 +108,7 @@ def make_fictional_v3_report(study_id: str = "fictional-sf491-study") -> dict[st
         "t09b": "UNPROVEN_NOT_PASS",
         "certainty": "SCENARIO_CONDITIONED",
         "economic_basis": "GROSS_MODELED_PRICE_DISTANCE_R_NOT_NET_OR_EXECUTABLE",
-        "classification": {"outcome": "FICTIONAL_REFERENCE", "qualified_lanes": 4},
+        "classification": classification,
         "scenario_sets": lanes,
         "assumption_sensitivity": {
             "basis": "INDEPENDENT_NON_POOLED_RESULTS",
@@ -134,13 +151,30 @@ def test_parse_v3_economics_bundle_preserves_14_fields_and_3_explicit_absent_mar
     assert bundle.t09b_status == "UNPROVEN_NOT_PASS"
     assert bundle.window_scope == "IS_ONLY"
     assert bundle.oos_status == "SEALED"
+    assert bundle.four_set_classification == "INCONCLUSIVE"
     assert bundle.absent_fields == ABSENT_V3_FIELDS
     assert len(bundle.lanes) == 4
+
+    # All three canonical classify_four string outcomes preserve exact identity.
+    for outcome in ("POSITIVE", "NEGATIVE", "INCONCLUSIVE"):
+        r_out = make_fictional_v3_report(classification=outcome)
+        b_raw, b_dig = _encode(r_out)
+        parsed_out = parse_v3_economics_bundle(
+            b_raw,
+            expected_report_sha256=b_dig,
+            receipt_sha256=receipt_hash,
+            classification="FICTIONAL",
+        )
+        assert parsed_out.four_set_classification == outcome
 
     lane_api = bundle.lanes[0].api_payload()
     assert lane_api["gross_modeled_r_total"] == "12.50"
     assert lane_api["cutoff_lifecycle"]["CLOSED"] == 95
-    assert lane_api["maximum_cumulative_r_drawdown"]["value"] == "4.25"
+    assert lane_api["maximum_cumulative_r_drawdown"] == {
+        "value": "4.25",
+        "basis": "MODELED_CLOSE_BUCKET_ORDER",
+        "reason": None,
+    }
     assert lane_api["modeled_exit_reason_counts"] == {"TARGET": 50, "STOP": 45}
     for absent_name in ABSENT_V3_FIELDS:
         assert lane_api[absent_name] == ABSENT_FROM_V3_MARKER
@@ -255,3 +289,36 @@ def test_parse_v3_economics_bundle_rejects_tamper_floats_and_scientific_violatio
             receipt_sha256=receipt_hash,
             classification="FICTIONAL",
         )
+
+    # 9. AC-LOCAL-01: Non-string or non-canonical classification values rejected.
+    for bad_cls in ({"outcome": "POSITIVE"}, "", "PASS", None):
+        bad_cls_report = copy.deepcopy(base)
+        bad_cls_report["classification"] = bad_cls
+        bc_raw, bc_digest = _encode(bad_cls_report)
+        with pytest.raises(ValueError, match="classification must be one of"):
+            parse_v3_economics_bundle(
+                bc_raw,
+                expected_report_sha256=bc_digest,
+                receipt_sha256=receipt_hash,
+                classification="FICTIONAL",
+            )
+
+    # 10. AC-LOCAL-02: Invalid maximum_cumulative_r_drawdown shapes/values rejected.
+    for bad_dd in (
+        {"status": "DEFINED", "value": "4.25"},
+        {"value": "-1.0", "basis": "MODELED_CLOSE_BUCKET_ORDER", "reason": None},
+        {"value": "4.25", "basis": "WRONG_BASIS", "reason": None},
+        {"value": "4.25", "basis": "MODELED_CLOSE_BUCKET_ORDER", "reason": "OTHER"},
+    ):
+        bad_dd_report = copy.deepcopy(base)
+        next(iter(bad_dd_report["scenario_sets"].values()))[
+            "maximum_cumulative_r_drawdown"
+        ] = bad_dd
+        bd_raw, bd_digest = _encode(bad_dd_report)
+        with pytest.raises(ValueError, match="maximum_cumulative_r_drawdown"):
+            parse_v3_economics_bundle(
+                bd_raw,
+                expected_report_sha256=bd_digest,
+                receipt_sha256=receipt_hash,
+                classification="FICTIONAL",
+            )

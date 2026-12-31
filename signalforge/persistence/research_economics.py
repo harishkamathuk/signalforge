@@ -52,6 +52,10 @@ _EXPECTED_LANE_KEYS: dict[tuple[str, str], str] = {
 _CUTOFF_LIFECYCLE_KEYS = frozenset(
     {"CLOSED", "EXPIRED", "REJECTED", "right_censored_open", "right_censored_armed"}
 )
+VALID_FOUR_SET_CLASSIFICATIONS = frozenset({"POSITIVE", "NEGATIVE", "INCONCLUSIVE"})
+_DRAWDOWN_KEYS = frozenset({"value", "basis", "reason"})
+_DRAWDOWN_BASIS = "MODELED_CLOSE_BUCKET_ORDER"
+_DRAWDOWN_REASONS = frozenset({None, "EMPTY_COHORT"})
 
 
 def _canonical_json(value: object) -> bytes:
@@ -136,14 +140,30 @@ def _validate_cutoff_lifecycle(value: object, lane_key: str) -> dict[str, int]:
 
 
 def _validate_drawdown_dict(value: object, lane_key: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise ValueError(f"{lane_key}.maximum_cumulative_r_drawdown must be a JSON object")
-    if value.get("status") not in ("DEFINED", "UNDEFINED"):
+    if not isinstance(value, dict) or set(value.keys()) != _DRAWDOWN_KEYS:
         raise ValueError(
-            f"{lane_key}.maximum_cumulative_r_drawdown.status must be DEFINED or UNDEFINED"
+            f"{lane_key}.maximum_cumulative_r_drawdown must contain exact keys "
+            f"{sorted(_DRAWDOWN_KEYS)}"
         )
     _reject_floats(value, f"{lane_key}.maximum_cumulative_r_drawdown")
-    return dict(value)
+    raw_val = _require_decimal_text(
+        value.get("value"), f"{lane_key}.maximum_cumulative_r_drawdown.value"
+    )
+    if Decimal(raw_val) < 0:
+        raise ValueError(f"{lane_key}.maximum_cumulative_r_drawdown.value must be non-negative")
+    if value.get("basis") != _DRAWDOWN_BASIS:
+        raise ValueError(
+            f"{lane_key}.maximum_cumulative_r_drawdown.basis must be {_DRAWDOWN_BASIS!r}"
+        )
+    if value.get("reason") not in _DRAWDOWN_REASONS:
+        raise ValueError(
+            f"{lane_key}.maximum_cumulative_r_drawdown.reason must be None or 'EMPTY_COHORT'"
+        )
+    return {
+        "value": raw_val,
+        "basis": _DRAWDOWN_BASIS,
+        "reason": value["reason"],
+    }
 
 
 def _validate_exit_reason_counts(value: object, lane_key: str) -> dict[str, int]:
@@ -251,7 +271,7 @@ class ValidatedEconomicsBundle:
     window_scope: str
     oos_status: str
     economic_basis: str
-    four_set_classification: dict[str, Any]
+    four_set_classification: str
     assumption_sensitivity: dict[str, Any]
     provenance: dict[str, Any]
     absent_fields: tuple[str, ...]
@@ -267,7 +287,7 @@ def _compute_bundle_sha256(
     receipt_sha256: str,
     t09b_status: str,
     economic_basis: str,
-    four_set_classification: Mapping[str, Any],
+    four_set_classification: str,
     assumption_sensitivity: Mapping[str, Any],
     provenance: Mapping[str, Any],
     absent_fields: tuple[str, ...],
@@ -340,8 +360,14 @@ def parse_v3_economics_bundle(
 
     economic_basis = _require_non_empty_str(raw.get("economic_basis"), "economic_basis")
     four_set_classification = raw.get("classification")
-    if not isinstance(four_set_classification, dict) or not four_set_classification:
-        raise ValueError("V3 economics report classification must be a non-empty JSON object")
+    if (
+        type(four_set_classification) is not str
+        or four_set_classification not in VALID_FOUR_SET_CLASSIFICATIONS
+    ):
+        raise ValueError(
+            "V3 economics report classification must be one of "
+            f"{sorted(VALID_FOUR_SET_CLASSIFICATIONS)}"
+        )
     assumption_sensitivity = _validate_assumption_sensitivity(raw.get("assumption_sensitivity"))
     provenance = raw.get("provenance")
     if not isinstance(provenance, dict) or not provenance:
@@ -687,6 +713,8 @@ def read_study_economics(
         or report_row.certainty != "SCENARIO_CONDITIONED"
         or report_row.window_scope != "IS_ONLY"
         or report_row.oos_status != "SEALED"
+        or type(report_row.four_set_classification) is not str
+        or report_row.four_set_classification not in VALID_FOUR_SET_CLASSIFICATIONS
         or tuple(report_row.absent_fields) != ABSENT_V3_FIELDS
     ):
         raise AdapterUnavailable()

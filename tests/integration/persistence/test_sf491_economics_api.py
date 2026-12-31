@@ -246,8 +246,14 @@ def test_sf491_economics_import_api_fidelity_binding_revocation_and_concurrent_t
         assert econ["oos"] == "SEALED"
         assert econ["per_trade_r"] == PER_TRADE_R_WITHHELD
         assert econ["report"]["report_sha256"] == report_sha
+        assert econ["report"]["classification"] == "INCONCLUSIVE"
         assert len(econ["lanes"]) == 4
         for lane in econ["lanes"]:
+            assert lane["maximum_cumulative_r_drawdown"] == {
+                "value": "4.25",
+                "basis": "MODELED_CLOSE_BUCKET_ORDER",
+                "reason": None,
+            }
             for absent_name in ABSENT_V3_FIELDS:
                 assert lane[absent_name] == ABSENT_FROM_V3_MARKER
 
