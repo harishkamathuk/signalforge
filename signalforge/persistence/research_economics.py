@@ -44,7 +44,6 @@ PER_TRADE_R_WITHHELD: dict[str, str] = {
 }
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-_DECIMAL_TEXT_RE = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?$")
 _DECIMAL_SCI_RE = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?$")
 _EXPECTED_LANE_KEYS: dict[tuple[str, str], str] = {
     (policy, profile): f"science-{policy.lower()}-{profile.lower()}"
@@ -105,19 +104,6 @@ def _require_non_empty_str(value: object, name: str) -> str:
 def _require_non_neg_int(value: object, name: str) -> int:
     if type(value) is not int or value < 0:
         raise ValueError(f"{name} must be a non-negative integer")
-    return value
-
-
-def _require_decimal_text(value: object, name: str) -> str:
-    """Validate fixed-point decimal text matching the DB column CHECK constraint."""
-    if type(value) is not str or not _DECIMAL_TEXT_RE.fullmatch(value):
-        raise ValueError(f"{name} must be an exact finite fixed-point decimal string")
-    try:
-        parsed = Decimal(value)
-    except InvalidOperation as exc:
-        raise ValueError(f"{name} is not a valid decimal") from exc
-    if not parsed.is_finite():
-        raise ValueError(f"{name} must be finite")
     return value
 
 
@@ -577,7 +563,7 @@ def parse_v3_economics_bundle(
         )
         if created_a + blocked_b != actionable_d or created_a != qualified_q + excluded_x:
             raise ValueError(f"Lane {lane_key!r} opportunity count invariant failed")
-        r_total_text = _require_decimal_text(
+        r_total_text, _ = _require_finite_decimal_str(
             entry.get("gross_modeled_r_total"), f"{lane_key}.gross_modeled_r_total"
         )
         mean_per_q = _validate_scalar_metric(
@@ -932,6 +918,12 @@ def read_study_economics(
         pair = (row.policy, row.profile)
         if pair not in _EXPECTED_LANE_KEYS or row.lane_key != _EXPECTED_LANE_KEYS[pair]:
             raise AdapterUnavailable()
+        try:
+            _require_finite_decimal_str(
+                row.gross_modeled_r_total_text, f"{row.lane_key}.gross_modeled_r_total"
+            )
+        except ValueError:
+            raise AdapterUnavailable() from None
         seen_lanes.add(pair)
         lane_obj = ValidatedEconomicsLane(
             policy=row.policy,

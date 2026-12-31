@@ -396,7 +396,11 @@ def test_parse_v3_economics_bundle_rejects_tamper_floats_and_scientific_violatio
         )
 
 
-def _build_producer_generated_v3_report(outcomes_per_lane: list[dict[str, Any]]) -> dict[str, Any]:
+def _build_producer_generated_v3_report(
+    outcomes_per_lane: list[dict[str, Any]],
+    *,
+    study_id: str = "fictional-producer-generated",
+) -> dict[str, Any]:
     """Generate a V3 report using the real producer functions _is_pair/classify_four."""
     manifest = {
         "session_and_window": {
@@ -446,7 +450,7 @@ def _build_producer_generated_v3_report(outcomes_per_lane: list[dict[str, Any]])
             "status_by_scenario": {k: "UNKNOWN" for k in sorted(rows)},
             "execution_eligibility_proven": False,
         },
-        "study_id": "fictional-producer-generated",
+        "study_id": study_id,
         "attempt_id": "attempt-1",
         "is_start_inclusive": "2025-10-31T00:00:00Z",
         "is_end_exclusive": "2026-07-01T00:00:00Z",
@@ -545,3 +549,78 @@ def test_producer_generated_empty_and_nonempty_cohorts_including_exponent_notati
     assert nonempty_bundle.lanes[0].maximum_cumulative_r_drawdown["value"] == "1E-7"
     assert nonempty_bundle.lanes[0].maximum_cumulative_r_drawdown["reason"] is None
     assert nonempty_bundle.lanes[0].modeled_exit_reason_counts == {"STOP": 1, "TARGET": 1}
+
+    # 3. Single tiny-loss producer cohort emitting exponent gross_modeled_r_total == "-1E-7".
+    tiny_loss_report = _build_producer_generated_v3_report(
+        [
+            {
+                "signal_interval_end": "2025-11-01T00:05:00Z",
+                "entry_bucket": "2025-11-01T00:06:00Z",
+                "exit_bucket": "2025-11-01T00:10:00Z",
+                "terminal_event_bucket": "2025-11-01T00:10:00Z",
+                "state": "CLOSED",
+                "reason": "STOP",
+                "r": "-0.0000001",
+                "holding_span_1m_buckets": 4,
+            }
+        ]
+    )
+    assert (
+        tiny_loss_report["scenario_sets"]["science-btc_ohlc_path_v1-reference_raw"][
+            "gross_modeled_r_total"
+        ]
+        == "-1E-7"
+    )
+    t_raw, t_digest = _encode(tiny_loss_report)
+    tiny_bundle = parse_v3_economics_bundle(
+        t_raw,
+        expected_report_sha256=t_digest,
+        receipt_sha256=receipt_hash,
+        classification="FICTIONAL",
+    )
+    assert tiny_bundle.lanes[0].gross_modeled_r_total_text == "-1E-7"
+
+    # 4. Valid producer total exceeding 84 characters accepted without truncation.
+    long_r = "0." + ("1" * 90)
+    assert len(long_r) == 92 > 84
+    long_report = _build_producer_generated_v3_report(
+        [
+            {
+                "signal_interval_end": "2025-11-01T00:05:00Z",
+                "entry_bucket": "2025-11-01T00:06:00Z",
+                "exit_bucket": "2025-11-01T00:10:00Z",
+                "terminal_event_bucket": "2025-11-01T00:10:00Z",
+                "state": "CLOSED",
+                "reason": "TARGET",
+                "r": long_r,
+                "holding_span_1m_buckets": 4,
+            }
+        ]
+    )
+    assert (
+        long_report["scenario_sets"]["science-btc_ohlc_path_v1-reference_raw"][
+            "gross_modeled_r_total"
+        ]
+        == long_r
+    )
+    l_raw, l_digest = _encode(long_report)
+    long_bundle = parse_v3_economics_bundle(
+        l_raw,
+        expected_report_sha256=l_digest,
+        receipt_sha256=receipt_hash,
+        classification="FICTIONAL",
+    )
+    assert long_bundle.lanes[0].gross_modeled_r_total_text == long_r
+
+    # 5. NaN, Infinity, and malformed gross_modeled_r_total values rejected.
+    for bad_total in ("NaN", "Infinity", "-Infinity", "1E", "--1.0", 1.5):
+        bad_rep = copy.deepcopy(tiny_loss_report)
+        next(iter(bad_rep["scenario_sets"].values()))["gross_modeled_r_total"] = bad_total
+        b_raw, b_digest = _encode(bad_rep)
+        with pytest.raises(ValueError):
+            parse_v3_economics_bundle(
+                b_raw,
+                expected_report_sha256=b_digest,
+                receipt_sha256=receipt_hash,
+                classification="FICTIONAL",
+            )
