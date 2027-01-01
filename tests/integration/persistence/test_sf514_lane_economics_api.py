@@ -560,6 +560,25 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
         assert json.loads(rv_body)["code"] == "EVIDENCE_UNAVAILABLE"
 
         # REV05: Consistent-digest wrong lifecycle (EXPIRED -> SAVED) -> 503.
+        # Capture actual persisted row identity & digest before mutation so bad_digest is
+        # cryptographically self-consistent and restoration is exact.
+        with engine.begin() as conn:
+            orig_expired_row = conn.execute(
+                sa.select(
+                    chart_lane_economics.c.opportunity_id,
+                    chart_lane_economics.c.result_sha256,
+                    chart_lane_economics.c.r_status,
+                    chart_lane_economics.c.r_reason_code,
+                    chart_lane_economics.c.r_text,
+                    chart_lane_economics.c.overlay_sha256,
+                ).where(
+                    chart_lane_economics.c.study_id == study_id,
+                    chart_lane_economics.c.decision_end
+                    == sa.func.cast(k_mixed, sa.DateTime(timezone=True)),
+                    chart_lane_economics.c.path == "BTC_OHLC_PATH_V1",
+                    chart_lane_economics.c.profile == "ADVERSE_RAW",
+                )
+            ).one()
         bad_digest = compute_overlay_sha256(
             study_id=study_id,
             qualification_id=qid,
@@ -569,8 +588,8 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
             profile="ADVERSE_RAW",
             source_schema=SOURCE_SCHEMA,
             source_field=SOURCE_FIELD,
-            opportunity_id="opp-BTC_OHLC_PATH_V1-ADVERSE_RAW",
-            result_sha256="2" * 64,
+            opportunity_id=orig_expired_row.opportunity_id,
+            result_sha256=orig_expired_row.result_sha256,
             r_status="SAVED",
             r_reason_code=None,
             r_text="3.25",
@@ -595,22 +614,7 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
         cd_st, cd_body = api.request(f"/v2/studies/sf514-study/decisions/{k_mixed}/chart")
         assert cd_st == 503
         assert json.loads(cd_body)["code"] == "EVIDENCE_UNAVAILABLE"
-        # Restore exact EXPIRED row.
-        good_expired_digest = compute_overlay_sha256(
-            study_id=study_id,
-            qualification_id=qid,
-            classification="FICTIONAL",
-            decision_end=k_mixed,
-            path="BTC_OHLC_PATH_V1",
-            profile="ADVERSE_RAW",
-            source_schema=SOURCE_SCHEMA,
-            source_field=SOURCE_FIELD,
-            opportunity_id="opp-BTC_OHLC_PATH_V1-ADVERSE_RAW",
-            result_sha256="2" * 64,
-            r_status="NOT_APPLICABLE",
-            r_reason_code="NO_FILL",
-            r_text=None,
-        )
+        # Restore exact captured EXPIRED row.
         with engine.begin() as conn:
             conn.execute(
                 sa.update(chart_lane_economics)
@@ -622,10 +626,10 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
                     chart_lane_economics.c.profile == "ADVERSE_RAW",
                 )
                 .values(
-                    r_status="NOT_APPLICABLE",
-                    r_reason_code="NO_FILL",
-                    r_text=None,
-                    overlay_sha256=good_expired_digest,
+                    r_status=orig_expired_row.r_status,
+                    r_reason_code=orig_expired_row.r_reason_code,
+                    r_text=orig_expired_row.r_text,
+                    overlay_sha256=orig_expired_row.overlay_sha256,
                 )
             )
         assert api.request(f"/v2/studies/sf514-study/decisions/{k_mixed}/chart")[0] == 200
