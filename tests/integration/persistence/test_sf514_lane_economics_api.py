@@ -17,10 +17,14 @@ from sqlalchemy.engine import Engine, make_url
 
 from alembic import command
 from signalforge.explorer import research_api as api_mod
-from signalforge.explorer.contracts import IS_END, IS_START
+from signalforge.explorer.contracts import IS_END, IS_START, AdapterUnavailable
 from signalforge.explorer.research_api import ResearchAPI
 from signalforge.explorer.scope import LANES
-from signalforge.persistence.research_chart import publish_fictional_chart
+from signalforge.persistence.research_chart import (
+    projection,
+    publish_chart,
+    publish_fictional_chart,
+)
 from signalforge.persistence.research_inventory import (
     _publish_projection,
     import_fictional_projection,
@@ -28,6 +32,12 @@ from signalforge.persistence.research_inventory import (
 )
 from signalforge.persistence.research_lane_economics import (
     NO_ELIGIBLE_CANDIDATE,
+    SOURCE_FIELD,
+    SOURCE_SCHEMA,
+    UNCHARTED_EARLIEST_CANDIDATE,
+    LaneEconomicsDisclosureAuthority,
+    compute_overlay_sha256,
+    extract_lane_economics_from_source_bytes,
     extract_lane_economics_overlay,
     publish_decision_lane_economics,
     publish_study_lane_economics_batch,
@@ -219,7 +229,17 @@ def test_sf514_alembic_0017_guarded_downgrade_and_round_trip() -> None:
                     ("BTC_OLHC_PATH_V1", "REFERENCE_RAW"): "-1.00",
                 },
             )
-            assert publish_decision_lane_economics(conn, study_id, key, overlays) is True
+            auth = LaneEconomicsDisclosureAuthority(
+                authority_id="D-ECON-1-R1",
+                study_id=study_id,
+                qualification_id=qid,
+                scope_kind="REPRESENTATIVE_SELECTION",
+                allowed_decisions=frozenset({key}),
+            )
+            assert (
+                publish_decision_lane_economics(conn, study_id, key, overlays, authority=auth)
+                is True
+            )
 
         # Populated overlay refuses downgrade without losing data.
         with pytest.raises(RuntimeError, match="Research lane economics evidence exists"):
@@ -294,6 +314,27 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
             assert selected.earliest_mixed_closed == k_mixed
             assert selected.earliest_four_closed == k_closed
 
+            rep_auth = LaneEconomicsDisclosureAuthority(
+                authority_id="D-ECON-1-R1",
+                study_id=study_id,
+                qualification_id=qid,
+                scope_kind="REPRESENTATIVE_SELECTION",
+                allowed_decisions=selected.selected_decisions(),
+            )
+
+            # REV01: Publishing a decision outside representative scope is denied.
+            ov_unpop = _overlays_for_view(
+                view_unpopulated,
+                study_id=study_id,
+                qualification_id=qid,
+                classification="FICTIONAL",
+                r_by_lane={pair: "2.00" for pair in LANES},
+            )
+            with pytest.raises(ValueError, match="outside authorised representative"):
+                publish_decision_lane_economics(
+                    conn, study_id, k_unpop, ov_unpop, authority=rep_auth
+                )
+
             # Reusable multi-decision batch publisher with positive, negative, zero, and -1E-7.
             ov_mixed = _overlays_for_view(
                 view_mixed,
@@ -318,41 +359,78 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
                 },
             )
             res1 = publish_study_lane_economics_batch(
-                conn, study_id, {k_mixed: ov_mixed, k_closed: ov_closed}
+                conn, study_id, {k_mixed: ov_mixed, k_closed: ov_closed}, authority=rep_auth
             )
             assert set(res1.inserted_decisions) == {k_mixed, k_closed}
             assert res1.idempotent_decisions == ()
 
             # Idempotent re-import skips both without error.
             res2 = publish_study_lane_economics_batch(
-                conn, study_id, {k_mixed: ov_mixed, k_closed: ov_closed}
+                conn, study_id, {k_mixed: ov_mixed, k_closed: ov_closed}, authority=rep_auth
             )
             assert res2.inserted_decisions == ()
             assert set(res2.idempotent_decisions) == {k_mixed, k_closed}
 
-            # Conflicting payload in batch rolls back savepoint atomically.
-            bad_ov_unpop = _overlays_for_view(
-                view_unpopulated,
-                study_id=study_id,
-                qualification_id=qid,
-                classification="FICTIONAL",
-                r_by_lane={pair: "2.00" for pair in LANES},
+            # REV04: Idempotent retry MUST reject tampered payload even if digest unchanged.
+            conn.execute(
+                sa.update(chart_lane_economics)
+                .where(
+                    chart_lane_economics.c.study_id == study_id,
+                    chart_lane_economics.c.decision_end
+                    == sa.func.cast(k_mixed, sa.DateTime(timezone=True)),
+                    chart_lane_economics.c.path == "BTC_OHLC_PATH_V1",
+                    chart_lane_economics.c.profile == "REFERENCE_RAW",
+                )
+                .values(r_text="8.88")
             )
-            conflict_mixed = _overlays_for_view(
-                view_mixed,
+            with pytest.raises(ValueError, match="integrity or payload mismatch on retry"):
+                publish_decision_lane_economics(
+                    conn, study_id, k_mixed, ov_mixed, authority=rep_auth
+                )
+            # Restore exact r_text.
+            conn.execute(
+                sa.update(chart_lane_economics)
+                .where(
+                    chart_lane_economics.c.study_id == study_id,
+                    chart_lane_economics.c.decision_end
+                    == sa.func.cast(k_mixed, sa.DateTime(timezone=True)),
+                    chart_lane_economics.c.path == "BTC_OHLC_PATH_V1",
+                    chart_lane_economics.c.profile == "REFERENCE_RAW",
+                )
+                .values(r_text="1.50")
+            )
+
+            # REV04: Non-vacuous atomic batch rollback — FIRST chronological item (k_mixed_first)
+            # succeeds, SECOND chronological item (k_closed) conflicts and triggers rollback.
+            # Delete k_mixed first so k_mixed (< k_closed) inserts before k_closed fails.
+            conn.execute(
+                sa.delete(chart_lane_economics).where(
+                    chart_lane_economics.c.study_id == study_id,
+                    chart_lane_economics.c.decision_end
+                    == sa.func.cast(k_mixed, sa.DateTime(timezone=True)),
+                )
+            )
+            conflict_closed = _overlays_for_view(
+                view_four_closed,
                 study_id=study_id,
                 qualification_id=qid,
                 classification="FICTIONAL",
                 r_by_lane={
                     ("BTC_OHLC_PATH_V1", "REFERENCE_RAW"): "9.99",
-                    ("BTC_OLHC_PATH_V1", "REFERENCE_RAW"): "-1.00",
+                    ("BTC_OLHC_PATH_V1", "REFERENCE_RAW"): "0",
+                    ("BTC_OHLC_PATH_V1", "ADVERSE_RAW"): "-1E-7",
+                    ("BTC_OLHC_PATH_V1", "ADVERSE_RAW"): "-1.00",
                 },
             )
-            with pytest.raises(ValueError, match="Conflicting lane economics overlay"):
+            assert k_mixed < k_closed
+            with pytest.raises(ValueError, match="integrity or payload mismatch on retry"):
                 publish_study_lane_economics_batch(
-                    conn, study_id, {k_unpop: bad_ov_unpop, k_mixed: conflict_mixed}
+                    conn,
+                    study_id,
+                    {k_mixed: ov_mixed, k_closed: conflict_closed},
+                    authority=rep_auth,
                 )
-            # Atomic rollback: k_unpop must NOT have been partially committed.
+            # Atomic rollback: earlier successful insert k_mixed MUST have 0 rows.
             assert (
                 conn.scalar(
                     sa.select(sa.func.count())
@@ -360,10 +438,17 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
                     .where(
                         chart_lane_economics.c.study_id == study_id,
                         chart_lane_economics.c.decision_end
-                        == sa.func.cast(k_unpop, sa.DateTime(timezone=True)),
+                        == sa.func.cast(k_mixed, sa.DateTime(timezone=True)),
                     )
                 )
                 == 0
+            )
+            # Re-insert k_mixed cleanly for API tests below.
+            assert (
+                publish_decision_lane_economics(
+                    conn, study_id, k_mixed, ov_mixed, authority=rep_auth
+                )
+                is True
             )
 
             # Original immutable chart_sha256 unchanged (REV-ECON-R1-03).
@@ -392,10 +477,33 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
             assert len(joined) == 4
             assert ("BTC_OHLC_PATH_V1", "ADVERSE_RAW", "TARGET", "SAVED", "-1E-7") in joined
 
-        # Live /v2/.../chart API checks.
-        api = ResearchAPI(engine, "sf514-study", fictional_id=study_id)
+        # Live /v2/.../chart API checks with explicit disclosure authority (REV01).
+        auth_state = {"active": True}
+        live_auth = LaneEconomicsDisclosureAuthority(
+            authority_id="D-ECON-1-R1",
+            study_id=study_id,
+            qualification_id=qid,
+            scope_kind="REPRESENTATIVE_SELECTION",
+            allowed_decisions=frozenset({k_mixed, k_closed}),
+            is_active_check=lambda: auth_state["active"],
+        )
+
+        # REV01: Without disclosure authority, populated overlay fails closed (503).
+        api_no_auth = ResearchAPI(engine, "sf514-study", fictional_id=study_id)
+        assert api_no_auth.request(f"/v2/studies/sf514-study/decisions/{k_mixed}/chart")[0] == 503
+        # Unpopulated charted decision still returns 200 with WITHHELD / NOT_APPROVED.
+        assert api_no_auth.request(f"/v2/studies/sf514-study/decisions/{k_unpop}/chart")[0] == 200
+
+        api = ResearchAPI(
+            engine,
+            "sf514-study",
+            fictional_id=study_id,
+            lane_economics_authority=live_auth,
+        )
         st, body = api.request(f"/v2/studies/sf514-study/decisions/{k_mixed}/chart")
         assert st == 200
+        # REV06: Measured response budget strictly within 256 KiB.
+        assert len(body) <= 256 * 1024
         lanes_mixed = json.loads(body)["chart"]["view"]["lanes"]
         assert lanes_mixed["REFERENCE_RAW"]["BTC_OHLC_PATH_V1"]["r"] == {
             "status": "SAVED",
@@ -425,6 +533,102 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
             "status": "UNAVAILABLE",
             "reason_code": "NOT_PERSISTED",
         }
+
+        # REV05: Disclosure authority revoked BETWEEN Transaction 1 and Transaction 2 -> 503.
+        snap_calls = {"n": 0}
+
+        def revoke_on_second_snapshot() -> LaneEconomicsDisclosureAuthority:
+            snap_calls["n"] += 1
+            return LaneEconomicsDisclosureAuthority(
+                authority_id="D-ECON-1-R1",
+                study_id=study_id,
+                qualification_id=qid,
+                scope_kind="REPRESENTATIVE_SELECTION",
+                allowed_decisions=frozenset({k_mixed, k_closed}),
+                active=(snap_calls["n"] == 1),
+            )
+
+        api_revoking = ResearchAPI(
+            engine,
+            "sf514-study",
+            fictional_id=study_id,
+            lane_economics_authority=revoke_on_second_snapshot,
+        )
+        rv_st, rv_body = api_revoking.request(f"/v2/studies/sf514-study/decisions/{k_mixed}/chart")
+        assert snap_calls["n"] == 2
+        assert rv_st == 503
+        assert json.loads(rv_body)["code"] == "EVIDENCE_UNAVAILABLE"
+
+        # REV05: Consistent-digest wrong lifecycle (EXPIRED -> SAVED) -> 503.
+        bad_digest = compute_overlay_sha256(
+            study_id=study_id,
+            qualification_id=qid,
+            classification="FICTIONAL",
+            decision_end=k_mixed,
+            path="BTC_OHLC_PATH_V1",
+            profile="ADVERSE_RAW",
+            source_schema=SOURCE_SCHEMA,
+            source_field=SOURCE_FIELD,
+            opportunity_id="opp-BTC_OHLC_PATH_V1-ADVERSE_RAW",
+            result_sha256="2" * 64,
+            r_status="SAVED",
+            r_reason_code=None,
+            r_text="3.25",
+        )
+        with engine.begin() as conn:
+            conn.execute(
+                sa.update(chart_lane_economics)
+                .where(
+                    chart_lane_economics.c.study_id == study_id,
+                    chart_lane_economics.c.decision_end
+                    == sa.func.cast(k_mixed, sa.DateTime(timezone=True)),
+                    chart_lane_economics.c.path == "BTC_OHLC_PATH_V1",
+                    chart_lane_economics.c.profile == "ADVERSE_RAW",
+                )
+                .values(
+                    r_status="SAVED",
+                    r_reason_code=None,
+                    r_text="3.25",
+                    overlay_sha256=bad_digest,
+                )
+            )
+        cd_st, cd_body = api.request(f"/v2/studies/sf514-study/decisions/{k_mixed}/chart")
+        assert cd_st == 503
+        assert json.loads(cd_body)["code"] == "EVIDENCE_UNAVAILABLE"
+        # Restore exact EXPIRED row.
+        good_expired_digest = compute_overlay_sha256(
+            study_id=study_id,
+            qualification_id=qid,
+            classification="FICTIONAL",
+            decision_end=k_mixed,
+            path="BTC_OHLC_PATH_V1",
+            profile="ADVERSE_RAW",
+            source_schema=SOURCE_SCHEMA,
+            source_field=SOURCE_FIELD,
+            opportunity_id="opp-BTC_OHLC_PATH_V1-ADVERSE_RAW",
+            result_sha256="2" * 64,
+            r_status="NOT_APPLICABLE",
+            r_reason_code="NO_FILL",
+            r_text=None,
+        )
+        with engine.begin() as conn:
+            conn.execute(
+                sa.update(chart_lane_economics)
+                .where(
+                    chart_lane_economics.c.study_id == study_id,
+                    chart_lane_economics.c.decision_end
+                    == sa.func.cast(k_mixed, sa.DateTime(timezone=True)),
+                    chart_lane_economics.c.path == "BTC_OHLC_PATH_V1",
+                    chart_lane_economics.c.profile == "ADVERSE_RAW",
+                )
+                .values(
+                    r_status="NOT_APPLICABLE",
+                    r_reason_code="NO_FILL",
+                    r_text=None,
+                    overlay_sha256=good_expired_digest,
+                )
+            )
+        assert api.request(f"/v2/studies/sf514-study/decisions/{k_mixed}/chart")[0] == 200
 
         # REV-ECON-R1-03: Concurrent lane-economics tamper between Transaction 1 & 2 -> 503.
         calls = 0
@@ -477,9 +681,40 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
         engine.dispose()
 
 
-def test_sf514_no_eligible_candidate_and_authentic_provenance_pin_mismatch() -> None:
-    """REV-ECON-R1-02 & REV-ECON-R1-05: NO_ELIGIBLE_CANDIDATE and authentic result_sha256 check."""
+def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin_mismatch() -> None:
+    """REV01 & REV02: NO_ELIGIBLE_CANDIDATE, no silent substitution, authentic pin mismatch."""
+    import hashlib
+
     engine = _disposable_engine()
+    lane_source_bytes: dict[tuple[str, str], bytes] = {}
+    lane_digests: dict[tuple[str, str], str] = {}
+    view_closed = _shifted_view(FIXTURE_VIEW, 30, all_closed=True)
+    k_earlier_uncharted = (IS_START + timedelta(minutes=5)).isoformat()
+    k_charted_closed = view_closed["decision"]["signal_interval_end"]
+    sig_start = view_closed["decision"]["signal_interval_start"]
+
+    for path, profile in sorted(LANES):
+        lane = view_closed["lanes"][profile][path]
+        doc = {
+            "schema": SOURCE_SCHEMA,
+            "outcomes": [
+                {
+                    "opportunity_id": f"auth-opp-{path}-{profile}",
+                    "signal_interval_start": sig_start,
+                    "signal_interval_end": k_charted_closed,
+                    "state": lane["state"],
+                    "reason": lane["reason"],
+                    "entry_bucket": lane["entry_bucket"],
+                    "exit_bucket": lane["exit_bucket"],
+                    "terminal_event_bucket": lane["terminal_event_bucket"],
+                    "r": "1.25" if path == "BTC_OHLC_PATH_V1" else "-1.00",
+                }
+            ],
+        }
+        raw = json.dumps(doc).encode("utf-8")
+        lane_source_bytes[(path, profile)] = raw
+        lane_digests[(path, profile)] = hashlib.sha256(raw).hexdigest()
+
     provenance = StudyProvenance.model_validate(
         {
             "qualification_id": secrets.token_hex(32),
@@ -502,7 +737,7 @@ def test_sf514_no_eligible_candidate_and_authentic_provenance_pin_mismatch() -> 
                     "path": path,
                     "profile": profile,
                     "run_id": f"{index:064x}",
-                    "result_sha256": "2" * 64,
+                    "result_sha256": lane_digests[(path, profile)],
                     "oracle_sha256": "3" * 64,
                     "custody_sha256": "4" * 64,
                 }
@@ -511,14 +746,92 @@ def test_sf514_no_eligible_candidate_and_authentic_provenance_pin_mismatch() -> 
         }
     )
     sid, qid = provenance.study_id(), provenance.qualification_id
-    k_only = (IS_START + timedelta(minutes=5)).isoformat()
-    rows = tuple(sorted((k_only, path, profile, "BLOCKED") for path, profile in LANES))
+    rows = tuple(
+        sorted(
+            [
+                *[
+                    (k_earlier_uncharted, p, f, "TARGET" if p == "BTC_OHLC_PATH_V1" else "STOP")
+                    for p, f in LANES
+                ],
+                *[
+                    (k_charted_closed, p, f, "TARGET" if p == "BTC_OHLC_PATH_V1" else "STOP")
+                    for p, f in LANES
+                ],
+            ]
+        )
+    )
     try:
         with engine.begin() as conn:
             assert _publish_projection(conn, sid, qid, rows, provenance)
-            selected = select_representative_candidates(conn, sid)
-            assert selected.earliest_four_closed == NO_ELIGIBLE_CANDIDATE
-            assert selected.earliest_mixed_closed == NO_ELIGIBLE_CANDIDATE
+            proj = projection(
+                sid, "AUTHENTIC", "a" * 64, {"schema": "sf367-chart-authentic-v1"}, view_closed
+            )
+            assert publish_chart(conn, sid, proj) is True
+
+            # REV01: Earlier uncharted matching decision -> explicit UNCHARTED_EARLIEST_CANDIDATE
+            # (never silently substitutes later charted decision).
+            sel = select_representative_candidates(conn, sid)
+            assert sel.earliest_four_closed == UNCHARTED_EARLIEST_CANDIDATE
+            assert sel.earliest_mixed_closed == NO_ELIGIBLE_CANDIDATE
+
+            # REV02: Authentic result_sha256 mismatch is rejected fail-closed before persistence.
+            full_auth = LaneEconomicsDisclosureAuthority(
+                authority_id="D-ECON-1-R1-TEST",
+                study_id=sid,
+                qualification_id=qid,
+                scope_kind="FULL_ELIGIBLE_IS",
+            )
+            bad_overlays = _overlays_for_view(
+                view_closed,
+                study_id=sid,
+                qualification_id=qid,
+                classification="AUTHENTIC",
+                r_by_lane={pair: "1.25" for pair in LANES},
+                result_sha_by_lane={pair: "9" * 64 for pair in LANES},
+            )
+            with pytest.raises(ValueError, match="Authentic result_sha256 mismatch"):
+                publish_decision_lane_economics(
+                    conn, sid, k_charted_closed, bad_overlays, authority=full_auth
+                )
+
+            # REV02: Verified source-byte extraction binds opportunity_id + provenance pins.
+            verified_overlays = tuple(
+                extract_lane_economics_from_source_bytes(
+                    lane_source_bytes[(path, profile)],
+                    expected_result_sha256=lane_digests[(path, profile)],
+                    study_id=sid,
+                    qualification_id=qid,
+                    classification="AUTHENTIC",
+                    decision_end=k_charted_closed,
+                    path=path,
+                    profile=profile,
+                )[0]
+                for path, profile in sorted(LANES)
+            )
+            assert (
+                publish_decision_lane_economics(
+                    conn, sid, k_charted_closed, verified_overlays, authority=full_auth
+                )
+                is True
+            )
+
+            # REV02 & REV05: Readback rejects consistent-digest row with mismatched authentic pin.
+            wrong_pins = dict(lane_digests)
+            wrong_pins[("BTC_OHLC_PATH_V1", "REFERENCE_RAW")] = "0" * 64
+            with pytest.raises(AdapterUnavailable):
+                read_decision_lane_economics(
+                    conn,
+                    sid,
+                    k_charted_closed,
+                    expected_qid=qid,
+                    expected_classification="AUTHENTIC",
+                    expected_lane_categories={
+                        (p, f): ("TARGET" if p == "BTC_OHLC_PATH_V1" else "STOP")
+                        for p, f in LANES
+                    },
+                    expected_authentic_pins=wrong_pins,
+                    authority=full_auth,
+                )
     finally:
         _cleanup_study(engine, sid, qid)
         engine.dispose()

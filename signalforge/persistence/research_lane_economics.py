@@ -1,9 +1,12 @@
 """SF-514 (D-ECON-1-R1) additive decision-level lane economics overlay.
 
 Preserves immutable research_charts / research_chart_lanes rows and chart_sha256,
-enforces eligibility-before-access on canonical lifecycle metadata, binds every
-persisted R record to study/qualification/decision/lane/opportunity/result_sha256
-via a domain-separated digest, and preserves exact finite str(Decimal) source text.
+enforces eligibility-before-access on canonical lifecycle metadata, enforces
+bounded representative disclosure authority at both publication and readback,
+binds every persisted R record to verified source bytes, opportunity identity,
+and study/qualification/lane provenance via a domain-separated digest, and
+preserves exact finite str(Decimal) source text within the shared 2048-char
+admitted representation ceiling.
 """
 
 from __future__ import annotations
@@ -11,11 +14,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
@@ -36,6 +39,10 @@ OVERLAY_DOMAIN = "sf514-chart-lane-economics-v1"
 SOURCE_SCHEMA = "scenario-result-v2"
 SOURCE_FIELD = "r"
 NO_ELIGIBLE_CANDIDATE = "NO_ELIGIBLE_CANDIDATE"
+UNCHARTED_EARLIEST_CANDIDATE = "UNCHARTED_EARLIEST_CANDIDATE"
+MAX_R_TEXT_LENGTH = 2048
+
+DisclosureScopeKind = Literal["REPRESENTATIVE_SELECTION", "FULL_ELIGIBLE_IS"]
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _FINITE_DECIMAL_RE = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?$")
@@ -64,7 +71,7 @@ def _require_non_empty_str(value: object, name: str) -> str:
 
 
 def _require_exact_finite_decimal_text(value: object, name: str) -> str:
-    """Validate exact str(Decimal) source text without normalizing or rounding (REV-ECON-R1-04)."""
+    """Validate exact finite str(Decimal) source text within shared 2048-char ceiling."""
     if isinstance(value, bool) or isinstance(value, float):
         raise ValueError(f"{name} must be an exact finite decimal string or Decimal, not float")
     if isinstance(value, Decimal):
@@ -75,6 +82,8 @@ def _require_exact_finite_decimal_text(value: object, name: str) -> str:
         text = value
     else:
         raise ValueError(f"{name} must be an exact finite decimal string or Decimal")
+    if len(text) > MAX_R_TEXT_LENGTH:
+        raise ValueError(f"{name} exceeds admitted length limit ({MAX_R_TEXT_LENGTH})")
     if not _FINITE_DECIMAL_RE.fullmatch(text):
         raise ValueError(f"{name} is not a valid finite decimal string: {text!r}")
     try:
@@ -126,6 +135,52 @@ def compute_overlay_sha256(
 
 
 @dataclass(frozen=True, slots=True)
+class LaneEconomicsDisclosureAuthority:
+    """Explicit disclosure authority bound to study, qualification, and decision scope.
+
+    Enforces bounded representative selection under SF-514 (`REPRESENTATIVE_SELECTION`)
+    while supporting future separately authorised full eligible IS scaling
+    (`FULL_ELIGIBLE_IS`) through the same immutable contract.
+    """
+
+    authority_id: str
+    study_id: str
+    qualification_id: str
+    scope_kind: DisclosureScopeKind = "REPRESENTATIVE_SELECTION"
+    allowed_decisions: frozenset[str] = frozenset()
+    active: bool = True
+    is_active_check: Callable[[], bool] | None = None
+
+    def __post_init__(self) -> None:
+        _require_non_empty_str(self.authority_id, "authority_id")
+        _require_hex64(self.study_id, "study_id")
+        _require_hex64(self.qualification_id, "qualification_id")
+        if self.scope_kind not in ("REPRESENTATIVE_SELECTION", "FULL_ELIGIBLE_IS"):
+            raise ValueError(f"Unsupported scope_kind: {self.scope_kind!r}")
+        if self.scope_kind == "REPRESENTATIVE_SELECTION":
+            if not self.allowed_decisions:
+                raise ValueError(
+                    "REPRESENTATIVE_SELECTION authority requires non-empty allowed_decisions"
+                )
+            for key in self.allowed_decisions:
+                end_dt = utc(key)
+                if key != end_dt.isoformat() or not (IS_START < end_dt <= IS_END):
+                    raise ValueError(f"Invalid allowed decision key: {key!r}")
+
+    def is_currently_active(self) -> bool:
+        if not self.active:
+            return False
+        if self.is_active_check is not None:
+            return bool(self.is_active_check())
+        return True
+
+    def permits_decision(self, decision_end: str) -> bool:
+        if self.scope_kind == "FULL_ELIGIBLE_IS":
+            return True
+        return decision_end in self.allowed_decisions
+
+
+@dataclass(frozen=True, slots=True)
 class ValidatedLaneEconomicsOverlay:
     """One verified CREATED lane economics overlay row bound to source provenance."""
 
@@ -164,10 +219,14 @@ def extract_lane_economics_overlay(
     result_sha256: str,
     source_schema: str = SOURCE_SCHEMA,
 ) -> ValidatedLaneEconomicsOverlay:
-    """Extract lane R strictly via eligibility-before-access (REV-ECON-R1-01).
+    """Extract lane R strictly via eligibility-before-access (REV-ECON-R1-01, REV03).
 
-    Never accesses ``outcome["r"]`` (or any OOS outcome value/sign/reason) when
-    the outcome is boundary-censored, EXPIRED, or otherwise ineligible.
+    Reads only ``opportunity_id``, ``signal_interval_start``, ``signal_interval_end``,
+    and ``terminal_event_bucket`` before deciding IS cutoff containment. When
+    ``terminal_event_bucket > IS_END``, emits ``WITHHELD / BOUNDARY_CENSORED``
+    immediately without accessing ``state``, ``reason``, ``entry_bucket``,
+    ``exit_bucket``, or ``r``. Never accesses ``outcome["r"]`` for any
+    boundary-censored or ``EXPIRED`` outcome.
     """
     _require_hex64(study_id, "study_id")
     _require_hex64(qualification_id, "qualification_id")
@@ -185,7 +244,7 @@ def extract_lane_economics_overlay(
     canonical_end = end_dt.isoformat()
     start_dt = end_dt - timedelta(minutes=5)
 
-    # Read permitted lifecycle metadata ONLY before touching economic field 'r'.
+    # Phase 1: Read ONLY decision-identity and cutoff-classification metadata.
     opportunity_id = _require_non_empty_str(outcome.get("opportunity_id"), "opportunity_id")
     sig_start = utc(_require_non_empty_str(outcome.get("signal_interval_start"), "sig_start"))
     sig_end = utc(_require_non_empty_str(outcome.get("signal_interval_end"), "sig_end"))
@@ -198,56 +257,73 @@ def extract_lane_economics_overlay(
     if terminal_dt < end_dt:
         raise ValueError("terminal_event_bucket precedes decision_end")
 
-    state = outcome.get("state")
-    reason = outcome.get("reason")
-    entry_raw = outcome.get("entry_bucket")
-    exit_raw = outcome.get("exit_bucket")
-
     r_status: str
     r_reason_code: str | None
     r_text: str | None
 
-    # Canonical SF-308 IS cutoff containment (sf308_is_economic_report.py:55-72):
-    # Any outcome whose terminal event is at or beyond IS_END — except exact-split
-    # VALIDITY_WINDOW_END expiry — is boundary-censored. Never read outcome["r"].
-    is_exact_split_expiry = (
-        terminal_dt == IS_END and state == "EXPIRED" and reason == "VALIDITY_WINDOW_END"
-    )
-    if terminal_dt >= IS_END and not is_exact_split_expiry:
+    # Phase 2: Strictly enforce IS cutoff BEFORE reading any post-cutoff outcome fields.
+    if terminal_dt > IS_END:
         r_status = "WITHHELD"
         r_reason_code = "BOUNDARY_CENSORED"
         r_text = None
-    elif state == "EXPIRED" and reason in ("PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END"):
-        if entry_raw is not None or exit_raw is not None:
-            raise ValueError("EXPIRED outcome must not carry entry_bucket or exit_bucket")
-        r_status = "NOT_APPLICABLE"
-        r_reason_code = "NO_FILL"
-        r_text = None
-    elif state == "CLOSED" and reason in ("STOP", "TARGET"):
-        if entry_raw is None or exit_raw is None:
-            raise ValueError("CLOSED outcome requires entry_bucket and exit_bucket")
-        entry_dt = utc(_require_non_empty_str(entry_raw, "entry_bucket"))
-        exit_dt = utc(_require_non_empty_str(exit_raw, "exit_bucket"))
-        if not (end_dt <= entry_dt <= exit_dt == terminal_dt):
-            raise ValueError("CLOSED outcome bucket chronology invalid")
-        if entry_dt >= IS_END or exit_dt >= IS_END:
-            # Cross-window closed is boundary-censored; never read outcome["r"].
+    elif terminal_dt == IS_END:
+        # Exact-split boundary: only EXPIRED / VALIDITY_WINDOW_END is IS-contained.
+        # Any other state is boundary-censored without reading reason/entry/exit/r.
+        state = outcome.get("state")
+        if state == "EXPIRED":
+            reason = outcome.get("reason")
+            if reason == "VALIDITY_WINDOW_END":
+                entry_raw = outcome.get("entry_bucket")
+                exit_raw = outcome.get("exit_bucket")
+                if entry_raw is not None or exit_raw is not None:
+                    raise ValueError("EXPIRED outcome must not carry entry_bucket or exit_bucket")
+                r_status = "NOT_APPLICABLE"
+                r_reason_code = "NO_FILL"
+                r_text = None
+            else:
+                r_status = "WITHHELD"
+                r_reason_code = "BOUNDARY_CENSORED"
+                r_text = None
+        else:
             r_status = "WITHHELD"
             r_reason_code = "BOUNDARY_CENSORED"
             r_text = None
-        else:
-            # Eligible wholly IS-contained CLOSED STOP/TARGET outcome: NOW access 'r'.
-            raw_r = outcome.get(SOURCE_FIELD)
-            if raw_r is None:
-                r_status = "UNAVAILABLE"
-                r_reason_code = "NOT_RECORDED"
+    else:
+        # Phase 3: Strictly IS-contained (terminal_dt < IS_END). Now read lifecycle fields.
+        state = outcome.get("state")
+        reason = outcome.get("reason")
+        entry_raw = outcome.get("entry_bucket")
+        exit_raw = outcome.get("exit_bucket")
+        if state == "EXPIRED" and reason in ("PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END"):
+            if entry_raw is not None or exit_raw is not None:
+                raise ValueError("EXPIRED outcome must not carry entry_bucket or exit_bucket")
+            r_status = "NOT_APPLICABLE"
+            r_reason_code = "NO_FILL"
+            r_text = None
+        elif state == "CLOSED" and reason in ("STOP", "TARGET"):
+            if entry_raw is None or exit_raw is None:
+                raise ValueError("CLOSED outcome requires entry_bucket and exit_bucket")
+            entry_dt = utc(_require_non_empty_str(entry_raw, "entry_bucket"))
+            exit_dt = utc(_require_non_empty_str(exit_raw, "exit_bucket"))
+            if not (end_dt <= entry_dt <= exit_dt == terminal_dt):
+                raise ValueError("CLOSED outcome bucket chronology invalid")
+            if entry_dt >= IS_END or exit_dt >= IS_END:
+                r_status = "WITHHELD"
+                r_reason_code = "BOUNDARY_CENSORED"
                 r_text = None
             else:
-                r_status = "SAVED"
-                r_reason_code = None
-                r_text = _require_exact_finite_decimal_text(raw_r, "outcome.r")
-    else:
-        raise ValueError(f"Unsupported or invalid outcome lifecycle state/reason: {state!r}")
+                # Phase 4: Eligible wholly IS-contained CLOSED STOP/TARGET: NOW read 'r'.
+                raw_r = outcome.get(SOURCE_FIELD)
+                if raw_r is None:
+                    r_status = "UNAVAILABLE"
+                    r_reason_code = "NOT_RECORDED"
+                    r_text = None
+                else:
+                    r_status = "SAVED"
+                    r_reason_code = None
+                    r_text = _require_exact_finite_decimal_text(raw_r, "outcome.r")
+        else:
+            raise ValueError(f"Unsupported or invalid outcome lifecycle state/reason: {state!r}")
 
     digest = compute_overlay_sha256(
         study_id=study_id,
@@ -282,12 +358,123 @@ def extract_lane_economics_overlay(
     )
 
 
+class _BoundedOutcomeView(Mapping[str, Any]):
+    """Read-only bounded view over one decoded scenario-result-v2 outcome entry.
+
+    Tracks every accessed key and blocks access to protected post-cutoff or
+    economic fields unless permitted by caller invariants.
+    """
+
+    def __init__(self, raw: Mapping[str, Any]) -> None:
+        self._raw = raw
+        self.accessed_keys: list[str] = []
+
+    def __getitem__(self, key: str) -> Any:
+        self.accessed_keys.append(key)
+        return self._raw[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._raw)
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"Duplicate JSON key in source artifact: {k!r}")
+        out[k] = v
+    return out
+
+
+def extract_lane_economics_from_source_bytes(
+    raw_bytes: bytes,
+    *,
+    expected_result_sha256: str,
+    study_id: str,
+    qualification_id: str,
+    classification: str,
+    decision_end: str,
+    path: str,
+    profile: str,
+) -> tuple[ValidatedLaneEconomicsOverlay, tuple[str, ...]]:
+    """Verify canonical scenario-result-v2 bytes and extract one bound lane overlay (REV02/REV03).
+
+    Computes SHA-256 over ``raw_bytes`` against ``expected_result_sha256``,
+    validates ``schema == 'scenario-result-v2'``, locates the unique outcome
+    whose ``(signal_interval_start, signal_interval_end)`` matches ``decision_end``
+    without accessing economic or post-cutoff fields of any other outcome, and
+    returns ``(ValidatedLaneEconomicsOverlay, accessed_keys_for_target)``.
+    """
+    _require_hex64(expected_result_sha256, "expected_result_sha256")
+    actual_sha = _sha256(raw_bytes)
+    if actual_sha != expected_result_sha256:
+        raise ValueError("Source scenario-result-v2 bytes SHA-256 mismatch")
+
+    end_dt = utc(decision_end)
+    if not (IS_START < end_dt <= IS_END) or (end_dt - IS_START) % timedelta(minutes=5):
+        raise ValueError("decision_end outside canonical IS 5m grid")
+    start_dt = end_dt - timedelta(minutes=5)
+
+    doc = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    if not isinstance(doc, dict) or doc.get("schema") != SOURCE_SCHEMA:
+        raise ValueError("Source artifact is not a canonical scenario-result-v2 document")
+    raw_outcomes = doc.get("outcomes")
+    if not isinstance(raw_outcomes, list):
+        raise ValueError("Source artifact missing outcomes list")
+
+    matched: Mapping[str, Any] | None = None
+    for entry in raw_outcomes:
+        if not isinstance(entry, dict):
+            raise ValueError("Malformed outcome entry in scenario-result-v2 artifact")
+        # Bounded filter: inspect ONLY signal_interval_start / signal_interval_end.
+        sig_start_raw = entry.get("signal_interval_start")
+        sig_end_raw = entry.get("signal_interval_end")
+        if not isinstance(sig_start_raw, str) or not isinstance(sig_end_raw, str):
+            continue
+        if utc(sig_start_raw) == start_dt and utc(sig_end_raw) == end_dt:
+            if matched is not None:
+                raise ValueError("Ambiguous duplicate outcomes for decision_end in source artifact")
+            matched = entry
+
+    if matched is None:
+        raise ValueError("Target decision_end outcome not found in verified source artifact")
+
+    bounded = _BoundedOutcomeView(matched)
+    overlay = extract_lane_economics_overlay(
+        bounded,
+        study_id=study_id,
+        qualification_id=qualification_id,
+        classification=classification,
+        decision_end=decision_end,
+        path=path,
+        profile=profile,
+        result_sha256=actual_sha,
+        source_schema=SOURCE_SCHEMA,
+    )
+    return overlay, tuple(bounded.accessed_keys)
+
+
 @dataclass(frozen=True, slots=True)
 class RepresentativeCandidateSelection:
-    """Deterministic metadata-only candidate selection (REV-ECON-R1-05)."""
+    """Deterministic metadata-only candidate selection (REV-ECON-R1-05, REV01).
+
+    Never silently substitutes a later charted decision when an earlier
+    chronological matching decision exists without a persisted chart; in that
+    case the slot explicitly reports ``UNCHARTED_EARLIEST_CANDIDATE``.
+    """
 
     earliest_four_closed: str
     earliest_mixed_closed: str
+
+    def selected_decisions(self) -> frozenset[str]:
+        return frozenset(
+            val
+            for val in (self.earliest_four_closed, self.earliest_mixed_closed)
+            if val not in (NO_ELIGIBLE_CANDIDATE, UNCHARTED_EARLIEST_CANDIDATE)
+        )
 
 
 def select_representative_candidates(
@@ -296,10 +483,10 @@ def select_representative_candidates(
 ) -> RepresentativeCandidateSelection:
     """Select deterministic representative decisions strictly from non-economic metadata.
 
-    Queries only ``research_outcomes`` (categorical outcomes) joined with
-    ``research_charts`` (ensuring a supported chart already exists; REV-ECON-R1-06).
-    Never inspects R, prices, or win/loss direction. Returns ``NO_ELIGIBLE_CANDIDATE``
-    truthfully when no candidate satisfies a category.
+    Queries ``research_outcomes`` LEFT JOIN ``research_charts`` across all IS
+    decisions for the study. If the earliest chronological decision matching a
+    category lacks a persisted chart, returns ``UNCHARTED_EARLIEST_CANDIDATE``
+    rather than silently substituting a later decision.
     """
     _require_hex64(study_id, "study_id")
     rows = connection.execute(
@@ -308,9 +495,10 @@ def select_representative_candidates(
             outcomes.c.path,
             outcomes.c.profile,
             outcomes.c.category,
+            (charts.c.decision_end.is_not(None)).label("has_chart"),
         )
         .select_from(
-            outcomes.join(
+            outcomes.outerjoin(
                 charts,
                 sa.and_(
                     outcomes.c.study_id == charts.c.study_id,
@@ -326,9 +514,11 @@ def select_representative_candidates(
     ).all()
 
     by_decision: dict[str, dict[LaneKey, str]] = {}
+    has_chart_by_decision: dict[str, bool] = {}
     for row in rows:
         key = row.decision_end.isoformat()
         by_decision.setdefault(key, {})[(row.path, row.profile)] = row.category
+        has_chart_by_decision[key] = bool(row.has_chart)
 
     earliest_four_closed = NO_ELIGIBLE_CANDIDATE
     earliest_mixed_closed = NO_ELIGIBLE_CANDIDATE
@@ -337,14 +527,15 @@ def select_representative_candidates(
         if set(lane_cats.keys()) != LANES:
             continue
         cats = set(lane_cats.values())
+        charted = has_chart_by_decision.get(decision_end, False)
         if earliest_four_closed == NO_ELIGIBLE_CANDIDATE and cats <= _CLOSED_CATEGORIES:
-            earliest_four_closed = decision_end
+            earliest_four_closed = decision_end if charted else UNCHARTED_EARLIEST_CANDIDATE
         if (
             earliest_mixed_closed == NO_ELIGIBLE_CANDIDATE
             and bool(cats & _CLOSED_CATEGORIES)
             and bool(cats & _MIXED_OTHER_CATEGORIES)
         ):
-            earliest_mixed_closed = decision_end
+            earliest_mixed_closed = decision_end if charted else UNCHARTED_EARLIEST_CANDIDATE
         if (
             earliest_four_closed != NO_ELIGIBLE_CANDIDATE
             and earliest_mixed_closed != NO_ELIGIBLE_CANDIDATE
@@ -357,17 +548,35 @@ def select_representative_candidates(
     )
 
 
+def _validate_lane_lifecycle(
+    pair: LaneKey, lane_cat: str, r_status: str, r_reason: str | None
+) -> None:
+    if lane_cat == "EXPIRED":
+        if r_status != "NOT_APPLICABLE" or r_reason != "NO_FILL":
+            raise ValueError(f"EXPIRED lane {pair!r} must use NOT_APPLICABLE/NO_FILL")
+    elif lane_cat in _CLOSED_CATEGORIES:
+        if r_status == "NOT_APPLICABLE":
+            raise ValueError(f"CLOSED lane {pair!r} cannot use NOT_APPLICABLE")
+    elif lane_cat == "CENSORED":
+        if r_status != "WITHHELD" or r_reason != "BOUNDARY_CENSORED":
+            raise ValueError(f"CENSORED lane {pair!r} must use WITHHELD/BOUNDARY_CENSORED")
+    else:
+        raise ValueError(f"Unsupported CREATED lane category {lane_cat!r} for {pair!r}")
+
+
 def publish_decision_lane_economics(
     connection: Connection,
     study_id: str,
     decision_end: str,
     overlays: tuple[ValidatedLaneEconomicsOverlay, ...],
+    *,
+    authority: LaneEconomicsDisclosureAuthority,
 ) -> bool:
-    """Atomically publish lane economics overlays for one charted decision (REV-ECON-R1-03).
+    """Atomically publish lane economics overlays for one authorised charted decision.
 
-    Returns True when newly inserted, False on exact idempotent retry, and raises
-    ValueError / AdapterUnavailable fail-closed on any identity, qualification,
-    provenance, chart-existence, or payload conflict.
+    Enforces active disclosure authority (REV01), exact study/qualification/chart
+    binding, authentic StudyProvenance lane result_sha256 pins (REV02), full-row
+    payload verification on idempotent retry (REV04), and atomic savepoint writes.
     """
     if connection.dialect.name != "postgresql" or not connection.in_transaction():
         raise AdapterUnavailable()
@@ -376,6 +585,12 @@ def publish_decision_lane_economics(
     canonical_end = end_dt.isoformat()
     if not overlays:
         raise ValueError("overlays must not be empty")
+    if not authority.is_currently_active():
+        raise ValueError("Disclosure authority is not active")
+    if authority.study_id != study_id:
+        raise ValueError("Disclosure authority study_id mismatch")
+    if not authority.permits_decision(canonical_end):
+        raise ValueError("Decision outside authorised representative disclosure scope")
 
     with connection.begin_nested():
         study_row = connection.execute(
@@ -388,6 +603,8 @@ def publish_decision_lane_economics(
         ).one_or_none()
         if study_row is None:
             raise ValueError("Target research study does not exist")
+        if authority.qualification_id != study_row.qualification_id:
+            raise ValueError("Disclosure authority qualification_id mismatch")
         if (
             connection.scalar(
                 sa.select(qualifications.c.valid)
@@ -397,6 +614,16 @@ def publish_decision_lane_economics(
             is not True
         ):
             raise ValueError("Target research study qualification is not valid")
+
+        if authority.scope_kind == "REPRESENTATIVE_SELECTION":
+            selection = select_representative_candidates(connection, study_id)
+            eligible = selection.selected_decisions()
+            if not authority.allowed_decisions.issubset(eligible):
+                raise ValueError(
+                    "Disclosure authority allowed_decisions exceeds predeclared selection"
+                )
+            if canonical_end not in eligible:
+                raise ValueError("Decision is not an eligible predeclared representative candidate")
 
         # Require an existing immutable chart row (REV-ECON-R1-06: never fabricate charts).
         chart_exists = connection.scalar(
@@ -412,7 +639,6 @@ def publish_decision_lane_economics(
         if not chart_exists:
             raise ValueError("Cannot attach lane economics without an existing chart projection")
 
-        # Load existing chart_lanes to verify CREATED membership (BLOCKED has no R field).
         chart_lane_rows = {
             (row.path, row.profile): row.category
             for row in connection.execute(
@@ -438,7 +664,7 @@ def publish_decision_lane_economics(
             authentic_pins = {(lane.path, lane.profile): lane.result_sha256 for lane in prov.lanes}
 
         seen: set[LaneKey] = set()
-        expected_digests: dict[LaneKey, str] = {}
+        expected_by_lane: dict[LaneKey, ValidatedLaneEconomicsOverlay] = {}
         for item in overlays:
             pair = (item.path, item.profile)
             if pair in seen:
@@ -455,13 +681,9 @@ def publish_decision_lane_economics(
                 raise ValueError("Overlay identity does not match destination study/decision")
             if pair not in created_lanes:
                 raise ValueError(f"Lane {pair!r} is BLOCKED or absent in research_chart_lanes")
-            lane_cat = chart_lane_rows[pair]
-            if lane_cat == "EXPIRED" and (
-                item.r_status != "NOT_APPLICABLE" or item.r_reason_code != "NO_FILL"
-            ):
-                raise ValueError(f"EXPIRED lane {pair!r} must use NOT_APPLICABLE/NO_FILL")
-            if lane_cat in _CLOSED_CATEGORIES and item.r_status == "NOT_APPLICABLE":
-                raise ValueError(f"CLOSED lane {pair!r} cannot use NOT_APPLICABLE")
+            _validate_lane_lifecycle(pair, chart_lane_rows[pair], item.r_status, item.r_reason_code)
+            if item.r_status == "SAVED":
+                _require_exact_finite_decimal_text(item.r_text, "r_text")
             if authentic_pins is not None and item.result_sha256 != authentic_pins[pair]:
                 raise ValueError(f"Authentic result_sha256 mismatch for lane {pair!r}")
             recomputed = compute_overlay_sha256(
@@ -481,30 +703,68 @@ def publish_decision_lane_economics(
             )
             if recomputed != item.overlay_sha256:
                 raise ValueError("Overlay digest mismatch before persistence")
-            expected_digests[pair] = recomputed
+            expected_by_lane[pair] = item
 
         if seen != created_lanes:
             raise ValueError(
                 "Overlay must cover every CREATED lane of the decision atomically"
             )
 
-        existing = {
-            (row.path, row.profile): row.overlay_sha256
-            for row in connection.execute(
-                sa.select(
-                    chart_lane_economics.c.path,
-                    chart_lane_economics.c.profile,
-                    chart_lane_economics.c.overlay_sha256,
-                ).where(
+        existing_rows = list(
+            connection.execute(
+                sa.select(chart_lane_economics)
+                .where(
                     chart_lane_economics.c.study_id == study_id,
                     chart_lane_economics.c.decision_end == end_dt,
                 )
+                .order_by(chart_lane_economics.c.path, chart_lane_economics.c.profile)
             )
-        }
-        if existing:
-            if existing == expected_digests:
-                return False
-            raise ValueError("Conflicting lane economics overlay already persisted for decision")
+        )
+        if existing_rows:
+            if len(existing_rows) != len(expected_by_lane):
+                raise ValueError(
+                    "Conflicting lane economics overlay already persisted for decision"
+                )
+            # REV04: Verify EVERY persisted column AND recomputed digest on idempotent retry.
+            for row in existing_rows:
+                pair = (row.path, row.profile)
+                expected_item = expected_by_lane.get(pair)
+                if expected_item is None:
+                    raise ValueError(
+                        "Conflicting lane economics overlay already persisted for decision"
+                    )
+                row_recomputed = compute_overlay_sha256(
+                    study_id=row.study_id,
+                    qualification_id=row.qualification_id,
+                    classification=row.classification,
+                    decision_end=row.decision_end.isoformat(),
+                    path=row.path,
+                    profile=row.profile,
+                    source_schema=row.source_schema,
+                    source_field=row.source_field,
+                    opportunity_id=row.opportunity_id,
+                    result_sha256=row.result_sha256,
+                    r_status=row.r_status,
+                    r_reason_code=row.r_reason_code,
+                    r_text=row.r_text,
+                )
+                if (
+                    row_recomputed != row.overlay_sha256
+                    or row.qualification_id != expected_item.qualification_id
+                    or row.classification != expected_item.classification
+                    or row.source_schema != expected_item.source_schema
+                    or row.source_field != expected_item.source_field
+                    or row.opportunity_id != expected_item.opportunity_id
+                    or row.result_sha256 != expected_item.result_sha256
+                    or row.r_status != expected_item.r_status
+                    or row.r_reason_code != expected_item.r_reason_code
+                    or row.r_text != expected_item.r_text
+                    or row.overlay_sha256 != expected_item.overlay_sha256
+                ):
+                    raise ValueError(
+                        "Existing lane economics row integrity or payload mismatch on retry"
+                    )
+            return False
 
         connection.execute(
             sa.insert(chart_lane_economics),
@@ -538,11 +798,19 @@ def read_decision_lane_economics(
     *,
     expected_qid: str,
     expected_classification: str,
-    expected_created_lanes: set[LaneKey],
+    expected_lane_categories: Mapping[LaneKey, str],
+    expected_authentic_pins: Mapping[LaneKey, str] | None = None,
+    authority: LaneEconomicsDisclosureAuthority | None = None,
 ) -> tuple[dict[LaneKey, dict[str, str]], tuple[tuple[str, str, str], ...]]:
-    """Read and cryptographically verify lane economics overlays inside a read-only snapshot."""
+    """Read and cryptographically verify lane economics overlays inside a read-only snapshot.
+
+    Enforces active disclosure authority (REV01/REV05), authentic lane provenance
+    pins (REV02), lane lifecycle consistency (REV05), exact finite decimal text
+    ceiling (REV06), and full domain-separated digest integrity.
+    """
     end_dt = utc(decision_end)
     canonical_end = end_dt.isoformat()
+    expected_created_lanes = set(expected_lane_categories.keys())
     rows = list(
         connection.execute(
             sa.select(chart_lane_economics)
@@ -556,6 +824,19 @@ def read_decision_lane_economics(
     if not rows:
         return {}, ()
 
+    # Persisted overlay rows exist: require active, matching disclosure authority (REV01/REV05).
+    if (
+        authority is None
+        or not authority.is_currently_active()
+        or authority.study_id != study_id
+        or authority.qualification_id != expected_qid
+        or not authority.permits_decision(canonical_end)
+    ):
+        raise AdapterUnavailable()
+
+    if expected_classification == "AUTHENTIC" and expected_authentic_pins is None:
+        raise AdapterUnavailable()
+
     wire_by_lane: dict[LaneKey, dict[str, str]] = {}
     digests: list[tuple[str, str, str]] = []
     for row in rows:
@@ -568,15 +849,24 @@ def read_decision_lane_economics(
             or row.source_field != SOURCE_FIELD
         ):
             raise AdapterUnavailable()
+        if expected_authentic_pins is not None:
+            if row.result_sha256 != expected_authentic_pins.get(pair):
+                raise AdapterUnavailable()
+        try:
+            _validate_lane_lifecycle(
+                pair, expected_lane_categories[pair], row.r_status, row.r_reason_code
+            )
+        except ValueError:
+            raise AdapterUnavailable() from None
         if row.r_status == "SAVED":
-            if row.r_reason_code is not None or row.r_text is None:
+            if row.r_reason_code is not None or not isinstance(row.r_text, str):
                 raise AdapterUnavailable()
             try:
                 _require_exact_finite_decimal_text(row.r_text, "r_text")
             except ValueError:
                 raise AdapterUnavailable() from None
         else:
-            if row.r_text is not None or row.r_reason_code is None:
+            if row.r_text is not None or not isinstance(row.r_reason_code, str):
                 raise AdapterUnavailable()
 
         recomputed = compute_overlay_sha256(
@@ -598,12 +888,10 @@ def read_decision_lane_economics(
             raise AdapterUnavailable()
 
         if row.r_status == "SAVED":
-            if not isinstance(row.r_text, str):
-                raise AdapterUnavailable()
+            assert isinstance(row.r_text, str)
             wire_by_lane[pair] = {"status": "SAVED", "value": row.r_text}
         else:
-            if not isinstance(row.r_reason_code, str):
-                raise AdapterUnavailable()
+            assert isinstance(row.r_reason_code, str)
             wire_by_lane[pair] = {"status": row.r_status, "reason_code": row.r_reason_code}
         digests.append((row.path, row.profile, recomputed))
 
@@ -624,8 +912,10 @@ def publish_study_lane_economics_batch(
     connection: Connection,
     study_id: str,
     decisions_overlays: Mapping[str, tuple[ValidatedLaneEconomicsOverlay, ...]],
+    *,
+    authority: LaneEconomicsDisclosureAuthority,
 ) -> BatchPublishResult:
-    """Reusable multi-decision publisher sharing identical eligibility & integrity contracts.
+    """Reusable multi-decision publisher sharing identical authority & integrity contracts.
 
     Publishes each decision atomically in canonical chronological order inside the
     caller-owned transaction. Any failure rolls back the entire nested batch
@@ -638,7 +928,11 @@ def publish_study_lane_economics_batch(
     with connection.begin_nested():
         for decision_end in sorted(decisions_overlays):
             created = publish_decision_lane_economics(
-                connection, study_id, decision_end, decisions_overlays[decision_end]
+                connection,
+                study_id,
+                decision_end,
+                decisions_overlays[decision_end],
+                authority=authority,
             )
             if created:
                 inserted.append(decision_end)

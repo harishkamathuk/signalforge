@@ -9,9 +9,12 @@ from typing import Any
 import pytest
 
 from signalforge.persistence.research_lane_economics import (
+    MAX_R_TEXT_LENGTH,
     SOURCE_FIELD,
     SOURCE_SCHEMA,
+    LaneEconomicsDisclosureAuthority,
     compute_overlay_sha256,
+    extract_lane_economics_from_source_bytes,
     extract_lane_economics_overlay,
 )
 
@@ -56,8 +59,9 @@ def _closed_outcome(r_value: object) -> dict[str, Any]:
 
 
 def test_eligibility_before_access_never_reads_r_or_oos_on_ineligible_outcomes() -> None:
-    """REV-ECON-R1-01: Guarded fixtures raise if 'r' is touched on EXPIRED or censored rows."""
-    # 1. Boundary-censored outcome (terminal_event_bucket >= IS_END): must NOT touch 'r'.
+    """REV-ECON-R1-01 & REV03: Guarded fixtures forbid actual r/reason/entry/exit on OOS rows."""
+    # 1. Boundary-censored outcome (terminal_event_bucket > IS_END):
+    # must NOT touch actual 'r', 'state', 'reason', 'entry_bucket', or 'exit_bucket'.
     censored = GuardedOutcome(
         {
             "opportunity_id": "opp-censored",
@@ -69,9 +73,8 @@ def test_eligibility_before_access_never_reads_r_or_oos_on_ineligible_outcomes()
             "exit_bucket": "2026-07-01T00:05:00+00:00",
             "terminal_event_bucket": "2026-07-01T00:05:00+00:00",
             "r": "9.99",
-            "oos_exit_reason": "SECRET_OOS",
         },
-        forbidden_keys=frozenset({"r", "oos_exit_reason"}),
+        forbidden_keys=frozenset({"r", "state", "reason", "entry_bucket", "exit_bucket"}),
     )
     overlay_censored = extract_lane_economics_overlay(
         censored,
@@ -90,6 +93,35 @@ def test_eligibility_before_access_never_reads_r_or_oos_on_ineligible_outcomes()
         "status": "WITHHELD",
         "reason_code": "BOUNDARY_CENSORED",
     }
+
+    # 1b. Exact-split boundary (terminal_event_bucket == IS_END) with CLOSED state:
+    # must NOT touch 'r', 'reason', 'entry_bucket', or 'exit_bucket'.
+    exact_split_closed = GuardedOutcome(
+        {
+            "opportunity_id": "opp-split-closed",
+            "signal_interval_start": "2026-06-30T23:50:00+00:00",
+            "signal_interval_end": "2026-06-30T23:55:00+00:00",
+            "state": "CLOSED",
+            "reason": "STOP",
+            "entry_bucket": "2026-06-30T23:56:00+00:00",
+            "exit_bucket": "2026-07-01T00:00:00+00:00",
+            "terminal_event_bucket": "2026-07-01T00:00:00+00:00",
+            "r": "-1.00",
+        },
+        forbidden_keys=frozenset({"r", "reason", "entry_bucket", "exit_bucket"}),
+    )
+    overlay_split = extract_lane_economics_overlay(
+        exact_split_closed,
+        study_id=STUDY_ID,
+        qualification_id=QUAL_ID,
+        classification="FICTIONAL",
+        decision_end="2026-06-30T23:55:00+00:00",
+        path="BTC_OHLC_PATH_V1",
+        profile="REFERENCE_RAW",
+        result_sha256=RESULT_SHA,
+    )
+    assert overlay_split.r_status == "WITHHELD"
+    assert overlay_split.r_reason_code == "BOUNDARY_CENSORED"
 
     # 2. EXPIRED outcome: must NOT touch 'r'.
     expired = GuardedOutcome(
@@ -240,3 +272,142 @@ def test_exact_finite_decimal_fidelity_missingness_and_domain_digest() -> None:
         r_text="1.50",
     )
     assert d1 != d2
+
+
+def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos() -> None:
+    """REV02 & REV03: Source-byte SHA-256 binding, unique opportunity lookup, OOS protection."""
+    import hashlib
+    import json
+
+    doc = {
+        "schema": SOURCE_SCHEMA,
+        "outcomes": [
+            {
+                "opportunity_id": "opp-is-target",
+                "signal_interval_start": SIGNAL_START,
+                "signal_interval_end": DECISION_END,
+                "state": "CLOSED",
+                "reason": "TARGET",
+                "entry_bucket": "2026-01-01T00:06:00+00:00",
+                "exit_bucket": "2026-01-01T00:10:00+00:00",
+                "terminal_event_bucket": "2026-01-01T00:10:00+00:00",
+                "r": "1.50",
+            },
+            {
+                "opportunity_id": "opp-boundary-oos",
+                "signal_interval_start": "2026-06-30T23:50:00+00:00",
+                "signal_interval_end": "2026-06-30T23:55:00+00:00",
+                "state": "CLOSED",
+                "reason": "TARGET",
+                "entry_bucket": "2026-06-30T23:56:00+00:00",
+                "exit_bucket": "2026-07-01T00:05:00+00:00",
+                "terminal_event_bucket": "2026-07-01T00:05:00+00:00",
+                "r": "99.99",
+            },
+        ],
+    }
+    raw = json.dumps(doc).encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()
+
+    # 1. Valid IS-contained outcome binds exact opportunity_id and actual file digest.
+    ov, accessed = extract_lane_economics_from_source_bytes(
+        raw,
+        expected_result_sha256=digest,
+        study_id=STUDY_ID,
+        qualification_id=QUAL_ID,
+        classification="AUTHENTIC",
+        decision_end=DECISION_END,
+        path="BTC_OHLC_PATH_V1",
+        profile="REFERENCE_RAW",
+    )
+    assert ov.opportunity_id == "opp-is-target"
+    assert ov.result_sha256 == digest
+    assert ov.r_status == "SAVED"
+    assert ov.r_text == "1.50"
+    assert "r" in accessed
+
+    # 2. Boundary-censored outcome NEVER accesses r/state/reason/entry/exit.
+    ov_oos, accessed_oos = extract_lane_economics_from_source_bytes(
+        raw,
+        expected_result_sha256=digest,
+        study_id=STUDY_ID,
+        qualification_id=QUAL_ID,
+        classification="AUTHENTIC",
+        decision_end="2026-06-30T23:55:00+00:00",
+        path="BTC_OHLC_PATH_V1",
+        profile="REFERENCE_RAW",
+    )
+    assert ov_oos.r_status == "WITHHELD"
+    assert ov_oos.r_reason_code == "BOUNDARY_CENSORED"
+    assert not (set(accessed_oos) & {"r", "state", "reason", "entry_bucket", "exit_bucket"})
+
+    # 3. Digest mismatch fails closed.
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        extract_lane_economics_from_source_bytes(
+            raw,
+            expected_result_sha256="0" * 64,
+            study_id=STUDY_ID,
+            qualification_id=QUAL_ID,
+            classification="AUTHENTIC",
+            decision_end=DECISION_END,
+            path="BTC_OHLC_PATH_V1",
+            profile="REFERENCE_RAW",
+        )
+
+
+def test_r_text_length_aligned_with_atlas_2048_ceiling() -> None:
+    """REV06: Backend and Atlas enforce the exact same 2048-char finite decimal ceiling."""
+    at_limit = "1." + ("0" * (MAX_R_TEXT_LENGTH - 3)) + "5"
+    assert len(at_limit) == MAX_R_TEXT_LENGTH
+    ov = extract_lane_economics_overlay(
+        _closed_outcome(at_limit),
+        study_id=STUDY_ID,
+        qualification_id=QUAL_ID,
+        classification="FICTIONAL",
+        decision_end=DECISION_END,
+        path="BTC_OHLC_PATH_V1",
+        profile="REFERENCE_RAW",
+        result_sha256=RESULT_SHA,
+    )
+    assert ov.r_text == at_limit
+
+    over_limit = "1." + ("0" * (MAX_R_TEXT_LENGTH - 2)) + "5"
+    assert len(over_limit) == MAX_R_TEXT_LENGTH + 1
+    with pytest.raises(ValueError, match="exceeds admitted length limit"):
+        extract_lane_economics_overlay(
+            _closed_outcome(over_limit),
+            study_id=STUDY_ID,
+            qualification_id=QUAL_ID,
+            classification="FICTIONAL",
+            decision_end=DECISION_END,
+            path="BTC_OHLC_PATH_V1",
+            profile="REFERENCE_RAW",
+            result_sha256=RESULT_SHA,
+        )
+
+
+def test_disclosure_authority_contract_validation() -> None:
+    """REV01: Representative authority requires non-empty canonical decisions and active state."""
+    with pytest.raises(ValueError, match="non-empty allowed_decisions"):
+        LaneEconomicsDisclosureAuthority(
+            authority_id="D-ECON-1-R1",
+            study_id=STUDY_ID,
+            qualification_id=QUAL_ID,
+            scope_kind="REPRESENTATIVE_SELECTION",
+            allowed_decisions=frozenset(),
+        )
+
+    flag = {"active": True}
+    auth = LaneEconomicsDisclosureAuthority(
+        authority_id="D-ECON-1-R1",
+        study_id=STUDY_ID,
+        qualification_id=QUAL_ID,
+        scope_kind="REPRESENTATIVE_SELECTION",
+        allowed_decisions=frozenset({DECISION_END}),
+        is_active_check=lambda: flag["active"],
+    )
+    assert auth.is_currently_active() is True
+    assert auth.permits_decision(DECISION_END) is True
+    assert auth.permits_decision("2026-01-01T00:10:00+00:00") is False
+    flag["active"] = False
+    assert auth.is_currently_active() is False

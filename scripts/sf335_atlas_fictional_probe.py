@@ -46,7 +46,8 @@ ROLE = "sf335_fixture_reader"
 # even for this categorical fixture. Keep grants and teardown symmetric.
 TABLES = (
     "research_qualifications, research_studies, research_decisions, research_outcomes, "
-    "research_charts, research_chart_lanes, research_chart_candles"
+    "research_charts, research_chart_lanes, research_chart_candles, "
+    "research_chart_lane_economics"
 )
 FIRST = (IS_START + timedelta(minutes=5)).isoformat()
 SECOND = (IS_START + timedelta(minutes=10)).isoformat()
