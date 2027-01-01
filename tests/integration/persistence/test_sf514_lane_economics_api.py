@@ -917,11 +917,14 @@ def test_sf514_bounded_selection_renewal_budget_at_representative_cardinality() 
     view_closed = _shifted_view(FIXTURE_VIEW, 0, all_closed=True)
     k_rep = view_closed["decision"]["signal_interval_end"]
 
-    # Populate 500 representative fictional IS decisions (2,000 research_outcomes rows).
+    # Populate 500 representative fictional IS decisions (2,000 research_outcomes rows),
+    # with all 499 additional decisions strictly AFTER k_rep within IS.
     row_list: list[tuple[str, str, str, str]] = [
         (k_rep, p, f, "TARGET" if p == "BTC_OHLC_PATH_V1" else "STOP") for p, f in LANES
     ]
-    base_dt = IS_START + timedelta(days=5)
+    from signalforge.explorer.scope import utc
+
+    base_dt = utc(k_rep)
     for idx in range(1, 500):
         dt_iso = (base_dt + timedelta(minutes=5 * idx)).isoformat()
         for p, f in LANES:
@@ -968,6 +971,9 @@ def test_sf514_bounded_selection_renewal_budget_at_representative_cardinality() 
             assert st == 200
             payload_bytes = len(body)
             assert payload_bytes <= 256 * 1024
+            lanes = json.loads(body)["chart"]["view"]["lanes"]
+            for p, f in LANES:
+                assert lanes[f][p]["r"] == {"status": "SAVED", "value": "1.50"}
             timings_ms.append(elapsed_ms)
 
         # Renewal budget: each dual-transaction readback must stay well under 250ms
