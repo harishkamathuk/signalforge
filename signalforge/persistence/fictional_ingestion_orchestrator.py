@@ -117,7 +117,12 @@ class FictionalIngestionRequest:
 
 @dataclass(frozen=True, slots=True)
 class OrchestrationResult:
-    """Sanitised end-to-end orchestration result with stage-level timings."""
+    """Sanitised end-to-end orchestration result with stage-level timings.
+
+    When ``committed`` is ``False``, ``row_count`` represents prepared rows (if
+    normalisation completed) rather than verified committed rows, and
+    ``missing_interval_count`` describes the detected chunk or grid gap.
+    """
 
     status: OrchestrationStatus
     committed: bool
@@ -214,7 +219,7 @@ class FictionalHistoricalIngestionOrchestrator:
 
     def _preflight(
         self, request: FictionalIngestionRequest
-    ) -> tuple[HistoricalAcquisitionRequest, str]:
+    ) -> tuple[HistoricalAcquisitionRequest, str, str]:
         """Phase A: pure in-memory admission before any filesystem, HTTP, or DB I/O."""
         if request.classification != "FICTIONAL":
             raise _OrchestrationFailure(
@@ -292,7 +297,7 @@ class FictionalHistoricalIngestionOrchestrator:
                 "WINDOW_NOT_FIVE_MINUTE_MULTIPLE",
                 "Canonical HistoricalBarGrid requires window length divisible by 5 minutes",
             )
-        return acq_req, dsn
+        return acq_req, dsn, plan.acquisition_plan_id
 
     def ingest(self, request: FictionalIngestionRequest) -> OrchestrationResult:
         """Run pure preflight, metadata check, acquisition, normalisation, staging & publication."""
@@ -301,26 +306,48 @@ class FictionalHistoricalIngestionOrchestrator:
         chunks_acquired = 0
         chunks_reused = 0
         try:
-            acq_req, dsn = self._preflight(request)
+            acq_req, dsn, expected_plan_id = self._preflight(request)
+            plan_id = expected_plan_id
             t_preflight = time.perf_counter()
 
             # Phase B: Permitted metadata I/O only (staging containment + DB marker/compat).
             _verify_staging_containment(self._authorised_staging_root, request.staging_dir)
-            with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as conn:
-                _require_database_marker(conn, authentic=False)
-                start_utc = to_utc(request.requested_start)
-                end_utc = to_utc(request.requested_end)
-                existing_rows = conn.execute(
-                    "SELECT storage_key, classification, qualification_status, price_unit, "
-                    "volume_unit, execution_valid, manifest "
-                    "FROM market_datasets "
-                    "WHERE instrument_id=%s AND interval_minutes=%s "
-                    "AND coverage_start < %s AND coverage_end > %s",
-                    (request.logical_instrument_id, request.interval_minutes, end_utc, start_utc),
-                ).fetchall()
+            try:
+                conn_cm = psycopg.connect(dsn, row_factory=dict_row, autocommit=True)
+            except psycopg.Error as exc:
+                raise _OrchestrationFailure(
+                    OrchestrationStatus.INCOMPLETE_ACQUISITION,
+                    "DATABASE_METADATA_UNAVAILABLE",
+                    f"Disposable database unavailable before publication: {type(exc).__name__}",
+                ) from exc
+            with conn_cm as conn:
+                try:
+                    _require_database_marker(conn, authentic=False)
+                    start_utc = to_utc(request.requested_start)
+                    end_utc = to_utc(request.requested_end)
+                    existing_rows = conn.execute(
+                        "SELECT storage_key, classification, qualification_status, price_unit, "
+                        "volume_unit, execution_valid, manifest, lineage "
+                        "FROM market_datasets "
+                        "WHERE instrument_id=%s AND interval_minutes=%s "
+                        "AND coverage_start < %s AND coverage_end > %s",
+                        (
+                            request.logical_instrument_id,
+                            request.interval_minutes,
+                            end_utc,
+                            start_utc,
+                        ),
+                    ).fetchall()
+                except psycopg.Error as exc:
+                    raise _OrchestrationFailure(
+                        OrchestrationStatus.INCOMPLETE_ACQUISITION,
+                        "DATABASE_METADATA_UNAVAILABLE",
+                        f"Metadata query failed before publication: {type(exc).__name__}",
+                    ) from exc
                 expected_resolved = f"{request.provider_symbol}#27"
                 for row in existing_rows:
                     manifest_obj = row.get("manifest") or {}
+                    lineage_obj = row.get("lineage") or {}
                     if (
                         row["classification"] != "FICTIONAL"
                         or row["qualification_status"] != "FICTIONAL"
@@ -328,10 +355,14 @@ class FictionalHistoricalIngestionOrchestrator:
                         or row["price_unit"] != request.price_unit
                         or row["volume_unit"] != request.volume_unit
                         or manifest_obj.get("provider") != "fixture"
+                        or manifest_obj.get("acquisition_adapter") != "repository-fixture"
+                        or manifest_obj.get("canonicalisation_version")
+                        != _CANONICALISATION_VERSION
                         or manifest_obj.get("price_basis") != HistoricalPriceBasis.TRADED.value
                         or manifest_obj.get("corporate_action_policy")
                         != request.corporate_action_policy.value
                         or manifest_obj.get("resolved_provider_instrument") != expected_resolved
+                        or lineage_obj.get("acquisition_plan_id") != expected_plan_id
                     ):
                         raise _OrchestrationFailure(
                             OrchestrationStatus.CONFLICT_REJECTED,
@@ -591,7 +622,26 @@ class FictionalHistoricalIngestionOrchestrator:
                 error_code="DATABASE_ERROR",
                 error_detail=type(exc).__name__,
             )
-        except (OSError, ValueError) as exc:
+        except OSError as exc:
+            t_end = time.perf_counter()
+            return OrchestrationResult(
+                status=OrchestrationStatus.INTEGRITY_FAILED,
+                committed=False,
+                storage_key=None,
+                prepared_storage_key=None,
+                source_dataset_id=None,
+                acquisition_plan_id=plan_id,
+                chunks_acquired=chunks_acquired,
+                chunks_reused=chunks_reused,
+                row_count=0,
+                missing_interval_count=0,
+                qualification_status="FICTIONAL",
+                execution_valid=False,
+                timings_ms={"total_ms": round((t_end - t0) * 1000.0, 3)},
+                error_code="FILESYSTEM_IO_ERROR",
+                error_detail=type(exc).__name__,
+            )
+        except ValueError as exc:
             t_end = time.perf_counter()
             return OrchestrationResult(
                 status=OrchestrationStatus.VALIDATION_FAILED,

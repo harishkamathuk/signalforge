@@ -331,3 +331,76 @@ def test_case6_wrong_units_restricted_window_or_bad_db_zero_io(
     res = orch.ingest(_make_req(tmp_path, **overrides))
     assert res.status == expected_status
     assert res.storage_key is None
+
+
+@pytest.mark.parametrize(
+    ("bad_field", "bad_value"),
+    [
+        ("qualification_status", "UNQUALIFIED_HISTORICAL_METADATA"),
+        ("canonicalisation_version", "legacy-v0"),
+        ("acquisition_plan_id", "f" * 64),
+    ],
+)
+def test_rev02_incompatible_overlapping_provenance_or_qualification_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_field: str, bad_value: str
+) -> None:
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=lambda _u: pytest.fail("HTTP must not be called on incompatible overlap"),
+        authorised_custody_root=tmp_path,
+    )
+    orch = FictionalHistoricalIngestionOrchestrator(
+        adapter=adapter, authorised_staging_root=tmp_path
+    )
+    req = _make_req(tmp_path)
+    _, _, expected_plan_id = orch._preflight(req)
+    row: dict[str, Any] = {
+        "storage_key": "a" * 64,
+        "classification": "FICTIONAL",
+        "qualification_status": "FICTIONAL",
+        "execution_valid": False,
+        "price_unit": "USD",
+        "volume_unit": "CONTRACT_COUNT",
+        "manifest": {
+            "provider": "fixture",
+            "acquisition_adapter": "repository-fixture",
+            "canonicalisation_version": "fictional-orchestrator-v1",
+            "price_basis": "traded",
+            "corporate_action_policy": "not_applicable",
+            "resolved_provider_instrument": "BTCUSD#27",
+        },
+        "lineage": {"acquisition_plan_id": expected_plan_id},
+    }
+    if bad_field == "qualification_status":
+        row["qualification_status"] = bad_value
+    elif bad_field == "canonicalisation_version":
+        row["manifest"]["canonicalisation_version"] = bad_value
+    else:
+        row["lineage"]["acquisition_plan_id"] = bad_value
+
+    monkeypatch.setattr(orch_mod.psycopg, "connect", lambda *_a, **_kw: _FakeConn([row]))
+    res = orch.ingest(req)
+    assert res.status == OrchestrationStatus.CONFLICT_REJECTED
+    assert res.error_code == "INCOMPATIBLE_EXISTING_COVERAGE"
+
+
+def test_rev05_boundary_specific_db_unavailable_and_filesystem_io_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=lambda _u: pytest.fail("HTTP must not be called when DB is unavailable"),
+        authorised_custody_root=tmp_path,
+    )
+    orch = FictionalHistoricalIngestionOrchestrator(
+        adapter=adapter, authorised_staging_root=tmp_path
+    )
+    monkeypatch.setattr(
+        orch_mod.psycopg,
+        "connect",
+        lambda *_a, **_kw: (_ for _ in ()).throw(psycopg.OperationalError("db down")),
+    )
+    res = orch.ingest(_make_req(tmp_path))
+    assert res.status == OrchestrationStatus.INCOMPLETE_ACQUISITION
+    assert res.committed is False
+    assert res.error_code == "DATABASE_METADATA_UNAVAILABLE"
