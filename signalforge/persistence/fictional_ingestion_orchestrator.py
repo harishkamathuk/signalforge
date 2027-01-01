@@ -59,7 +59,10 @@ from signalforge.research.historical_bars import (
     HistoricalDatasetManifest,
     HistoricalPriceBasis,
 )
-from signalforge.research.historical_dataset_store import LocalHistoricalDatasetStore
+from signalforge.research.historical_dataset_store import (
+    HistoricalDatasetStoreError,
+    LocalHistoricalDatasetStore,
+)
 from signalforge.research.historical_grid import HistoricalBarGrid
 
 _ONE_MINUTE = timedelta(minutes=1)
@@ -117,7 +120,9 @@ class OrchestrationResult:
     """Sanitised end-to-end orchestration result with stage-level timings."""
 
     status: OrchestrationStatus
+    committed: bool
     storage_key: str | None
+    prepared_storage_key: str | None
     source_dataset_id: str | None
     acquisition_plan_id: str | None
     chunks_acquired: int
@@ -307,24 +312,31 @@ class FictionalHistoricalIngestionOrchestrator:
                 end_utc = to_utc(request.requested_end)
                 existing_rows = conn.execute(
                     "SELECT storage_key, classification, qualification_status, price_unit, "
-                    "volume_unit, manifest "
+                    "volume_unit, execution_valid, manifest "
                     "FROM market_datasets "
                     "WHERE instrument_id=%s AND interval_minutes=%s "
-                    "AND coverage_start=%s AND coverage_end=%s",
-                    (request.logical_instrument_id, request.interval_minutes, start_utc, end_utc),
+                    "AND coverage_start < %s AND coverage_end > %s",
+                    (request.logical_instrument_id, request.interval_minutes, end_utc, start_utc),
                 ).fetchall()
+                expected_resolved = f"{request.provider_symbol}#27"
                 for row in existing_rows:
+                    manifest_obj = row.get("manifest") or {}
                     if (
                         row["classification"] != "FICTIONAL"
+                        or row["qualification_status"] != "FICTIONAL"
+                        or row["execution_valid"] is not False
                         or row["price_unit"] != request.price_unit
                         or row["volume_unit"] != request.volume_unit
-                        or row["manifest"].get("corporate_action_policy")
+                        or manifest_obj.get("provider") != "fixture"
+                        or manifest_obj.get("price_basis") != HistoricalPriceBasis.TRADED.value
+                        or manifest_obj.get("corporate_action_policy")
                         != request.corporate_action_policy.value
+                        or manifest_obj.get("resolved_provider_instrument") != expected_resolved
                     ):
                         raise _OrchestrationFailure(
                             OrchestrationStatus.CONFLICT_REJECTED,
                             "INCOMPATIBLE_EXISTING_COVERAGE",
-                            "Existing dataset for this coverage has incompatible metadata",
+                            "Overlapping dataset has incompatible SF-505 metadata/provenance",
                         )
                 t_meta = time.perf_counter()
 
@@ -341,6 +353,7 @@ class FictionalHistoricalIngestionOrchestrator:
                         _map_acq_status(acq_res.status),
                         acq_res.error_code or "ACQUISITION_FAILED",
                         acq_res.error_detail or "Fictional acquisition failed",
+                        missing_interval_count=acq_res.missing_interval_count,
                     )
                 assert acq_res.custody_dir is not None and plan_id is not None
                 t_acq = time.perf_counter()
@@ -461,12 +474,22 @@ class FictionalHistoricalIngestionOrchestrator:
                     price_unit=request.price_unit,
                     volume_unit=request.volume_unit,
                 )
-                pub_status_raw = _publish_reconciled(conn, dsn, batch, authentic=False)
+                pub_status = OrchestrationStatus(
+                    _publish_reconciled(conn, dsn, batch, authentic=False)
+                )
                 t_end = time.perf_counter()
+                committed = pub_status in {
+                    OrchestrationStatus.INGESTED,
+                    OrchestrationStatus.ALREADY_INGESTED,
+                    OrchestrationStatus.INGESTED_RECONCILED,
+                }
+                prepared_key = str(batch.parent["storage_key"])
 
                 return OrchestrationResult(
-                    status=OrchestrationStatus(pub_status_raw),
-                    storage_key=str(batch.parent["storage_key"]),
+                    status=pub_status,
+                    committed=committed,
+                    storage_key=prepared_key if committed else None,
+                    prepared_storage_key=prepared_key,
                     source_dataset_id=str(dataset_id),
                     acquisition_plan_id=plan_id,
                     chunks_acquired=chunks_acquired,
@@ -489,7 +512,9 @@ class FictionalHistoricalIngestionOrchestrator:
             t_end = time.perf_counter()
             return OrchestrationResult(
                 status=failure.status,
+                committed=False,
                 storage_key=None,
+                prepared_storage_key=None,
                 source_dataset_id=None,
                 acquisition_plan_id=plan_id,
                 chunks_acquired=chunks_acquired,
@@ -502,16 +527,39 @@ class FictionalHistoricalIngestionOrchestrator:
                 error_code=failure.code,
                 error_detail=failure.detail,
             )
+        except HistoricalDatasetStoreError as exc:
+            t_end = time.perf_counter()
+            return OrchestrationResult(
+                status=OrchestrationStatus.INTEGRITY_FAILED,
+                committed=False,
+                storage_key=None,
+                prepared_storage_key=None,
+                source_dataset_id=None,
+                acquisition_plan_id=plan_id,
+                chunks_acquired=chunks_acquired,
+                chunks_reused=chunks_reused,
+                row_count=0,
+                missing_interval_count=0,
+                qualification_status="FICTIONAL",
+                execution_valid=False,
+                timings_ms={"total_ms": round((t_end - t0) * 1000.0, 3)},
+                error_code="STAGING_STORE_ERROR",
+                error_detail=str(exc),
+            )
         except MarketDataError as exc:
             t_end = time.perf_counter()
-            status = (
-                OrchestrationStatus.CONFLICT_REJECTED
-                if "conflict" in str(exc).lower()
-                else OrchestrationStatus.ACCESS_DENIED
-            )
+            msg = str(exc).lower()
+            if "conflict" in msg:
+                mapped = OrchestrationStatus.CONFLICT_REJECTED
+            elif "payload differs" in msg or "digest" in msg:
+                mapped = OrchestrationStatus.INTEGRITY_FAILED
+            else:
+                mapped = OrchestrationStatus.ACCESS_DENIED
             return OrchestrationResult(
-                status=status,
+                status=mapped,
+                committed=False,
                 storage_key=None,
+                prepared_storage_key=None,
                 source_dataset_id=None,
                 acquisition_plan_id=plan_id,
                 chunks_acquired=chunks_acquired,
@@ -522,5 +570,43 @@ class FictionalHistoricalIngestionOrchestrator:
                 execution_valid=False,
                 timings_ms={"total_ms": round((t_end - t0) * 1000.0, 3)},
                 error_code="MARKET_DATA_ERROR",
+                error_detail=str(exc),
+            )
+        except psycopg.Error as exc:
+            t_end = time.perf_counter()
+            return OrchestrationResult(
+                status=OrchestrationStatus.NOT_COMMITTED_RETRY,
+                committed=False,
+                storage_key=None,
+                prepared_storage_key=None,
+                source_dataset_id=None,
+                acquisition_plan_id=plan_id,
+                chunks_acquired=chunks_acquired,
+                chunks_reused=chunks_reused,
+                row_count=0,
+                missing_interval_count=0,
+                qualification_status="FICTIONAL",
+                execution_valid=False,
+                timings_ms={"total_ms": round((t_end - t0) * 1000.0, 3)},
+                error_code="DATABASE_ERROR",
+                error_detail=type(exc).__name__,
+            )
+        except (OSError, ValueError) as exc:
+            t_end = time.perf_counter()
+            return OrchestrationResult(
+                status=OrchestrationStatus.VALIDATION_FAILED,
+                committed=False,
+                storage_key=None,
+                prepared_storage_key=None,
+                source_dataset_id=None,
+                acquisition_plan_id=plan_id,
+                chunks_acquired=chunks_acquired,
+                chunks_reused=chunks_reused,
+                row_count=0,
+                missing_interval_count=0,
+                qualification_status="FICTIONAL",
+                execution_valid=False,
+                timings_ms={"total_ms": round((t_end - t0) * 1000.0, 3)},
+                error_code="NORMALISATION_ERROR",
                 error_detail=str(exc),
             )

@@ -233,7 +233,30 @@ def test_case4_gap_rejection_strict_complete_grid(
     monkeypatch.setattr(orch_mod.psycopg, "connect", lambda *_a, **_kw: _FakeConn())
     res = orch.ingest(_make_req(tmp_path))
     assert res.status == OrchestrationStatus.INCOMPLETE_ACQUISITION
+    assert res.committed is False
     assert res.storage_key is None
+    assert res.missing_interval_count == 1
+
+
+def test_rev03_distinguishes_prepared_key_from_committed_storage_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=_mock_transport(calls), authorised_custody_root=tmp_path
+    )
+    orch = FictionalHistoricalIngestionOrchestrator(
+        adapter=adapter, authorised_staging_root=tmp_path
+    )
+    monkeypatch.setattr(orch_mod.psycopg, "connect", lambda *_a, **_kw: _FakeConn())
+    monkeypatch.setattr(
+        orch_mod, "_publish_reconciled", lambda *_a, **_kw: "COMMIT_UNKNOWN_RETRY_VERIFY"
+    )
+    res = orch.ingest(_make_req(tmp_path))
+    assert res.status == OrchestrationStatus.COMMIT_UNKNOWN_RETRY_VERIFY
+    assert res.committed is False
+    assert res.storage_key is None
+    assert res.prepared_storage_key is not None
 
 
 def test_case5_conflicting_existing_coverage_rejected_before_fetch(
@@ -251,9 +274,15 @@ def test_case5_conflicting_existing_coverage_rejected_before_fetch(
             "storage_key": "a" * 64,
             "classification": "FICTIONAL",
             "qualification_status": "FICTIONAL",
+            "execution_valid": False,
             "price_unit": "INR",  # Contradicts USD
             "volume_unit": "CONTRACT_COUNT",
-            "manifest": {"corporate_action_policy": "not_applicable"},
+            "manifest": {
+                "provider": "fixture",
+                "price_basis": "traded",
+                "corporate_action_policy": "not_applicable",
+                "resolved_provider_instrument": "BTCUSD#27",
+            },
         }
     ]
     monkeypatch.setattr(

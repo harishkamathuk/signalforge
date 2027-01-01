@@ -652,3 +652,138 @@ def test_authentic_publish_conflict_and_reconciled_recovery(connect, source, mon
             market_data_cli._publish_reconciled(conn, dsn, prepared, authentic=True)
             == "INGESTED_RECONCILED"
         )
+
+
+def test_sf511_fictional_orchestrator_end_to_end_postgres_and_recovery(
+    connect, tmp_path, monkeypatch
+):
+    """Verify real PostgreSQL end-to-end orchestration, readback, repeat, and recovery (REV01)."""
+    from datetime import UTC, datetime
+    from urllib.parse import parse_qs, urlparse
+
+    from signalforge.adapters.delta_india.historical_adapter import (
+        FICTIONAL_PROVIDER,
+        DeltaIndiaHistoricalAdapter,
+        MockHttpResponse,
+    )
+    from signalforge.persistence import market_data_cli
+    from signalforge.persistence.fictional_ingestion_orchestrator import (
+        FictionalHistoricalIngestionOrchestrator,
+        FictionalIngestionRequest,
+        OrchestrationStatus,
+    )
+    from signalforge.research.historical_bars import CorporateActionPolicy
+
+    calls: list[str] = []
+
+    def transport(url: str) -> MockHttpResponse:
+        calls.append(url)
+        parsed = urlparse(url)
+        if parsed.path.startswith("/v2/products/"):
+            return MockHttpResponse(
+                200,
+                json.dumps(
+                    {
+                        "success": True,
+                        "result": {
+                            "id": 27,
+                            "symbol": "BTCUSD",
+                            "contract_type": "perpetual_futures",
+                            "contract_unit_currency": "BTC",
+                            "quoting_asset": {"symbol": "USD"},
+                            "settling_asset": {"symbol": "USD"},
+                            "tick_size": "0.5",
+                            "contract_value": "0.001",
+                        },
+                    }
+                ).encode("utf-8"),
+            )
+        qs = parse_qs(parsed.query)
+        ts = int(qs["start"][0])
+        end_ts = int(qs["end"][0])
+        rows = []
+        while ts <= end_ts:
+            rows.append(
+                {
+                    "time": ts,
+                    "open": 100.25,
+                    "high": 101.5,
+                    "low": 99.75,
+                    "close": 100.5,
+                    "volume": 42,
+                }
+            )
+            ts += 60
+        return MockHttpResponse(200, json.dumps({"success": True, "result": rows}).encode("utf-8"))
+
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=transport,
+        authorised_custody_root=tmp_path,
+        clock=lambda: datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
+    )
+    orch = FictionalHistoricalIngestionOrchestrator(
+        adapter=adapter, authorised_staging_root=tmp_path
+    )
+    req = FictionalIngestionRequest(
+        logical_instrument_id="SYNTH_DELTA:BTCUSD",
+        exchange="SYNTH_DELTA",
+        symbol="BTCUSD",
+        instrument_kind="PERPETUAL",
+        provider_symbol="BTCUSD",
+        provider=FICTIONAL_PROVIDER,
+        interval_minutes=1,
+        requested_start=datetime(2025, 11, 1, 0, 0, tzinfo=UTC),
+        requested_end=datetime(2025, 11, 1, 0, 10, tzinfo=UTC),
+        classification="FICTIONAL",
+        price_unit="USD",
+        volume_unit="CONTRACT_COUNT",
+        corporate_action_policy=CorporateActionPolicy.NOT_APPLICABLE,
+        raw_custody_dir=tmp_path / "custody",
+        staging_dir=tmp_path / "staging",
+        database_url=os.environ["DATABASE_URL"],
+        chunk_minutes=5,
+    )
+
+    # 1. Real end-to-end PostgreSQL ingestion + exact readback & Decimal fidelity.
+    first = orch.ingest(req)
+    assert first.status == OrchestrationStatus.INGESTED
+    assert first.committed is True
+    assert first.storage_key is not None
+    assert first.row_count == 10
+    with connect() as conn, conn.transaction():
+        parent, stored = verify(conn, first.storage_key, expected_classification="FICTIONAL")
+        assert len(stored) == 10
+        assert stored[0].open.value == Decimal("100.25")
+        assert parent["price_unit"] == "USD"
+        assert parent["volume_unit"] == "CONTRACT_COUNT"
+
+    # 2. Idempotent repeat makes zero HTTP calls.
+    calls.clear()
+    repeat = orch.ingest(req)
+    assert repeat.status == OrchestrationStatus.ALREADY_INGESTED
+    assert repeat.committed is True
+    assert repeat.storage_key == first.storage_key
+    assert calls == []
+
+    # 3. Uncertain commit after commit reconciles to INGESTED_RECONCILED.
+    monkeypatch.setattr(
+        market_data_cli,
+        "publish",
+        lambda *_a, **_kw: (_ for _ in ()).throw(psycopg.OperationalError("lost commit")),
+    )
+    reconciled = orch.ingest(req)
+    assert reconciled.status == OrchestrationStatus.INGESTED_RECONCILED
+    assert reconciled.committed is True
+    assert reconciled.storage_key == first.storage_key
+
+    # 4. Uncommitted disconnect on a fresh window returns NOT_COMMITTED_RETRY with committed=False.
+    fresh_req = replace(
+        req,
+        requested_start=datetime(2025, 11, 2, 0, 0, tzinfo=UTC),
+        requested_end=datetime(2025, 11, 2, 0, 5, tzinfo=UTC),
+    )
+    uncommitted = orch.ingest(fresh_req)
+    assert uncommitted.status == OrchestrationStatus.NOT_COMMITTED_RETRY
+    assert uncommitted.committed is False
+    assert uncommitted.storage_key is None
+    assert uncommitted.prepared_storage_key is not None
