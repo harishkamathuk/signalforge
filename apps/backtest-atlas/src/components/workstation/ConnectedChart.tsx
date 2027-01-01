@@ -77,20 +77,15 @@ function describe(field: PriceField | RField) {
 }
 
 function describeLaneRBadge(lane: Lane): string {
-  if (lane.membership === 'BLOCKED') return 'No fill';
-  const r = lane.r;
-  if (r.status === 'SAVED') return `${r.value}R`;
-  if (r.status === 'NOT_APPLICABLE') return 'No fill';
-  if (r.status === 'WITHHELD') {
-    return r.reason_code === 'BOUNDARY_CENSORED' ? 'R censored' : 'R withheld';
-  }
+  if (lane.membership === 'BLOCKED' || lane.r.status === 'NOT_APPLICABLE') return 'No fill';
+  if (lane.r.status === 'SAVED') return `${lane.r.value}R`;
+  if (lane.r.status === 'WITHHELD') return lane.r.reason_code === 'BOUNDARY_CENSORED' ? 'R censored' : 'R withheld';
   return 'R unavailable';
 }
 
 function laneTone(lane: Lane): Tone {
   if (lane.membership === 'BLOCKED') return 'neutral';
-  if (lane.state === 'EXPIRED') return 'pending';
-  return lane.reason === 'TARGET' ? 'positive' : 'negative';
+  return lane.state === 'EXPIRED' ? 'pending' : lane.reason === 'TARGET' ? 'positive' : 'negative';
 }
 
 function laneHeadline(lane: Lane): string {
@@ -99,21 +94,16 @@ function laneHeadline(lane: Lane): string {
 }
 
 function bucketDurationMinutes(lane: Lane): number | null {
-  if (lane.membership !== 'CREATED' || lane.state !== 'CLOSED' || !lane.entry_bucket || !lane.exit_bucket) {
-    return null;
-  }
+  if (lane.membership !== 'CREATED' || lane.state !== 'CLOSED' || !lane.entry_bucket || !lane.exit_bucket) return null;
   const diff = Math.round((Date.parse(lane.exit_bucket) - Date.parse(lane.entry_bucket)) / 60_000);
   return Number.isFinite(diff) && diff >= 0 ? diff : null;
 }
 
 function hasLaneDisagreement(view: ChartView): boolean {
-  const outcomes = new Set(
-    choices.map(({ profile, path }) => {
-      const lane = view.lanes[profile][path];
-      return lane.membership === 'BLOCKED' ? 'BLOCKED' : lane.state + ':' + lane.reason;
-    }),
-  );
-  return outcomes.size > 1;
+  return new Set(choices.map(({ profile, path }) => {
+    const lane = view.lanes[profile][path];
+    return lane.membership === 'BLOCKED' ? 'BLOCKED' : lane.state + ':' + lane.reason;
+  })).size > 1;
 }
 
 function ConnectedTimeline({ view, lane }: { view: ChartView; lane: Lane }) {

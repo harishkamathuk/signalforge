@@ -746,7 +746,9 @@ def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin
         }
     )
     sid, qid = provenance.study_id(), provenance.qualification_id
-    rows = tuple(
+    # First test: earlier uncharted matching decision -> explicit UNCHARTED_EARLIEST_CANDIDATE
+    # (never silently substitutes later charted decision).
+    rows_with_uncharted = tuple(
         sorted(
             [
                 *[
@@ -760,41 +762,44 @@ def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin
             ]
         )
     )
+    sid_uncharted = secrets.token_hex(32)
+    qid_uncharted = secrets.token_hex(32)
+    rows_charted_only = tuple(
+        sorted(
+            [
+                (k_charted_closed, p, f, "TARGET" if p == "BTC_OHLC_PATH_V1" else "STOP")
+                for p, f in LANES
+            ]
+        )
+    )
     try:
         with engine.begin() as conn:
-            assert _publish_projection(conn, sid, qid, rows, provenance)
+            import_fictional_projection(conn, sid_uncharted, qid_uncharted, rows_with_uncharted)
+            publish_fictional_chart(conn, sid_uncharted, view_closed)
+            sel_uncharted = select_representative_candidates(conn, sid_uncharted)
+            assert sel_uncharted.earliest_four_closed == UNCHARTED_EARLIEST_CANDIDATE
+            assert sel_uncharted.earliest_mixed_closed == NO_ELIGIBLE_CANDIDATE
+
+        with engine.begin() as conn:
+            assert _publish_projection(conn, sid, qid, rows_charted_only, provenance)
             proj = projection(
                 sid, "AUTHENTIC", "a" * 64, {"schema": "sf367-chart-authentic-v1"}, view_closed
             )
             assert publish_chart(conn, sid, proj) is True
 
-            # REV01: Earlier uncharted matching decision -> explicit UNCHARTED_EARLIEST_CANDIDATE
-            # (never silently substitutes later charted decision).
             sel = select_representative_candidates(conn, sid)
-            assert sel.earliest_four_closed == UNCHARTED_EARLIEST_CANDIDATE
+            assert sel.earliest_four_closed == k_charted_closed
             assert sel.earliest_mixed_closed == NO_ELIGIBLE_CANDIDATE
 
-            # REV02: Authentic result_sha256 mismatch is rejected fail-closed before persistence.
-            full_auth = LaneEconomicsDisclosureAuthority(
-                authority_id="D-ECON-1-R1-TEST",
+            auth_rep = LaneEconomicsDisclosureAuthority(
+                authority_id="D-ECON-1-R1",
                 study_id=sid,
                 qualification_id=qid,
-                scope_kind="FULL_ELIGIBLE_IS",
+                scope_kind="REPRESENTATIVE_SELECTION",
+                allowed_decisions=sel.selected_decisions(),
             )
-            bad_overlays = _overlays_for_view(
-                view_closed,
-                study_id=sid,
-                qualification_id=qid,
-                classification="AUTHENTIC",
-                r_by_lane={pair: "1.25" for pair in LANES},
-                result_sha_by_lane={pair: "9" * 64 for pair in LANES},
-            )
-            with pytest.raises(ValueError, match="Authentic result_sha256 mismatch"):
-                publish_decision_lane_economics(
-                    conn, sid, k_charted_closed, bad_overlays, authority=full_auth
-                )
 
-            # REV02: Verified source-byte extraction binds opportunity_id + provenance pins.
+            # REV02: Authentic publication WITHOUT verified source bytes is rejected fail-closed.
             verified_overlays = tuple(
                 extract_lane_economics_from_source_bytes(
                     lane_source_bytes[(path, profile)],
@@ -808,9 +813,61 @@ def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin
                 )[0]
                 for path, profile in sorted(LANES)
             )
+            with pytest.raises(
+                ValueError, match="requires verified scenario-result-v2 source bytes"
+            ):
+                publish_decision_lane_economics(
+                    conn, sid, k_charted_closed, verified_overlays, authority=auth_rep
+                )
+
+            # REV02: Self-consistent fabricated overlay carrying CORRECT StudyProvenance pins
+            # and valid recomputed digest is rejected because it contradicts verified source bytes.
+            fabricated_overlays = _overlays_for_view(
+                view_closed,
+                study_id=sid,
+                qualification_id=qid,
+                classification="AUTHENTIC",
+                r_by_lane={pair: "9.99" for pair in LANES},
+                result_sha_by_lane=lane_digests,
+            )
+            with pytest.raises(ValueError, match="does not match verified source bytes"):
+                publish_decision_lane_economics(
+                    conn,
+                    sid,
+                    k_charted_closed,
+                    fabricated_overlays,
+                    authority=auth_rep,
+                    lane_source_bytes=lane_source_bytes,
+                )
+
+            # REV02: Mismatched result_sha256 pin is rejected before persistence.
+            bad_pin_overlays = _overlays_for_view(
+                view_closed,
+                study_id=sid,
+                qualification_id=qid,
+                classification="AUTHENTIC",
+                r_by_lane={pair: "1.25" for pair in LANES},
+                result_sha_by_lane={pair: "9" * 64 for pair in LANES},
+            )
+            with pytest.raises(ValueError, match="Authentic result_sha256 mismatch"):
+                publish_decision_lane_economics(
+                    conn,
+                    sid,
+                    k_charted_closed,
+                    bad_pin_overlays,
+                    authority=auth_rep,
+                    lane_source_bytes=lane_source_bytes,
+                )
+
+            # REV02: Verified source-byte extraction + mandatory source bytes publishes.
             assert (
                 publish_decision_lane_economics(
-                    conn, sid, k_charted_closed, verified_overlays, authority=full_auth
+                    conn,
+                    sid,
+                    k_charted_closed,
+                    verified_overlays,
+                    authority=auth_rep,
+                    lane_source_bytes=lane_source_bytes,
                 )
                 is True
             )
@@ -830,8 +887,9 @@ def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin
                         for p, f in LANES
                     },
                     expected_authentic_pins=wrong_pins,
-                    authority=full_auth,
+                    authority=auth_rep,
                 )
     finally:
         _cleanup_study(engine, sid, qid)
+        _cleanup_study(engine, sid_uncharted, qid_uncharted)
         engine.dispose()

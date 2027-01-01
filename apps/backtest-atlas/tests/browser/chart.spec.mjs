@@ -429,7 +429,7 @@ test('SF-514 decision-level gross modeled R: exact display, zero extra requests,
   sf514Chart.view.lanes.REFERENCE_RAW.BTC_OLHC_PATH_V1.r = { status: 'SAVED', value: '-1E-7' };
   sf514Chart.view.lanes.ADVERSE_RAW.BTC_OHLC_PATH_V1.r = { status: 'NOT_APPLICABLE', reason_code: 'NO_FILL' };
 
-  let current = { ...common, study_id, decision_id, chart: sf514Chart };
+  const current = { ...common, study_id, decision_id, chart: sf514Chart };
   let failClosed = false;
   const apiRequests = [];
   const pageErrors = [];
@@ -441,7 +441,10 @@ test('SF-514 decision-level gross modeled R: exact display, zero extra requests,
     if (failClosed) {
       return route.fulfill({
         status: 503,
-        json: { schema: 'sf-research-chart-v2', code: 'EVIDENCE_UNAVAILABLE' },
+        json: {
+          schema: path.startsWith('/v2/') ? 'sf-research-chart-v2' : 'sf-research-api-v1',
+          code: 'EVIDENCE_UNAVAILABLE',
+        },
         headers: { 'cache-control': 'no-store, private' },
       });
     }

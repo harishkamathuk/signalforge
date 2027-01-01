@@ -274,10 +274,14 @@ def test_exact_finite_decimal_fidelity_missingness_and_domain_digest() -> None:
     assert d1 != d2
 
 
-def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos() -> None:
-    """REV02 & REV03: Source-byte SHA-256 binding, unique opportunity lookup, OOS protection."""
+def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """REV02 & REV03: Opaque field-level decode never calls json.loads on OOS/non-target values."""
     import hashlib
     import json
+
+    from signalforge.persistence import research_lane_economics as mod
 
     doc = {
         "schema": SOURCE_SCHEMA,
@@ -309,8 +313,20 @@ def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos() -> N
     raw = json.dumps(doc).encode("utf-8")
     digest = hashlib.sha256(raw).hexdigest()
 
-    # 1. Valid IS-contained outcome binds exact opportunity_id and actual file digest.
-    ov, accessed = extract_lane_economics_from_source_bytes(
+    # Spy on json.loads inside research_lane_economics to prove opaque decoding boundary:
+    # neither the full document nor any OOS '99.99' value is ever passed to json.loads.
+    decoded_slices: list[str] = []
+    real_loads = json.loads
+
+    def spy_loads(s: str, *args: Any, **kwargs: Any) -> Any:
+        decoded_slices.append(s)
+        return real_loads(s, *args, **kwargs)
+
+    monkeypatch.setattr(mod.json, "loads", spy_loads)
+
+    # 1. Valid IS-contained outcome binds exact opportunity_id and actual file digest,
+    #    without ever decoding the sibling OOS outcome's 'r' ("99.99").
+    ov, decoded = extract_lane_economics_from_source_bytes(
         raw,
         expected_result_sha256=digest,
         study_id=STUDY_ID,
@@ -324,10 +340,12 @@ def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos() -> N
     assert ov.result_sha256 == digest
     assert ov.r_status == "SAVED"
     assert ov.r_text == "1.50"
-    assert "r" in accessed
+    assert "r" in decoded
+    assert all("99.99" not in sl for sl in decoded_slices)
 
-    # 2. Boundary-censored outcome NEVER accesses r/state/reason/entry/exit.
-    ov_oos, accessed_oos = extract_lane_economics_from_source_bytes(
+    # 2. Boundary-censored outcome NEVER decodes r/state/reason/entry/exit or "99.99".
+    decoded_slices.clear()
+    ov_oos, decoded_oos = extract_lane_economics_from_source_bytes(
         raw,
         expected_result_sha256=digest,
         study_id=STUDY_ID,
@@ -339,7 +357,9 @@ def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos() -> N
     )
     assert ov_oos.r_status == "WITHHELD"
     assert ov_oos.r_reason_code == "BOUNDARY_CENSORED"
-    assert not (set(accessed_oos) & {"r", "state", "reason", "entry_bucket", "exit_bucket"})
+    assert not (set(decoded_oos) & {"r", "state", "reason", "entry_bucket", "exit_bucket"})
+    assert all("99.99" not in sl for sl in decoded_slices)
+    assert all("2026-06-30T23:56:00+00:00" not in sl for sl in decoded_slices)
 
     # 3. Digest mismatch fails closed.
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
@@ -387,7 +407,16 @@ def test_r_text_length_aligned_with_atlas_2048_ceiling() -> None:
 
 
 def test_disclosure_authority_contract_validation() -> None:
-    """REV01: Representative authority requires non-empty canonical decisions and active state."""
+    """REV01: FULL_ELIGIBLE_IS disabled under SF-514; representative selection mandatory."""
+    with pytest.raises(ValueError, match="Only REPRESENTATIVE_SELECTION"):
+        LaneEconomicsDisclosureAuthority(
+            authority_id="D-ECON-1-R1",
+            study_id=STUDY_ID,
+            qualification_id=QUAL_ID,
+            scope_kind="FULL_ELIGIBLE_IS",  # type: ignore[arg-type]
+            allowed_decisions=frozenset({DECISION_END}),
+        )
+
     with pytest.raises(ValueError, match="non-empty allowed_decisions"):
         LaneEconomicsDisclosureAuthority(
             authority_id="D-ECON-1-R1",
