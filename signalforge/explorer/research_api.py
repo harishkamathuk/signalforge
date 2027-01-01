@@ -34,6 +34,7 @@ from signalforge.persistence.research_inventory import (
     _load,
     _verify_projection_sql,
 )
+from signalforge.persistence.research_lane_economics import read_decision_lane_economics
 from signalforge.persistence.research_provenance import StudyProvenance
 
 SCHEMA = "sf-research-api-v1"
@@ -189,14 +190,37 @@ class ResearchAPI:
                     if (population_record is None
                             or population_record.disposition == "PRESERVED"):
                         expected = projection_for_key(self.store, self.case, identity, key)
+                overlay_wire: dict[tuple[str, str], dict[str, str]] = {}
+                overlay_digests: tuple[tuple[str, str, str], ...] = ()
+                created_lanes: set[tuple[str, str]] = set()
                 if key is None:
                     result.update(ready=True, chart_supported=True, cache_ttl_ms=0)
                 else:
-                    result.update(decision_id=key, chart=read_chart(
+                    chart_resp = read_chart(
                         connection, self.study_id, key, rows, self.mode,
                         expected if expected is not None
                         and expected["decision_end"] == key else None,
-                    ))
+                    )
+                    if chart_resp.get("status") == "AVAILABLE":
+                        view = chart_resp["view"]
+                        assert isinstance(view, dict)
+                        lanes_map = view["lanes"]
+                        for path, profile in LANES:
+                            lane_entry = lanes_map[profile][path]
+                            if lane_entry["membership"] == "CREATED":
+                                created_lanes.add((path, profile))
+                        if created_lanes:
+                            overlay_wire, overlay_digests = read_decision_lane_economics(
+                                connection,
+                                self.study_id,
+                                key,
+                                expected_qid=qid,
+                                expected_classification=self.mode,
+                                expected_created_lanes=created_lanes,
+                            )
+                            for (path, profile), r_wire in overlay_wire.items():
+                                lanes_map[profile][path]["r"] = r_wire
+                    result.update(decision_id=key, chart=chart_resp)
                     if (population_record is not None
                             and population_record.disposition in ("UNSUPPORTED", "UNAVAILABLE")):
                         chart = result["chart"]
@@ -205,8 +229,21 @@ class ResearchAPI:
                         result["chart"] = {"status": "UNAVAILABLE", "reason_code": (
                             "UNSUPPORTED" if population_record.disposition == "UNSUPPORTED"
                             else "NOT_PERSISTED")}
-            # Leaving the snapshot starts a fresh transaction for revocation.
-            current_qualification(connection, self.study_id, qid)
+            # Leaving the snapshot starts a fresh transaction for revocation and
+            # full second-snapshot payload revalidation (REV-ECON-R1-03).
+            with connection.begin():
+                current_qualification(connection, self.study_id, qid)
+                if key is not None and created_lanes:
+                    fresh_wire, fresh_digests = read_decision_lane_economics(
+                        connection,
+                        self.study_id,
+                        key,
+                        expected_qid=qid,
+                        expected_classification=self.mode,
+                        expected_created_lanes=created_lanes,
+                    )
+                    if fresh_wire != overlay_wire or fresh_digests != overlay_digests:
+                        raise AdapterUnavailable()
             if population_record is not None and self.store is not None:
                 pins = _pins_for_study(self.store, self.study_id)
                 _live_db_guard(

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { loadChartLibrary } from '../explorer/loadChartLibrary';
 import { toneBar, toneText } from '../explorer/tone';
 import { laneLabel, paths, profiles } from '@/research/connected-contract';
-import type { Chart, ChartView, Lane, PriceField } from '@/research/chart-contract';
+import type { Chart, ChartView, Lane, PriceField, RField } from '@/research/chart-contract';
 import {
   buildStrategyLifecycleAnnotations,
   deriveStrategyCandles,
@@ -72,8 +72,19 @@ export function strategyCoordinates(view: ChartView, candles: ReadonlyArray<Deri
   });
 }
 
-function describe(field: PriceField) {
+function describe(field: PriceField | RField) {
   return field.status === 'SAVED' ? field.value : field.status + ' / ' + field.reason_code;
+}
+
+function describeLaneRBadge(lane: Lane): string {
+  if (lane.membership === 'BLOCKED') return 'No fill';
+  const r = lane.r;
+  if (r.status === 'SAVED') return `${r.value}R`;
+  if (r.status === 'NOT_APPLICABLE') return 'No fill';
+  if (r.status === 'WITHHELD') {
+    return r.reason_code === 'BOUNDARY_CENSORED' ? 'R censored' : 'R withheld';
+  }
+  return 'R unavailable';
 }
 
 function laneTone(lane: Lane): Tone {
@@ -224,7 +235,7 @@ function ConnectedScenarioGrid({
             <div className="mt-2 flex items-start justify-between gap-3">
               <span className={cn('text-xs font-medium', toneText[tone])}>{laneHeadline(lane)}</span>
               <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {lane.membership === 'CREATED' ? 'R withheld' : 'No fill'}
+                {describeLaneRBadge(lane)}
               </span>
             </div>
             {lane.membership === 'CREATED' ? (
@@ -251,7 +262,7 @@ function ConnectedScenarioGrid({
       })}
     </div>
     <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground">
-      Alternative modeled outcomes of one decision, not four independent historical trades. Modeled R is withheld.
+      Alternative modeled outcomes of one decision, not four independent historical trades. Modeled R is gross (before costs), scenario-conditioned, and does not establish execution validity.
     </p>
   </section>;
 }
@@ -266,7 +277,12 @@ function ModeledLane({ lane }: { lane: Lane }) {
         <dd className="mt-1 break-all font-mono text-xs">{describe(lane[key])}</dd>
       </div>)}
     </dl>
-    <p className="text-xs">Gross modeled R · {describe(lane.r)}</p>
+    <p className="text-xs">
+      Gross modeled R · {describe(lane.r)}
+    </p>
+    <p className="mt-0.5 text-[11px] text-muted-foreground">
+      Before costs · scenario-conditioned · execution validity not established.
+    </p>
     <p className="mt-1 break-words text-xs text-muted-foreground">
       {lane.entry_bucket && <>Entry bucket {lane.entry_bucket} · </>}
       {lane.exit_bucket ? 'Exit' : 'Expiry'} bucket {lane.terminal_event_bucket} · Valid until {lane.valid_until_boundary}
