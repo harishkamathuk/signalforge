@@ -284,34 +284,57 @@ def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos(
     from signalforge.persistence import research_lane_economics as mod
 
     doc = {
-        "schema": SOURCE_SCHEMA,
-        "outcomes": [
-            {
-                "opportunity_id": "opp-is-target",
-                "signal_interval_start": SIGNAL_START,
-                "signal_interval_end": DECISION_END,
-                "state": "CLOSED",
-                "reason": "TARGET",
-                "entry_bucket": "2026-01-01T00:06:00+00:00",
-                "exit_bucket": "2026-01-01T00:10:00+00:00",
-                "terminal_event_bucket": "2026-01-01T00:10:00+00:00",
-                "r": "1.50",
-            },
-            {
-                "opportunity_id": "opp-boundary-oos",
-                "signal_interval_start": "2026-06-30T23:50:00+00:00",
-                "signal_interval_end": "2026-06-30T23:55:00+00:00",
-                "state": "CLOSED",
-                "reason": "TARGET",
-                "entry_bucket": "2026-06-30T23:56:00+00:00",
-                "exit_bucket": "2026-07-01T00:05:00+00:00",
-                "terminal_event_bucket": "2026-07-01T00:05:00+00:00",
-                "r": "99.99",
-            },
-        ],
+        "scenario_result_id": "d" * 64,
+        "manifest": {
+            "strategy": {"strategy_id": "btc_momentum_baseline_v0"},
+            "session_and_window": {"is_start": "2025-10-31T00:00:00+00:00"},
+        },
+        "result": {
+            "schema_version": SOURCE_SCHEMA,
+            "execution_valid": False,
+            "certainty": "SCENARIO_CONDITIONED",
+            "outcomes": [
+                {
+                    "opportunity_id": "opp-is-target",
+                    "signal_interval_start": SIGNAL_START,
+                    "signal_interval_end": DECISION_END,
+                    "state": "CLOSED",
+                    "reason": "TARGET",
+                    "entry_bucket": "2026-01-01T00:06:00+00:00",
+                    "exit_bucket": "2026-01-01T00:10:00+00:00",
+                    "terminal_event_bucket": "2026-01-01T00:10:00+00:00",
+                    "r": "1.50",
+                },
+                {
+                    "opportunity_id": "opp-boundary-oos",
+                    "signal_interval_start": "2026-06-30T23:50:00+00:00",
+                    "signal_interval_end": "2026-06-30T23:55:00+00:00",
+                    "state": "CLOSED",
+                    "reason": "TARGET",
+                    "entry_bucket": "2026-06-30T23:56:00+00:00",
+                    "exit_bucket": "2026-07-01T00:05:00+00:00",
+                    "terminal_event_bucket": "2026-07-01T00:05:00+00:00",
+                    "r": "99.99",
+                },
+            ],
+        },
     }
     raw = json.dumps(doc).encode("utf-8")
     digest = hashlib.sha256(raw).hexdigest()
+
+    # Non-canonical flat root (without manifest/result envelope) must fail closed.
+    flat_raw = json.dumps({"schema": SOURCE_SCHEMA, "outcomes": []}).encode("utf-8")
+    with pytest.raises(ValueError, match="canonical scenario-result-v2 envelope"):
+        extract_lane_economics_from_source_bytes(
+            flat_raw,
+            expected_result_sha256=hashlib.sha256(flat_raw).hexdigest(),
+            study_id=STUDY_ID,
+            qualification_id=QUAL_ID,
+            classification="AUTHENTIC",
+            decision_end=DECISION_END,
+            path="BTC_OHLC_PATH_V1",
+            profile="REFERENCE_RAW",
+        )
 
     # Spy on json.loads inside research_lane_economics to prove opaque decoding boundary:
     # neither the full document nor any OOS '99.99' value is ever passed to json.loads.

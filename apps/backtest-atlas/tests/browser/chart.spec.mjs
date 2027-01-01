@@ -442,7 +442,7 @@ test('SF-514 decision-level gross modeled R: exact display, zero extra requests,
       return route.fulfill({
         status: 503,
         json: {
-          schema: path.startsWith('/v2/') ? 'sf-research-chart-v2' : 'sf-research-api-v1',
+          schema: 'sf335-connected-error-v1',
           code: 'EVIDENCE_UNAVAILABLE',
         },
         headers: { 'cache-control': 'no-store, private' },

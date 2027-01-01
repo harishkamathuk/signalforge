@@ -526,12 +526,12 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
             "r"
         ] == {"status": "WITHHELD", "reason_code": "NOT_APPROVED"}
 
-        # Unsupported/uncharted decision preserves UNAVAILABLE / NOT_PERSISTED (REV-ECON-R1-06).
+        # Unsupported (all-CENSORED) decision preserves UNAVAILABLE / UNSUPPORTED (REV-ECON-R1-06).
         st_nc, body_nc = api.request(f"/v2/studies/sf514-study/decisions/{k_no_chart}/chart")
         assert st_nc == 200
         assert json.loads(body_nc)["chart"] == {
             "status": "UNAVAILABLE",
-            "reason_code": "NOT_PERSISTED",
+            "reason_code": "UNSUPPORTED",
         }
 
         # REV05: Disclosure authority revoked BETWEEN Transaction 1 and Transaction 2 -> 503.
@@ -696,20 +696,32 @@ def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin
     for path, profile in sorted(LANES):
         lane = view_closed["lanes"][profile][path]
         doc = {
-            "schema": SOURCE_SCHEMA,
-            "outcomes": [
-                {
-                    "opportunity_id": f"auth-opp-{path}-{profile}",
-                    "signal_interval_start": sig_start,
-                    "signal_interval_end": k_charted_closed,
-                    "state": lane["state"],
-                    "reason": lane["reason"],
-                    "entry_bucket": lane["entry_bucket"],
-                    "exit_bucket": lane["exit_bucket"],
-                    "terminal_event_bucket": lane["terminal_event_bucket"],
-                    "r": "1.25" if path == "BTC_OHLC_PATH_V1" else "-1.00",
-                }
-            ],
+            "scenario_result_id": "e" * 64,
+            "manifest": {
+                "strategy": {"strategy_id": "btc_momentum_baseline_v0"},
+                "session_and_window": {
+                    "is_start": IS_START.isoformat(),
+                    "oos_start": IS_END.isoformat(),
+                },
+            },
+            "result": {
+                "schema_version": SOURCE_SCHEMA,
+                "execution_valid": False,
+                "certainty": "SCENARIO_CONDITIONED",
+                "outcomes": [
+                    {
+                        "opportunity_id": f"auth-opp-{path}-{profile}",
+                        "signal_interval_start": sig_start,
+                        "signal_interval_end": k_charted_closed,
+                        "state": lane["state"],
+                        "reason": lane["reason"],
+                        "entry_bucket": lane["entry_bucket"],
+                        "exit_bucket": lane["exit_bucket"],
+                        "terminal_event_bucket": lane["terminal_event_bucket"],
+                        "r": "1.25" if path == "BTC_OHLC_PATH_V1" else "-1.00",
+                    }
+                ],
+            },
         }
         raw = json.dumps(doc).encode("utf-8")
         lane_source_bytes[(path, profile)] = raw
@@ -892,4 +904,75 @@ def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin
     finally:
         _cleanup_study(engine, sid, qid)
         _cleanup_study(engine, sid_uncharted, qid_uncharted)
+        engine.dispose()
+
+
+def test_sf514_bounded_selection_renewal_budget_at_representative_cardinality() -> None:
+    """REV06: Dual-transaction chart renewal with bounded SQL selection stays within budget."""
+    import time
+
+    engine = _disposable_engine()
+    study_id = secrets.token_hex(32)
+    qid = secrets.token_hex(32)
+    view_closed = _shifted_view(FIXTURE_VIEW, 0, all_closed=True)
+    k_rep = view_closed["decision"]["signal_interval_end"]
+
+    # Populate 500 representative fictional IS decisions (2,000 research_outcomes rows).
+    row_list: list[tuple[str, str, str, str]] = [
+        (k_rep, p, f, "TARGET" if p == "BTC_OHLC_PATH_V1" else "STOP") for p, f in LANES
+    ]
+    base_dt = IS_START + timedelta(days=5)
+    for idx in range(1, 500):
+        dt_iso = (base_dt + timedelta(minutes=5 * idx)).isoformat()
+        for p, f in LANES:
+            row_list.append((dt_iso, p, f, "TARGET" if p == "BTC_OHLC_PATH_V1" else "STOP"))
+    rows = tuple(sorted(row_list))
+
+    try:
+        with engine.begin() as conn:
+            import_fictional_projection(conn, study_id, qid, rows)
+            publish_fictional_chart(conn, study_id, view_closed)
+            sel = select_representative_candidates(conn, study_id)
+            assert sel.earliest_four_closed == k_rep
+            auth = LaneEconomicsDisclosureAuthority(
+                authority_id="D-ECON-1-R1",
+                study_id=study_id,
+                qualification_id=qid,
+                scope_kind="REPRESENTATIVE_SELECTION",
+                allowed_decisions=sel.selected_decisions(),
+            )
+            overlays = _overlays_for_view(
+                view_closed,
+                study_id=study_id,
+                qualification_id=qid,
+                classification="FICTIONAL",
+                r_by_lane={pair: "1.50" for pair in LANES},
+            )
+            assert (
+                publish_decision_lane_economics(conn, study_id, k_rep, overlays, authority=auth)
+                is True
+            )
+
+        api = ResearchAPI(
+            engine,
+            "sf514-perf",
+            fictional_id=study_id,
+            lane_economics_authority=auth,
+        )
+        timings_ms: list[float] = []
+        payload_bytes = 0
+        for _ in range(5):
+            t0 = time.perf_counter()
+            st, body = api.request(f"/v2/studies/sf514-perf/decisions/{k_rep}/chart")
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            assert st == 200
+            payload_bytes = len(body)
+            assert payload_bytes <= 256 * 1024
+            timings_ms.append(elapsed_ms)
+
+        # Renewal budget: each dual-transaction readback must stay well under 250ms
+        # (Atlas renewal lease is 15,000ms; bounded SQL selection avoids full-table scans).
+        assert max(timings_ms) < 250.0, f"Renewal latency exceeded budget: {timings_ms}"
+    finally:
+        _cleanup_study(engine, study_id, qid)
         engine.dispose()

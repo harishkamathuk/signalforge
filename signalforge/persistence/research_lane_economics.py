@@ -512,13 +512,17 @@ def extract_lane_economics_from_source_bytes(
     path: str,
     profile: str,
 ) -> tuple[ValidatedLaneEconomicsOverlay, tuple[str, ...]]:
-    """Verify canonical scenario-result-v2 bytes and extract one bound lane overlay (REV02/REV03).
+    """Verify canonical scenario-result-v2 envelope bytes and extract one bound lane overlay.
 
-    Computes SHA-256 over ``raw_bytes`` against ``expected_result_sha256``,
-    uses an opaque field-level JSON scanner so non-target outcomes and
-    post-cutoff OOS fields are NEVER JSON-decoded into Python objects, locates
-    the unique matching outcome for ``decision_end``, and returns
-    ``(ValidatedLaneEconomicsOverlay, decoded_keys_for_target)``.
+    Computes SHA-256 over ``raw_bytes`` against ``expected_result_sha256`` (the
+    original pinned ``scenario-result.json`` digest without repackaging),
+    navigates the canonical producer envelope (``manifest`` + ``result``, with
+    nested ``result.schema_version == 'scenario-result-v2'`` and ``result.outcomes``;
+    ``scenario_reportability.py:678-691`` and ``saved_evidence.py:178-180``)
+    via an opaque field-level scanner on authenticated canonical source bytes so
+    non-target outcomes and post-cutoff OOS fields are NEVER JSON-decoded into
+    Python objects, locates the unique matching outcome for ``decision_end``,
+    and returns ``(ValidatedLaneEconomicsOverlay, decoded_keys_for_target)``.
     """
     _require_hex64(expected_result_sha256, "expected_result_sha256")
     actual_sha = _sha256(raw_bytes)
@@ -532,13 +536,21 @@ def extract_lane_economics_from_source_bytes(
 
     text = raw_bytes.decode("utf-8")
     root_fields = _index_top_level_object_fields(text, 0, len(text))
-    if "schema" not in root_fields or "outcomes" not in root_fields:
-        raise ValueError("Source artifact is not a canonical scenario-result-v2 document")
-    s_start, s_end = root_fields["schema"]
-    if json.loads(text[s_start:s_end]) != SOURCE_SCHEMA:
-        raise ValueError("Source artifact is not a canonical scenario-result-v2 document")
+    if "manifest" not in root_fields or "result" not in root_fields:
+        raise ValueError(
+            "Source artifact is not a canonical scenario-result-v2 envelope (manifest/result)"
+        )
+    r_start, r_end = root_fields["result"]
+    result_fields = _index_top_level_object_fields(text, r_start, r_end)
+    if "schema_version" not in result_fields or "outcomes" not in result_fields:
+        raise ValueError(
+            "Source artifact result missing canonical schema_version or outcomes"
+        )
+    sv_start, sv_end = result_fields["schema_version"]
+    if json.loads(text[sv_start:sv_end]) != SOURCE_SCHEMA:
+        raise ValueError("Source artifact result.schema_version is not scenario-result-v2")
 
-    o_start, o_end = root_fields["outcomes"]
+    o_start, o_end = result_fields["outcomes"]
     matched_spans: dict[str, tuple[int, int]] | None = None
     for elem_start, elem_end in _iter_raw_array_element_spans(text, o_start, o_end):
         entry_spans = _index_top_level_object_fields(text, elem_start, elem_end)
@@ -597,70 +609,61 @@ def select_representative_candidates(
     connection: Connection,
     study_id: str,
 ) -> RepresentativeCandidateSelection:
-    """Select deterministic representative decisions strictly from non-economic metadata.
+    """Select deterministic representative decisions via bounded SQL metadata queries.
 
-    Queries ``research_outcomes`` LEFT JOIN ``research_charts`` across all IS
-    decisions for the study. If the earliest chronological decision matching a
-    category lacks a persisted chart, returns ``UNCHARTED_EARLIEST_CANDIDATE``
-    rather than silently substituting a later decision.
+    Uses two ``GROUP BY ... HAVING ... ORDER BY decision_end ASC LIMIT 1``
+    queries (returning at most 2 rows total regardless of study cardinality)
+    over ``research_outcomes`` with an ``EXISTS`` chart check on
+    ``research_charts``. If the earliest chronological matching decision lacks
+    a persisted chart, returns ``UNCHARTED_EARLIEST_CANDIDATE`` rather than
+    silently substituting a later decision.
     """
     _require_hex64(study_id, "study_id")
-    rows = connection.execute(
-        sa.select(
-            outcomes.c.decision_end,
-            outcomes.c.path,
-            outcomes.c.profile,
-            outcomes.c.category,
-            (charts.c.decision_end.is_not(None)).label("has_chart"),
+    has_chart_expr = sa.exists(
+        sa.select(1)
+        .select_from(charts)
+        .where(
+            charts.c.study_id == outcomes.c.study_id,
+            charts.c.decision_end == outcomes.c.decision_end,
         )
-        .select_from(
-            outcomes.outerjoin(
-                charts,
-                sa.and_(
-                    outcomes.c.study_id == charts.c.study_id,
-                    outcomes.c.decision_end == charts.c.decision_end,
-                ),
-            )
-        )
+    ).label("has_chart")
+    closed_count = sa.func.count().filter(outcomes.c.category.in_(tuple(_CLOSED_CATEGORIES)))
+    mixed_other_count = sa.func.count().filter(
+        outcomes.c.category.in_(tuple(_MIXED_OTHER_CATEGORIES))
+    )
+
+    four_closed_row = connection.execute(
+        sa.select(outcomes.c.decision_end, has_chart_expr)
         .where(
             outcomes.c.study_id == study_id,
             outcomes.c.decision_end < IS_END,
         )
-        .order_by(outcomes.c.decision_end, outcomes.c.path, outcomes.c.profile)
-    ).all()
+        .group_by(outcomes.c.study_id, outcomes.c.decision_end)
+        .having(sa.func.count() == len(LANES), closed_count == len(LANES))
+        .order_by(outcomes.c.decision_end.asc())
+        .limit(1)
+    ).one_or_none()
 
-    by_decision: dict[str, dict[LaneKey, str]] = {}
-    has_chart_by_decision: dict[str, bool] = {}
-    for row in rows:
-        key = row.decision_end.isoformat()
-        by_decision.setdefault(key, {})[(row.path, row.profile)] = row.category
-        has_chart_by_decision[key] = bool(row.has_chart)
+    mixed_closed_row = connection.execute(
+        sa.select(outcomes.c.decision_end, has_chart_expr)
+        .where(
+            outcomes.c.study_id == study_id,
+            outcomes.c.decision_end < IS_END,
+        )
+        .group_by(outcomes.c.study_id, outcomes.c.decision_end)
+        .having(sa.func.count() == len(LANES), closed_count >= 1, mixed_other_count >= 1)
+        .order_by(outcomes.c.decision_end.asc())
+        .limit(1)
+    ).one_or_none()
 
-    earliest_four_closed = NO_ELIGIBLE_CANDIDATE
-    earliest_mixed_closed = NO_ELIGIBLE_CANDIDATE
-    for decision_end in sorted(by_decision):
-        lane_cats = by_decision[decision_end]
-        if set(lane_cats.keys()) != LANES:
-            continue
-        cats = set(lane_cats.values())
-        charted = has_chart_by_decision.get(decision_end, False)
-        if earliest_four_closed == NO_ELIGIBLE_CANDIDATE and cats <= _CLOSED_CATEGORIES:
-            earliest_four_closed = decision_end if charted else UNCHARTED_EARLIEST_CANDIDATE
-        if (
-            earliest_mixed_closed == NO_ELIGIBLE_CANDIDATE
-            and bool(cats & _CLOSED_CATEGORIES)
-            and bool(cats & _MIXED_OTHER_CATEGORIES)
-        ):
-            earliest_mixed_closed = decision_end if charted else UNCHARTED_EARLIEST_CANDIDATE
-        if (
-            earliest_four_closed != NO_ELIGIBLE_CANDIDATE
-            and earliest_mixed_closed != NO_ELIGIBLE_CANDIDATE
-        ):
-            break
+    def _slot(row: Any) -> str:
+        if row is None:
+            return NO_ELIGIBLE_CANDIDATE
+        return row.decision_end.isoformat() if row.has_chart else UNCHARTED_EARLIEST_CANDIDATE
 
     return RepresentativeCandidateSelection(
-        earliest_four_closed=earliest_four_closed,
-        earliest_mixed_closed=earliest_mixed_closed,
+        earliest_four_closed=_slot(four_closed_row),
+        earliest_mixed_closed=_slot(mixed_closed_row),
     )
 
 
