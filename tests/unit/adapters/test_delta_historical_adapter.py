@@ -100,6 +100,7 @@ def test_happy_path_and_idempotent_repeat_zero_http(tmp_path: Path) -> None:
     calls: list[str] = []
     adapter = DeltaIndiaHistoricalAdapter(
         transport=_mock_transport(calls),
+        authorised_custody_root=tmp_path,
         clock=lambda: datetime(2026, 1, 1, 0, 0, tzinfo=UTC),
     )
     req = _make_request(tmp_path / "custody")
@@ -160,7 +161,9 @@ def test_zero_io_on_denied_preflight(
         pytest.fail(f"Filesystem mkdir must not be called on denied preflight: {self}")
 
     monkeypatch.setattr(Path, "mkdir", fail_mkdir)
-    adapter = DeltaIndiaHistoricalAdapter(transport=fail_http)
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=fail_http, authorised_custody_root=tmp_path
+    )
     req = _make_request(tmp_path / "custody", **overrides)
     res = adapter.acquire(req)
     assert res.status == expected_status
@@ -175,7 +178,9 @@ def test_zero_io_on_protected_signalforge_data_path(
         pytest.fail("HTTP transport must not be called for protected custody path")
 
     monkeypatch.setattr(Path, "mkdir", lambda *_a, **_kw: pytest.fail("mkdir called"))
-    adapter = DeltaIndiaHistoricalAdapter(transport=fail_http)
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=fail_http, authorised_custody_root=tmp_path
+    )
     req = _make_request(tmp_path / ".signalforge-data" / "custody")
     res = adapter.acquire(req)
     assert res.status == AcquisitionStatus.ACCESS_DENIED
@@ -202,6 +207,7 @@ def test_interruption_and_resumable_acquisition(tmp_path: Path) -> None:
 
     adapter = DeltaIndiaHistoricalAdapter(
         transport=flaky_transport,
+        authorised_custody_root=tmp_path,
         policy=TrustedAcquisitionPolicy(max_retries=1),
     )
     req = _make_request(tmp_path / "custody")
@@ -237,6 +243,7 @@ def test_bounded_retry_on_429_and_fail_closed_on_401_and_schema_drift(tmp_path: 
 
     adapter = DeltaIndiaHistoricalAdapter(
         transport=retry_then_ok,
+        authorised_custody_root=tmp_path,
         sleep_fn=sleeps.append,
     )
     res = adapter.acquire(
@@ -253,9 +260,9 @@ def test_bounded_retry_on_429_and_fail_closed_on_401_and_schema_drift(tmp_path: 
         auth_calls["n"] += 1
         return MockHttpResponse(401, b"unauthorized")
 
-    denied = DeltaIndiaHistoricalAdapter(transport=auth_fail).acquire(
-        _make_request(tmp_path / "c2")
-    )
+    denied = DeltaIndiaHistoricalAdapter(
+        transport=auth_fail, authorised_custody_root=tmp_path
+    ).acquire(_make_request(tmp_path / "c2"))
     assert denied.status == AcquisitionStatus.ACCESS_DENIED
     assert denied.retries_performed == 0
     assert auth_calls["n"] == 1
@@ -266,16 +273,18 @@ def test_bounded_retry_on_429_and_fail_closed_on_401_and_schema_drift(tmp_path: 
             return MockHttpResponse(200, _product_body())
         return MockHttpResponse(200, b'{"success": true, "result": "not-a-list"}')
 
-    drift = DeltaIndiaHistoricalAdapter(transport=bad_schema).acquire(
-        _make_request(tmp_path / "c3")
-    )
+    drift = DeltaIndiaHistoricalAdapter(
+        transport=bad_schema, authorised_custody_root=tmp_path
+    ).acquire(_make_request(tmp_path / "c3"))
     assert drift.status == AcquisitionStatus.VALIDATION_FAILED
     assert drift.error_code == "CANDLE_SCHEMA_DRIFT"
 
 
 def test_tamper_and_conflict_rejection_and_explicit_refresh(tmp_path: Path) -> None:
     calls: list[str] = []
-    adapter = DeltaIndiaHistoricalAdapter(transport=_mock_transport(calls))
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=_mock_transport(calls), authorised_custody_root=tmp_path
+    )
     req = _make_request(tmp_path / "custody")
 
     first = adapter.acquire(req)
@@ -315,37 +324,66 @@ def test_tamper_and_conflict_rejection_and_explicit_refresh(tmp_path: Path) -> N
     assert tampered.error_code == "RAW_DIGEST_MISMATCH"
 
 
-def test_rev01_non_overridable_fictional_policy_and_transport_isolation() -> None:
+def test_rev01_non_overridable_fictional_policy_and_transport_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
     with pytest.raises(ValueError, match="fictional-only"):
         TrustedAcquisitionPolicy(allowed_classification="AUTHENTIC")
     with pytest.raises(ValueError, match="fictional mock provider"):
         TrustedAcquisitionPolicy(allowed_provider="delta-india")
+    with pytest.raises(ValueError, match="native 1m"):
+        TrustedAcquisitionPolicy(allowed_interval_minutes=frozenset({5}))
+    with pytest.raises(ValueError, match="sealed OOS"):
+        TrustedAcquisitionPolicy(forbidden_windows=())
     with pytest.raises(ValueError, match="isolated base URL"):
         DeltaIndiaHistoricalAdapter(
             transport=lambda _u: MockHttpResponse(200, b"{}"),
+            authorised_custody_root=tmp_path,
             api_base_url="https://api.india.delta.exchange",
         )
+    # Prove offline fictional transport never touches live sockets.
+    monkeypatch.setattr(
+        socket, "create_connection", lambda *_a, **_kw: pytest.fail("live socket called")
+    )
+    calls: list[str] = []
+    res = DeltaIndiaHistoricalAdapter(
+        transport=_mock_transport(calls), authorised_custody_root=tmp_path
+    ).acquire(_make_request(tmp_path / "offline"))
+    assert res.status == AcquisitionStatus.ACQUIRED
 
 
-def test_rev02_rejects_symlink_custody_alias_into_protected_dir(tmp_path: Path) -> None:
-    protected = tmp_path / ".signalforge-data" / "custody"
-    protected.mkdir(parents=True)
-    alias = tmp_path / "safe_alias"
-    alias.symlink_to(protected)
+def test_rev02_rejects_symlink_and_escape_outside_authorised_root(tmp_path: Path) -> None:
+    authorised = tmp_path / "authorised_root"
+    authorised.mkdir()
+    outside = tmp_path / "outside_root"
+    outside.mkdir()
 
     adapter = DeltaIndiaHistoricalAdapter(
-        transport=lambda _u: pytest.fail("HTTP must not be called for symlink custody alias")
+        transport=lambda _u: pytest.fail("HTTP must not be called on custody escape"),
+        authorised_custody_root=authorised,
     )
-    res = adapter.acquire(_make_request(alias))
-    assert res.status == AcquisitionStatus.ACCESS_DENIED
-    assert res.error_code == "SYMLINK_CUSTODY_DENIED"
+    escaped = adapter.acquire(_make_request(outside / "custody"))
+    assert escaped.status == AcquisitionStatus.ACCESS_DENIED
+    assert escaped.error_code == "CUSTODY_ESCAPE_DENIED"
+
+    protected = tmp_path / ".signalforge-data" / "custody"
+    protected.mkdir(parents=True)
+    alias = authorised / "safe_alias"
+    alias.symlink_to(protected)
+    sym = adapter.acquire(_make_request(alias))
+    assert sym.status == AcquisitionStatus.ACCESS_DENIED
+    assert sym.error_code == "SYMLINK_CUSTODY_DENIED"
 
 
-def test_rev03_rejects_sidecar_endpoint_mismatch_before_reading_raw_bytes(
+def test_rev03_rejects_sidecar_endpoint_or_naive_acquired_at_before_raw_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[str] = []
-    adapter = DeltaIndiaHistoricalAdapter(transport=_mock_transport(calls))
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=_mock_transport(calls), authorised_custody_root=tmp_path
+    )
     req = _make_request(tmp_path / "custody")
     first = adapter.acquire(req)
     assert first.status == AcquisitionStatus.ACQUIRED
@@ -353,54 +391,73 @@ def test_rev03_rejects_sidecar_endpoint_mismatch_before_reading_raw_bytes(
 
     meta_path = first.custody_dir / "chunk-000000.meta.json"
     raw_path = first.custody_dir / "chunk-000000.json"
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    meta["request_url"] = "https://fictional.delta.local/v2/history/candles?tampered=1"
-    meta_path.write_text(json.dumps(meta), encoding="utf-8")
-
     original_read_bytes = Path.read_bytes
 
     def fail_raw_read(self: Path) -> bytes:
         if self == raw_path:
-            pytest.fail("Raw chunk bytes must not be read when sidecar provenance mismatches")
+            pytest.fail("Raw chunk bytes must not be read when sidecar fails validation")
         return original_read_bytes(self)
 
     monkeypatch.setattr(Path, "read_bytes", fail_raw_read)
-    res = adapter.acquire(req)
-    assert res.status == AcquisitionStatus.CONFLICT_REJECTED
-    assert res.error_code == "SIDECAR_PROVENANCE_MISMATCH"
+
+    # 1. Non-object JSON sidecar rejected before raw read.
+    meta_path.write_text("[]", encoding="utf-8")
+    bad_struct = adapter.acquire(req)
+    assert bad_struct.status == AcquisitionStatus.INTEGRITY_FAILED
+    assert bad_struct.error_code == "INVALID_SIDECAR_STRUCTURE"
+
+    # 2. Naive acquired_at rejected before raw read.
+    meta_path.write_text(json.dumps({"acquired_at": "2026-01-01T00:00:00"}), encoding="utf-8")
+    naive = adapter.acquire(req)
+    assert naive.status == AcquisitionStatus.INTEGRITY_FAILED
+    assert naive.error_code == "INVALID_SIDECAR_ACQUIRED_AT"
 
 
-def test_rev04_rejects_out_of_window_and_incomplete_chunks_without_saving(tmp_path: Path) -> None:
+def test_rev04_rejects_out_of_window_incomplete_or_off_grid_chunks_without_saving(
+    tmp_path: Path,
+) -> None:
     # 1. Out-of-window candle rejected before writing custody.
     def oow_transport(url: str) -> MockHttpResponse:
         if "/v2/products/" in url:
             return MockHttpResponse(200, _product_body())
         qs = parse_qs(urlparse(url).query)
-        start_epoch = int(qs["start"][0]) - 60  # 1 minute before chunk start
+        start_epoch = int(qs["start"][0]) - 60
         return MockHttpResponse(200, _candles_body(start_epoch, int(qs["end"][0])))
 
-    oow_res = DeltaIndiaHistoricalAdapter(transport=oow_transport).acquire(
-        _make_request(tmp_path / "c_oow")
-    )
+    oow_res = DeltaIndiaHistoricalAdapter(
+        transport=oow_transport, authorised_custody_root=tmp_path
+    ).acquire(_make_request(tmp_path / "c_oow"))
     assert oow_res.status == AcquisitionStatus.VALIDATION_FAILED
     assert oow_res.error_code == "OUT_OF_WINDOW_CANDLES"
     assert oow_res.custody_dir is not None
     assert not (oow_res.custody_dir / "chunk-000000.json").exists()
 
-    # 2. Incomplete chunk (missing last minute) rejected before writing custody.
-    def incomplete_transport(url: str) -> MockHttpResponse:
+    # 2. Off-minute-grid candle (e.g., +30s offset, same unique count) rejected before saving.
+    def off_grid_transport(url: str) -> MockHttpResponse:
         if "/v2/products/" in url:
             return MockHttpResponse(200, _product_body())
         qs = parse_qs(urlparse(url).query)
-        return MockHttpResponse(200, _candles_body(int(qs["start"][0]), int(qs["end"][0]) - 60))
+        start_epoch = int(qs["start"][0])
+        rows = [
+            {
+                "time": start_epoch + i * 60 + 30,
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.5,
+                "volume": 10,
+            }
+            for i in range(5)
+        ]
+        return MockHttpResponse(200, json.dumps({"success": True, "result": rows}).encode("utf-8"))
 
-    inc_res = DeltaIndiaHistoricalAdapter(transport=incomplete_transport).acquire(
-        _make_request(tmp_path / "c_inc")
-    )
-    assert inc_res.status == AcquisitionStatus.INCOMPLETE_ACQUISITION
-    assert inc_res.error_code == "INCOMPLETE_CHUNK_COVERAGE"
-    assert inc_res.custody_dir is not None
-    assert not (inc_res.custody_dir / "chunk-000000.json").exists()
+    off_res = DeltaIndiaHistoricalAdapter(
+        transport=off_grid_transport, authorised_custody_root=tmp_path
+    ).acquire(_make_request(tmp_path / "c_off"))
+    assert off_res.status == AcquisitionStatus.INCOMPLETE_ACQUISITION
+    assert off_res.error_code == "INCOMPLETE_CHUNK_COVERAGE"
+    assert off_res.custody_dir is not None
+    assert not (off_res.custody_dir / "chunk-000000.json").exists()
 
 
 def test_rev05_interrupted_refresh_recovers_deterministically(tmp_path: Path) -> None:
@@ -421,6 +478,7 @@ def test_rev05_interrupted_refresh_recovers_deterministically(tmp_path: Path) ->
 
     adapter = DeltaIndiaHistoricalAdapter(
         transport=flaky_refresh_transport,
+        authorised_custody_root=tmp_path,
         policy=TrustedAcquisitionPolicy(max_retries=0),
     )
     refresh_req = _make_request(

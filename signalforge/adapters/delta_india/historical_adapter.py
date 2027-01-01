@@ -37,6 +37,11 @@ CHUNK_PLAN_VERSION = "delta-chunk-plan-v1"
 FICTIONAL_PROVIDER = "fixture-delta-mock"
 FICTIONAL_ADAPTER = "fictional-delta-historical-adapter"
 FICTIONAL_API_BASE_URL = "https://fictional.delta.local"
+MANDATORY_INTERVAL_MINUTES = frozenset({1})
+MANDATORY_SEALED_OOS_WINDOW = (
+    datetime(2026, 7, 1, 0, 0, tzinfo=UTC),
+    datetime(2026, 10, 30, 0, 0, tzinfo=UTC),
+)
 _ONE_MINUTE = timedelta(minutes=1)
 
 
@@ -90,6 +95,10 @@ class TrustedAcquisitionPolicy:
             raise ValueError("S1 policy cannot override fictional mock provider")
         if self.allowed_adapter != FICTIONAL_ADAPTER:
             raise ValueError("S1 policy cannot override fictional adapter identity")
+        if self.allowed_interval_minutes != MANDATORY_INTERVAL_MINUTES:
+            raise ValueError("S1 policy cannot override native 1m resolution")
+        if MANDATORY_SEALED_OOS_WINDOW not in self.forbidden_windows:
+            raise ValueError("S1 policy must retain mandatory sealed OOS window exclusion")
         if not self.allowed_instrument_mappings:
             raise ValueError("S1 policy requires at least one authorised instrument mapping")
 
@@ -229,9 +238,11 @@ def _windows_overlap(
     return max(start_a, start_b) < min(end_a, end_b)
 
 
-def _verify_custody_containment(raw_custody_dir: Path, custody_dir: Path) -> None:
-    """Reject symlink traversal and protected-path aliases before any custody writes/reads."""
-    for target in (raw_custody_dir, custody_dir):
+def _verify_custody_containment(
+    authorised_root: Path, raw_custody_dir: Path, custody_dir: Path
+) -> None:
+    """Reject symlink traversal, protected aliases, and escapes outside authorised root."""
+    for target in (authorised_root, raw_custody_dir, custody_dir):
         for candidate in (target, *target.parents):
             if candidate.is_symlink():
                 raise _PreflightDenied(
@@ -239,19 +250,23 @@ def _verify_custody_containment(raw_custody_dir: Path, custody_dir: Path) -> Non
                     "SYMLINK_CUSTODY_DENIED",
                     "Symbolic link in custody path is prohibited",
                 )
+    resolved_auth = authorised_root.resolve(strict=False)
     resolved_root = raw_custody_dir.resolve(strict=False)
     resolved_custody = custody_dir.resolve(strict=False)
-    if ".signalforge-data" in resolved_root.parts or ".signalforge-data" in resolved_custody.parts:
-        raise _PreflightDenied(
-            AcquisitionStatus.ACCESS_DENIED,
-            "PROTECTED_CUSTODY_ALIAS",
-            "Resolved custody path points inside protected .signalforge-data",
-        )
-    if not resolved_custody.is_relative_to(resolved_root):
+    for resolved in (resolved_auth, resolved_root, resolved_custody):
+        if ".signalforge-data" in resolved.parts:
+            raise _PreflightDenied(
+                AcquisitionStatus.ACCESS_DENIED,
+                "PROTECTED_CUSTODY_ALIAS",
+                "Resolved custody path points inside protected .signalforge-data",
+            )
+    if not resolved_root.is_relative_to(resolved_auth) or not resolved_custody.is_relative_to(
+        resolved_auth
+    ):
         raise _PreflightDenied(
             AcquisitionStatus.ACCESS_DENIED,
             "CUSTODY_ESCAPE_DENIED",
-            "Custody directory escapes authorised custody root",
+            "Custody directory escapes independently authorised disposable root",
         )
 
 
@@ -262,6 +277,7 @@ class DeltaIndiaHistoricalAdapter:
         self,
         *,
         transport: HttpTransport,
+        authorised_custody_root: Path,
         policy: TrustedAcquisitionPolicy | None = None,
         api_base_url: str = FICTIONAL_API_BASE_URL,
         clock: Callable[[], datetime] | None = None,
@@ -273,7 +289,10 @@ class DeltaIndiaHistoricalAdapter:
             raise ValueError(
                 f"S1 fictional transport must use isolated base URL {FICTIONAL_API_BASE_URL}"
             )
+        if ".signalforge-data" in authorised_custody_root.parts:
+            raise ValueError("authorised_custody_root cannot point inside .signalforge-data")
         self._transport = transport
+        self._authorised_custody_root = authorised_custody_root
         self._policy = policy or TrustedAcquisitionPolicy()
         self._api_base_url = FICTIONAL_API_BASE_URL
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -491,14 +510,36 @@ class DeltaIndiaHistoricalAdapter:
                 "INCOMPLETE_SIDECAR_PAIR",
                 f"Missing raw or sidecar file for {raw_path.name}",
             )
-        # Validate complete sidecar provenance BEFORE reading raw payload bytes (REV03).
+        # Validate complete sidecar JSON structure & provenance BEFORE raw payload reads (REV03).
         try:
-            meta: dict[str, Any] = json.loads(meta_path.read_text(encoding="utf-8"))
+            loaded_meta: Any = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise _PreflightDenied(
                 AcquisitionStatus.INTEGRITY_FAILED,
                 "UNREADABLE_SIDECAR",
                 f"Corrupt sidecar file {meta_path.name}",
+            ) from exc
+        if not isinstance(loaded_meta, dict):
+            raise _PreflightDenied(
+                AcquisitionStatus.INTEGRITY_FAILED,
+                "INVALID_SIDECAR_STRUCTURE",
+                f"Sidecar {meta_path.name} must be a JSON object",
+            )
+        meta: dict[str, Any] = loaded_meta
+        acquired_raw = meta.get("acquired_at")
+        if not isinstance(acquired_raw, str):
+            raise _PreflightDenied(
+                AcquisitionStatus.INTEGRITY_FAILED,
+                "INVALID_SIDECAR_ACQUIRED_AT",
+                f"Sidecar {meta_path.name} missing acquired_at string",
+            )
+        try:
+            require_aware(datetime.fromisoformat(acquired_raw))
+        except ValueError as exc:
+            raise _PreflightDenied(
+                AcquisitionStatus.INTEGRITY_FAILED,
+                "INVALID_SIDECAR_ACQUIRED_AT",
+                f"Sidecar {meta_path.name} acquired_at must be timezone-aware ISO-8601",
             ) from exc
         if (
             meta.get("acquisition_plan_id") != plan.acquisition_plan_id
@@ -580,7 +621,9 @@ class DeltaIndiaHistoricalAdapter:
         retries_performed = 0
 
         try:
-            _verify_custody_containment(request.raw_custody_dir, custody_dir)
+            _verify_custody_containment(
+                self._authorised_custody_root, request.raw_custody_dir, custody_dir
+            )
             custody_dir.mkdir(parents=True, exist_ok=True)
             plan_path = custody_dir / "plan.json"
             if plan_path.is_symlink():
@@ -694,8 +737,9 @@ class DeltaIndiaHistoricalAdapter:
                         "CANDLE_SCHEMA_DRIFT",
                         f"Chunk {chunk.index} failed candle schema validation: {exc}",
                     ) from exc
-                # Reject out-of-window or incomplete chunk payloads before writing custody (REV04).
+                # Compare observed candle timestamps against exact expected minute grid (REV04).
                 expected_minutes = int((chunk.end - chunk.start) / _ONE_MINUTE)
+                expected_grid = {chunk.start + i * _ONE_MINUTE for i in range(expected_minutes)}
                 observed_starts: set[datetime] = set()
                 for candle in candles:
                     if not (chunk.start <= candle.start_utc < chunk.end):
@@ -705,12 +749,11 @@ class DeltaIndiaHistoricalAdapter:
                             f"Chunk {chunk.index} contains out-of-window candle",
                         )
                     observed_starts.add(candle.start_utc)
-                if len(observed_starts) != expected_minutes:
+                if len(candles) != expected_minutes or observed_starts != expected_grid:
                     raise _PreflightDenied(
                         AcquisitionStatus.INCOMPLETE_ACQUISITION,
                         "INCOMPLETE_CHUNK_COVERAGE",
-                        f"Chunk {chunk.index} expected {expected_minutes} unique minutes, "
-                        f"got {len(observed_starts)}",
+                        f"Chunk {chunk.index} timestamps do not match exact expected minute grid",
                     )
                 c_raw = custody_dir / f"chunk-{chunk.index:06d}.json"
                 c_meta = custody_dir / f"chunk-{chunk.index:06d}.meta.json"
