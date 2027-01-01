@@ -257,7 +257,7 @@ economics_lanes = sa.Table(
     sa.Column("blocked_b", sa.Integer, nullable=False),
     sa.Column("qualified_is_closed_q", sa.Integer, nullable=False),
     sa.Column("excluded_unresolved_x", sa.Integer, nullable=False),
-    sa.Column("gross_modeled_r_total_text", sa.String(84), nullable=False),
+    sa.Column("gross_modeled_r_total_text", sa.Text, nullable=False),
     sa.Column("gross_modeled_r_mean_per_q", JSONB, nullable=False),
     sa.Column("win_rate", JSONB, nullable=False),
     sa.Column("profit_factor_r", JSONB, nullable=False),
@@ -283,7 +283,7 @@ economics_lanes = sa.Table(
         name="ck_econ_lane_counts",
     ),
     sa.CheckConstraint(
-        "gross_modeled_r_total_text ~ '^[+-]?[0-9]+([.][0-9]+)?$'",
+        "gross_modeled_r_total_text ~ '^[+-]?[0-9]+([.][0-9]+)?([Ee][+-]?[0-9]+)?$'",
         name="ck_econ_lane_r_total_text",
     ),
     sa.CheckConstraint(
