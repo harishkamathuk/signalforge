@@ -44,7 +44,7 @@ PER_TRADE_R_WITHHELD: dict[str, str] = {
 }
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-_DECIMAL_TEXT_RE = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?$")
+_DECIMAL_SCI_RE = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?$")
 _EXPECTED_LANE_KEYS: dict[tuple[str, str], str] = {
     (policy, profile): f"science-{policy.lower()}-{profile.lower()}"
     for policy, profile in sorted(LANES)
@@ -52,6 +52,13 @@ _EXPECTED_LANE_KEYS: dict[tuple[str, str], str] = {
 _CUTOFF_LIFECYCLE_KEYS = frozenset(
     {"CLOSED", "EXPIRED", "REJECTED", "right_censored_open", "right_censored_armed"}
 )
+VALID_FOUR_SET_CLASSIFICATIONS = frozenset({"POSITIVE", "NEGATIVE", "INCONCLUSIVE"})
+PERMITTED_ECONOMIC_BASIS = "GROSS_MODELED_PRICE_DISTANCE_R_NOT_NET_OR_EXECUTABLE"
+_DRAWDOWN_KEYS = frozenset({"value", "basis", "reason"})
+_DRAWDOWN_BASIS = "MODELED_CLOSE_BUCKET_ORDER"
+_DRAWDOWN_REASONS = frozenset({None, "EMPTY_COHORT"})
+_EXIT_REASON_KEYS = frozenset({"STOP", "TARGET"})
+_FREQ_UNIT = "CLOSED_CONTAINED_PER_1000_EXPECTED_5M_DECISIONS"
 
 
 def _canonical_json(value: object) -> bytes:
@@ -100,8 +107,9 @@ def _require_non_neg_int(value: object, name: str) -> int:
     return value
 
 
-def _require_decimal_text(value: object, name: str) -> str:
-    if type(value) is not str or not _DECIMAL_TEXT_RE.fullmatch(value):
+def _require_finite_decimal_str(value: object, name: str) -> tuple[str, Decimal]:
+    """Validate exact str(Decimal) text (including scientific notation) without normalizing."""
+    if type(value) is not str or not _DECIMAL_SCI_RE.fullmatch(value):
         raise ValueError(f"{name} must be an exact finite decimal string")
     try:
         parsed = Decimal(value)
@@ -109,50 +117,193 @@ def _require_decimal_text(value: object, name: str) -> str:
         raise ValueError(f"{name} is not a valid decimal") from exc
     if not parsed.is_finite():
         raise ValueError(f"{name} must be finite")
-    return value
+    return value, parsed
 
 
-def _validate_defined_metric(value: object, name: str) -> dict[str, Any]:
+def _validate_scalar_metric(
+    value: object,
+    name: str,
+    *,
+    allowed_undefined_reasons: frozenset[str],
+    require_value_none_on_undefined: bool = True,
+    min_value: Decimal | None = None,
+    max_value: Decimal | None = None,
+    required_unit: str | None = None,
+) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"{name} must be a JSON object")
-    status = value.get("status")
-    if status not in ("DEFINED", "UNDEFINED"):
-        raise ValueError(f"{name}.status must be DEFINED or UNDEFINED")
     _reject_floats(value, name)
-    return dict(value)
+    status = value.get("status")
+    if status == "DEFINED":
+        expected_keys = (
+            {"status", "value"} if required_unit is None else {"status", "value", "unit"}
+        )
+        if set(value.keys()) != expected_keys:
+            raise ValueError(f"{name} DEFINED keys must equal {sorted(expected_keys)}")
+        raw_val, parsed = _require_finite_decimal_str(value.get("value"), f"{name}.value")
+        if min_value is not None and parsed < min_value:
+            raise ValueError(f"{name}.value must be >= {min_value}")
+        if max_value is not None and parsed > max_value:
+            raise ValueError(f"{name}.value must be <= {max_value}")
+        if required_unit is not None and value.get("unit") != required_unit:
+            raise ValueError(f"{name}.unit must be {required_unit!r}")
+        out: dict[str, Any] = {"status": "DEFINED", "value": raw_val}
+        if required_unit is not None:
+            out["unit"] = required_unit
+        return out
+    if status == "UNDEFINED":
+        expected_keys = (
+            {"status", "reason", "value"}
+            if require_value_none_on_undefined
+            else {"status", "reason"}
+        )
+        if set(value.keys()) != expected_keys:
+            raise ValueError(f"{name} UNDEFINED keys must equal {sorted(expected_keys)}")
+        reason = value.get("reason")
+        if type(reason) is not str or reason not in allowed_undefined_reasons:
+            raise ValueError(
+                f"{name}.reason must be one of {sorted(allowed_undefined_reasons)}"
+            )
+        if require_value_none_on_undefined and value.get("value") is not None:
+            raise ValueError(f"{name}.value must be None when UNDEFINED")
+        out_undef: dict[str, Any] = {"status": "UNDEFINED", "reason": reason}
+        if require_value_none_on_undefined:
+            out_undef["value"] = None
+        return out_undef
+    raise ValueError(f"{name}.status must be DEFINED or UNDEFINED")
 
 
-def _validate_cutoff_lifecycle(value: object, lane_key: str) -> dict[str, int]:
+def _validate_holding_duration(
+    value: object,
+    lane_key: str,
+    *,
+    qualified_q: int,
+) -> dict[str, Any]:
+    name = f"{lane_key}.holding_duration_1m_buckets"
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must be a JSON object")
+    _reject_floats(value, name)
+    status = value.get("status")
+    if status == "UNDEFINED":
+        if set(value.keys()) != {"status", "reason"} or value.get("reason") != "NO_CLOSED_TRADES":
+            raise ValueError(
+                f"{name} UNDEFINED must have exact keys status/reason=NO_CLOSED_TRADES"
+            )
+        if qualified_q != 0:
+            raise ValueError(f"{name} cannot be UNDEFINED when qualified_is_closed_q > 0")
+        return {"status": "UNDEFINED", "reason": "NO_CLOSED_TRADES"}
+    if status == "DEFINED":
+        expected = {"status", "minimum_1m_buckets", "maximum_1m_buckets", "average_1m_buckets"}
+        if set(value.keys()) != expected:
+            raise ValueError(f"{name} DEFINED keys must equal {sorted(expected)}")
+        if qualified_q == 0:
+            raise ValueError(f"{name} cannot be DEFINED when qualified_is_closed_q == 0")
+        min_b = value.get("minimum_1m_buckets")
+        max_b = value.get("maximum_1m_buckets")
+        if type(min_b) is not int or min_b <= 0 or type(max_b) is not int or max_b < min_b:
+            raise ValueError(f"{name} min/max buckets must be positive integers with min <= max")
+        avg_raw, avg_dec = _require_finite_decimal_str(
+            value.get("average_1m_buckets"), f"{name}.average_1m_buckets"
+        )
+        if not (Decimal(min_b) <= avg_dec <= Decimal(max_b)):
+            raise ValueError(f"{name}.average_1m_buckets must lie within [min, max]")
+        return {
+            "status": "DEFINED",
+            "minimum_1m_buckets": min_b,
+            "maximum_1m_buckets": max_b,
+            "average_1m_buckets": avg_raw,
+        }
+    raise ValueError(f"{name}.status must be DEFINED or UNDEFINED")
+
+
+def _validate_cutoff_lifecycle(
+    value: object,
+    lane_key: str,
+    *,
+    created_a: int,
+    qualified_q: int,
+) -> dict[str, int]:
     if not isinstance(value, dict):
         raise ValueError(f"{lane_key}.cutoff_lifecycle must be a JSON object")
-    if not _CUTOFF_LIFECYCLE_KEYS.issubset(value.keys()):
-        missing = sorted(_CUTOFF_LIFECYCLE_KEYS - set(value.keys()))
-        raise ValueError(f"{lane_key}.cutoff_lifecycle missing required keys: {missing}")
+    if set(value.keys()) != _CUTOFF_LIFECYCLE_KEYS:
+        raise ValueError(
+            f"{lane_key}.cutoff_lifecycle keys must equal {sorted(_CUTOFF_LIFECYCLE_KEYS)}"
+        )
     out: dict[str, int] = {}
     for k, v in value.items():
         _require_non_empty_str(k, f"{lane_key}.cutoff_lifecycle key")
         out[k] = _require_non_neg_int(v, f"{lane_key}.cutoff_lifecycle.{k}")
+    if out["CLOSED"] != qualified_q or sum(out.values()) != created_a:
+        raise ValueError(f"{lane_key}.cutoff_lifecycle counts inconsistent with cohort A/Q")
     return out
 
 
-def _validate_drawdown_dict(value: object, lane_key: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise ValueError(f"{lane_key}.maximum_cumulative_r_drawdown must be a JSON object")
-    if value.get("status") not in ("DEFINED", "UNDEFINED"):
+def _validate_drawdown_dict(
+    value: object,
+    lane_key: str,
+    *,
+    qualified_q: int,
+) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value.keys()) != _DRAWDOWN_KEYS:
         raise ValueError(
-            f"{lane_key}.maximum_cumulative_r_drawdown.status must be DEFINED or UNDEFINED"
+            f"{lane_key}.maximum_cumulative_r_drawdown must contain exact keys "
+            f"{sorted(_DRAWDOWN_KEYS)}"
         )
     _reject_floats(value, f"{lane_key}.maximum_cumulative_r_drawdown")
-    return dict(value)
+    raw_val, parsed = _require_finite_decimal_str(
+        value.get("value"), f"{lane_key}.maximum_cumulative_r_drawdown.value"
+    )
+    if parsed < 0:
+        raise ValueError(f"{lane_key}.maximum_cumulative_r_drawdown.value must be non-negative")
+    if value.get("basis") != _DRAWDOWN_BASIS:
+        raise ValueError(
+            f"{lane_key}.maximum_cumulative_r_drawdown.basis must be {_DRAWDOWN_BASIS!r}"
+        )
+    reason = value.get("reason")
+    if reason is not None and type(reason) is not str:
+        raise ValueError(
+            f"{lane_key}.maximum_cumulative_r_drawdown.reason must be None or 'EMPTY_COHORT'"
+        )
+    if reason not in _DRAWDOWN_REASONS:
+        raise ValueError(
+            f"{lane_key}.maximum_cumulative_r_drawdown.reason must be None or 'EMPTY_COHORT'"
+        )
+    if qualified_q == 0:
+        if reason != "EMPTY_COHORT" or parsed != 0:
+            raise ValueError(
+                f"{lane_key}.maximum_cumulative_r_drawdown must be zero with EMPTY_COHORT when Q=0"
+            )
+    elif reason is not None:
+        raise ValueError(
+            f"{lane_key}.maximum_cumulative_r_drawdown.reason must be None when Q > 0"
+        )
+    return {
+        "value": raw_val,
+        "basis": _DRAWDOWN_BASIS,
+        "reason": reason,
+    }
 
 
-def _validate_exit_reason_counts(value: object, lane_key: str) -> dict[str, int]:
+def _validate_exit_reason_counts(
+    value: object,
+    lane_key: str,
+    *,
+    qualified_q: int,
+) -> dict[str, int]:
     if not isinstance(value, dict):
         raise ValueError(f"{lane_key}.modeled_exit_reason_counts must be a JSON object")
     out: dict[str, int] = {}
     for k, v in value.items():
-        _require_non_empty_str(k, f"{lane_key}.modeled_exit_reason_counts key")
+        if type(k) is not str or k not in _EXIT_REASON_KEYS:
+            raise ValueError(
+                f"{lane_key}.modeled_exit_reason_counts keys must be subset of "
+                f"{sorted(_EXIT_REASON_KEYS)}"
+            )
         out[k] = _require_non_neg_int(v, f"{lane_key}.modeled_exit_reason_counts.{k}")
+    if sum(out.values()) != qualified_q:
+        raise ValueError(
+            f"{lane_key}.modeled_exit_reason_counts sum must equal qualified_is_closed_q"
+        )
     return out
 
 
@@ -160,6 +311,12 @@ def _validate_assumption_sensitivity(value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("assumption_sensitivity must be a JSON object")
     _reject_floats(value, "assumption_sensitivity")
+    if set(value.keys()) != {
+        "basis",
+        "path_ohlc_minus_olhc_by_profile",
+        "raw_reference_minus_adverse_by_path",
+    }:
+        raise ValueError("assumption_sensitivity keys mismatch")
     if value.get("basis") != "INDEPENDENT_NON_POOLED_RESULTS":
         raise ValueError("assumption_sensitivity.basis must be INDEPENDENT_NON_POOLED_RESULTS")
     by_profile = value.get("path_ohlc_minus_olhc_by_profile")
@@ -174,11 +331,29 @@ def _validate_assumption_sensitivity(value: object) -> dict[str, Any]:
         "BTC_OLHC_PATH_V1",
     }:
         raise ValueError("assumption_sensitivity.raw_reference_minus_adverse_by_path keys mismatch")
-    for k, entry in by_profile.items():
-        _validate_defined_metric(entry, f"assumption_sensitivity.by_profile.{k}")
-    for k, entry in by_path.items():
-        _validate_defined_metric(entry, f"assumption_sensitivity.by_path.{k}")
-    return dict(value)
+    validated_profile = {
+        k: _validate_scalar_metric(
+            entry,
+            f"assumption_sensitivity.by_profile.{k}",
+            allowed_undefined_reasons=frozenset({"CONSTITUENT_UNDEFINED"}),
+            require_value_none_on_undefined=False,
+        )
+        for k, entry in by_profile.items()
+    }
+    validated_path = {
+        k: _validate_scalar_metric(
+            entry,
+            f"assumption_sensitivity.by_path.{k}",
+            allowed_undefined_reasons=frozenset({"CONSTITUENT_UNDEFINED"}),
+            require_value_none_on_undefined=False,
+        )
+        for k, entry in by_path.items()
+    }
+    return {
+        "basis": "INDEPENDENT_NON_POOLED_RESULTS",
+        "path_ohlc_minus_olhc_by_profile": validated_profile,
+        "raw_reference_minus_adverse_by_path": validated_path,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,7 +426,7 @@ class ValidatedEconomicsBundle:
     window_scope: str
     oos_status: str
     economic_basis: str
-    four_set_classification: dict[str, Any]
+    four_set_classification: str
     assumption_sensitivity: dict[str, Any]
     provenance: dict[str, Any]
     absent_fields: tuple[str, ...]
@@ -267,7 +442,7 @@ def _compute_bundle_sha256(
     receipt_sha256: str,
     t09b_status: str,
     economic_basis: str,
-    four_set_classification: Mapping[str, Any],
+    four_set_classification: str,
     assumption_sensitivity: Mapping[str, Any],
     provenance: Mapping[str, Any],
     absent_fields: tuple[str, ...],
@@ -338,10 +513,18 @@ def parse_v3_economics_bundle(
     if not isinstance(strict_ref, dict) or strict_ref.get("scope") != "IS_ONLY":
         raise ValueError("V3 economics report must declare strict_reference.scope == 'IS_ONLY'")
 
-    economic_basis = _require_non_empty_str(raw.get("economic_basis"), "economic_basis")
+    economic_basis = raw.get("economic_basis")
+    if economic_basis != PERMITTED_ECONOMIC_BASIS:
+        raise ValueError(f"economic_basis must be {PERMITTED_ECONOMIC_BASIS!r}")
     four_set_classification = raw.get("classification")
-    if not isinstance(four_set_classification, dict) or not four_set_classification:
-        raise ValueError("V3 economics report classification must be a non-empty JSON object")
+    if (
+        type(four_set_classification) is not str
+        or four_set_classification not in VALID_FOUR_SET_CLASSIFICATIONS
+    ):
+        raise ValueError(
+            "V3 economics report classification must be one of "
+            f"{sorted(VALID_FOUR_SET_CLASSIFICATIONS)}"
+        )
     assumption_sensitivity = _validate_assumption_sensitivity(raw.get("assumption_sensitivity"))
     provenance = raw.get("provenance")
     if not isinstance(provenance, dict) or not provenance:
@@ -380,30 +563,54 @@ def parse_v3_economics_bundle(
         )
         if created_a + blocked_b != actionable_d or created_a != qualified_q + excluded_x:
             raise ValueError(f"Lane {lane_key!r} opportunity count invariant failed")
-        r_total_text = _require_decimal_text(
+        r_total_text, _ = _require_finite_decimal_str(
             entry.get("gross_modeled_r_total"), f"{lane_key}.gross_modeled_r_total"
         )
-        mean_per_q = _validate_defined_metric(
-            entry.get("gross_modeled_r_mean_per_q"), f"{lane_key}.gross_modeled_r_mean_per_q"
+        mean_per_q = _validate_scalar_metric(
+            entry.get("gross_modeled_r_mean_per_q"),
+            f"{lane_key}.gross_modeled_r_mean_per_q",
+            allowed_undefined_reasons=frozenset({"NO_CLOSED_TRADES"}),
         )
-        win_rate = _validate_defined_metric(entry.get("win_rate"), f"{lane_key}.win_rate")
-        profit_factor = _validate_defined_metric(
-            entry.get("profit_factor_r"), f"{lane_key}.profit_factor_r"
+        win_rate = _validate_scalar_metric(
+            entry.get("win_rate"),
+            f"{lane_key}.win_rate",
+            allowed_undefined_reasons=frozenset({"NO_CLOSED_TRADES"}),
+            min_value=Decimal(0),
+            max_value=Decimal(1),
         )
-        freq = _validate_defined_metric(
+        profit_factor = _validate_scalar_metric(
+            entry.get("profit_factor_r"),
+            f"{lane_key}.profit_factor_r",
+            allowed_undefined_reasons=frozenset({"NO_CLOSED_TRADES", "NO_LOSING_R"}),
+            min_value=Decimal(0),
+        )
+        freq = _validate_scalar_metric(
             entry.get("frequency_per_1000_expected_5m_decisions"),
             f"{lane_key}.frequency_per_1000_expected_5m_decisions",
+            allowed_undefined_reasons=frozenset({"NO_MEASURED_DECISIONS"}),
+            min_value=Decimal(0),
+            required_unit=_FREQ_UNIT,
         )
-        holding = _validate_defined_metric(
+        holding = _validate_holding_duration(
             entry.get("holding_duration_1m_buckets"),
-            f"{lane_key}.holding_duration_1m_buckets",
+            lane_key,
+            qualified_q=qualified_q,
         )
-        cutoff = _validate_cutoff_lifecycle(entry.get("cutoff_lifecycle"), lane_key)
+        cutoff = _validate_cutoff_lifecycle(
+            entry.get("cutoff_lifecycle"),
+            lane_key,
+            created_a=created_a,
+            qualified_q=qualified_q,
+        )
         drawdown = _validate_drawdown_dict(
-            entry.get("maximum_cumulative_r_drawdown"), lane_key
+            entry.get("maximum_cumulative_r_drawdown"),
+            lane_key,
+            qualified_q=qualified_q,
         )
         exit_counts = _validate_exit_reason_counts(
-            entry.get("modeled_exit_reason_counts"), lane_key
+            entry.get("modeled_exit_reason_counts"),
+            lane_key,
+            qualified_q=qualified_q,
         )
 
         lane_obj = ValidatedEconomicsLane(
@@ -687,6 +894,9 @@ def read_study_economics(
         or report_row.certainty != "SCENARIO_CONDITIONED"
         or report_row.window_scope != "IS_ONLY"
         or report_row.oos_status != "SEALED"
+        or report_row.economic_basis != PERMITTED_ECONOMIC_BASIS
+        or type(report_row.four_set_classification) is not str
+        or report_row.four_set_classification not in VALID_FOUR_SET_CLASSIFICATIONS
         or tuple(report_row.absent_fields) != ABSENT_V3_FIELDS
     ):
         raise AdapterUnavailable()
@@ -708,6 +918,12 @@ def read_study_economics(
         pair = (row.policy, row.profile)
         if pair not in _EXPECTED_LANE_KEYS or row.lane_key != _EXPECTED_LANE_KEYS[pair]:
             raise AdapterUnavailable()
+        try:
+            _require_finite_decimal_str(
+                row.gross_modeled_r_total_text, f"{row.lane_key}.gross_modeled_r_total"
+            )
+        except ValueError:
+            raise AdapterUnavailable() from None
         seen_lanes.add(pair)
         lane_obj = ValidatedEconomicsLane(
             policy=row.policy,

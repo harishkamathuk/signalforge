@@ -46,7 +46,10 @@ from signalforge.persistence.research_models import (
     studies,
 )
 from signalforge.persistence.research_provenance import StudyProvenance
-from tests.unit.persistence.test_sf491_economics import make_fictional_v3_report
+from tests.unit.persistence.test_sf491_economics import (
+    _build_producer_generated_v3_report,
+    make_fictional_v3_report,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -246,8 +249,14 @@ def test_sf491_economics_import_api_fidelity_binding_revocation_and_concurrent_t
         assert econ["oos"] == "SEALED"
         assert econ["per_trade_r"] == PER_TRADE_R_WITHHELD
         assert econ["report"]["report_sha256"] == report_sha
+        assert econ["report"]["classification"] == "INCONCLUSIVE"
         assert len(econ["lanes"]) == 4
         for lane in econ["lanes"]:
+            assert lane["maximum_cumulative_r_drawdown"] == {
+                "value": "4.25",
+                "basis": "MODELED_CLOSE_BUCKET_ORDER",
+                "reason": None,
+            }
             for absent_name in ABSENT_V3_FIELDS:
                 assert lane[absent_name] == ABSENT_FROM_V3_MARKER
 
@@ -390,4 +399,104 @@ def test_sf491_authentic_study_rejects_mismatched_provenance_pins() -> None:
         assert digest == good_bundle.payload_sha256
     finally:
         _cleanup_study(engine, sid, qid)
+        engine.dispose()
+
+
+def test_sf491_migration_0016_exponent_and_long_r_total_and_guarded_downgrade() -> None:
+    """Option A (0016): -1E-7 & >84-char round-trip, compatible vs incompatible downgrade."""
+    engine = _disposable_engine()
+    cfg = Config(str(ROOT / "alembic.ini"))
+    rows, _ = _sample_projection()
+    sid_fixed = secrets.token_hex(32)
+    qid_fixed = secrets.token_hex(32)
+    sid_exp = secrets.token_hex(32)
+    qid_exp = secrets.token_hex(32)
+    sid_long = secrets.token_hex(32)
+    qid_long = secrets.token_hex(32)
+    long_r = "0." + ("1" * 90)
+
+    def _import_producer_study(sid: str, qid: str, r_val: str) -> None:
+        with engine.begin() as conn:
+            import_fictional_projection(conn, sid, qid, rows)
+            rep = _build_producer_generated_v3_report(
+                [
+                    {
+                        "signal_interval_end": "2025-11-01T00:05:00Z",
+                        "entry_bucket": "2025-11-01T00:06:00Z",
+                        "exit_bucket": "2025-11-01T00:10:00Z",
+                        "terminal_event_bucket": "2025-11-01T00:10:00Z",
+                        "state": "CLOSED",
+                        "reason": "STOP" if r_val.startswith("-") else "TARGET",
+                        "r": r_val,
+                        "holding_span_1m_buckets": 4,
+                    }
+                ],
+                study_id=sid,
+            )
+            raw = json.dumps(rep, sort_keys=True, separators=(",", ":")).encode()
+            bundle = parse_v3_economics_bundle(
+                raw,
+                expected_report_sha256=hashlib.sha256(raw).hexdigest(),
+                receipt_sha256="f" * 64,
+                classification="FICTIONAL",
+            )
+            import_v3_economics(conn, sid, bundle)
+
+    try:
+        command.upgrade(cfg, "head")
+
+        # 1. Fixed-point <=84-char row allows compatible downgrade 0016 -> 0015 preserving data.
+        _import_producer_study(sid_fixed, qid_fixed, "12.50")
+        command.downgrade(cfg, "20261229_0015")
+        api_fixed = ResearchAPI(engine, "sf491-fixed", fictional_id=sid_fixed)
+        st, body = api_fixed.request("/v1/studies/sf491-fixed/economics")
+        assert st == 200
+        assert all(
+            lane["gross_modeled_r_total"] == "12.50"
+            for lane in json.loads(body)["economics"]["lanes"]
+        )
+        command.upgrade(cfg, "head")
+
+        # 2. Exponent-notation "-1E-7" round-trips and refuses downgrade 0016 -> 0015.
+        _import_producer_study(sid_exp, qid_exp, "-0.0000001")
+        api_exp = ResearchAPI(engine, "sf491-exp", fictional_id=sid_exp)
+        st, body = api_exp.request("/v1/studies/sf491-exp/economics")
+        assert st == 200
+        assert all(
+            lane["gross_modeled_r_total"] == "-1E-7"
+            for lane in json.loads(body)["economics"]["lanes"]
+        )
+        with pytest.raises(RuntimeError, match="Incompatible gross_modeled_r_total_text"):
+            command.downgrade(cfg, "20261229_0015")
+        # Data preserved intact after refused downgrade.
+        st_after, body_after = api_exp.request("/v1/studies/sf491-exp/economics")
+        assert st_after == 200
+        assert all(
+            lane["gross_modeled_r_total"] == "-1E-7"
+            for lane in json.loads(body_after)["economics"]["lanes"]
+        )
+        _cleanup_study(engine, sid_exp, qid_exp)
+
+        # 3. >84-char exact decimal round-trips and refuses downgrade 0016 -> 0015.
+        _import_producer_study(sid_long, qid_long, long_r)
+        api_long = ResearchAPI(engine, "sf491-long", fictional_id=sid_long)
+        st, body = api_long.request("/v1/studies/sf491-long/economics")
+        assert st == 200
+        assert all(
+            lane["gross_modeled_r_total"] == long_r
+            for lane in json.loads(body)["economics"]["lanes"]
+        )
+        with pytest.raises(RuntimeError, match="Incompatible gross_modeled_r_total_text"):
+            command.downgrade(cfg, "20261229_0015")
+        st_after, body_after = api_long.request("/v1/studies/sf491-long/economics")
+        assert st_after == 200
+        assert all(
+            lane["gross_modeled_r_total"] == long_r
+            for lane in json.loads(body_after)["economics"]["lanes"]
+        )
+    finally:
+        command.upgrade(cfg, "head")
+        _cleanup_study(engine, sid_fixed, qid_fixed)
+        _cleanup_study(engine, sid_exp, qid_exp)
+        _cleanup_study(engine, sid_long, qid_long)
         engine.dispose()
