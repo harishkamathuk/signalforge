@@ -293,10 +293,19 @@ def test_tamper_and_conflict_rejection_and_explicit_refresh(tmp_path: Path) -> N
     assert refreshed.custody_dir != first.custody_dir
     assert refreshed.custody_dir is not None and refreshed.custody_dir.exists()
 
-    # Duplicate refresh_id fails closed.
+    # Duplicate refresh_id with identical reason is idempotent (ALREADY_ACQUIRED).
     dup_refresh = adapter.acquire(refresh_req)
-    assert dup_refresh.status == AcquisitionStatus.CONFLICT_REJECTED
-    assert dup_refresh.error_code == "REFRESH_DIR_EXISTS"
+    assert dup_refresh.status == AcquisitionStatus.ALREADY_ACQUIRED
+
+    # Duplicate refresh_id with conflicting refresh_reason fails closed (CONFLICT_REJECTED).
+    conflicting_refresh = _make_request(
+        tmp_path / "custody",
+        refresh_reason="different reason",
+        refresh_id="r1",
+    )
+    conflict = adapter.acquire(conflicting_refresh)
+    assert conflict.status == AcquisitionStatus.CONFLICT_REJECTED
+    assert conflict.error_code == "CONFLICTING_PLAN_FILE"
 
     # Tampering raw chunk bytes fails closed with INTEGRITY_FAILED.
     chunk0 = first.custody_dir / "chunk-000000.json"
@@ -304,3 +313,127 @@ def test_tamper_and_conflict_rejection_and_explicit_refresh(tmp_path: Path) -> N
     tampered = adapter.acquire(req)
     assert tampered.status == AcquisitionStatus.INTEGRITY_FAILED
     assert tampered.error_code == "RAW_DIGEST_MISMATCH"
+
+
+def test_rev01_non_overridable_fictional_policy_and_transport_isolation() -> None:
+    with pytest.raises(ValueError, match="fictional-only"):
+        TrustedAcquisitionPolicy(allowed_classification="AUTHENTIC")
+    with pytest.raises(ValueError, match="fictional mock provider"):
+        TrustedAcquisitionPolicy(allowed_provider="delta-india")
+    with pytest.raises(ValueError, match="isolated base URL"):
+        DeltaIndiaHistoricalAdapter(
+            transport=lambda _u: MockHttpResponse(200, b"{}"),
+            api_base_url="https://api.india.delta.exchange",
+        )
+
+
+def test_rev02_rejects_symlink_custody_alias_into_protected_dir(tmp_path: Path) -> None:
+    protected = tmp_path / ".signalforge-data" / "custody"
+    protected.mkdir(parents=True)
+    alias = tmp_path / "safe_alias"
+    alias.symlink_to(protected)
+
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=lambda _u: pytest.fail("HTTP must not be called for symlink custody alias")
+    )
+    res = adapter.acquire(_make_request(alias))
+    assert res.status == AcquisitionStatus.ACCESS_DENIED
+    assert res.error_code == "SYMLINK_CUSTODY_DENIED"
+
+
+def test_rev03_rejects_sidecar_endpoint_mismatch_before_reading_raw_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    adapter = DeltaIndiaHistoricalAdapter(transport=_mock_transport(calls))
+    req = _make_request(tmp_path / "custody")
+    first = adapter.acquire(req)
+    assert first.status == AcquisitionStatus.ACQUIRED
+    assert first.custody_dir is not None
+
+    meta_path = first.custody_dir / "chunk-000000.meta.json"
+    raw_path = first.custody_dir / "chunk-000000.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["request_url"] = "https://fictional.delta.local/v2/history/candles?tampered=1"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    original_read_bytes = Path.read_bytes
+
+    def fail_raw_read(self: Path) -> bytes:
+        if self == raw_path:
+            pytest.fail("Raw chunk bytes must not be read when sidecar provenance mismatches")
+        return original_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_raw_read)
+    res = adapter.acquire(req)
+    assert res.status == AcquisitionStatus.CONFLICT_REJECTED
+    assert res.error_code == "SIDECAR_PROVENANCE_MISMATCH"
+
+
+def test_rev04_rejects_out_of_window_and_incomplete_chunks_without_saving(tmp_path: Path) -> None:
+    # 1. Out-of-window candle rejected before writing custody.
+    def oow_transport(url: str) -> MockHttpResponse:
+        if "/v2/products/" in url:
+            return MockHttpResponse(200, _product_body())
+        qs = parse_qs(urlparse(url).query)
+        start_epoch = int(qs["start"][0]) - 60  # 1 minute before chunk start
+        return MockHttpResponse(200, _candles_body(start_epoch, int(qs["end"][0])))
+
+    oow_res = DeltaIndiaHistoricalAdapter(transport=oow_transport).acquire(
+        _make_request(tmp_path / "c_oow")
+    )
+    assert oow_res.status == AcquisitionStatus.VALIDATION_FAILED
+    assert oow_res.error_code == "OUT_OF_WINDOW_CANDLES"
+    assert oow_res.custody_dir is not None
+    assert not (oow_res.custody_dir / "chunk-000000.json").exists()
+
+    # 2. Incomplete chunk (missing last minute) rejected before writing custody.
+    def incomplete_transport(url: str) -> MockHttpResponse:
+        if "/v2/products/" in url:
+            return MockHttpResponse(200, _product_body())
+        qs = parse_qs(urlparse(url).query)
+        return MockHttpResponse(200, _candles_body(int(qs["start"][0]), int(qs["end"][0]) - 60))
+
+    inc_res = DeltaIndiaHistoricalAdapter(transport=incomplete_transport).acquire(
+        _make_request(tmp_path / "c_inc")
+    )
+    assert inc_res.status == AcquisitionStatus.INCOMPLETE_ACQUISITION
+    assert inc_res.error_code == "INCOMPLETE_CHUNK_COVERAGE"
+    assert inc_res.custody_dir is not None
+    assert not (inc_res.custody_dir / "chunk-000000.json").exists()
+
+
+def test_rev05_interrupted_refresh_recovers_deterministically(tmp_path: Path) -> None:
+    fail_second = {"active": True}
+
+    def flaky_refresh_transport(url: str) -> MockHttpResponse:
+        parsed = urlparse(url)
+        if parsed.path.startswith("/v2/products/"):
+            return MockHttpResponse(200, _product_body())
+        qs = parse_qs(parsed.query)
+        start_epoch = int(qs["start"][0])
+        end_epoch = int(qs["end"][0])
+        if fail_second["active"] and start_epoch > int(
+            datetime(2025, 11, 1, 0, 0, tzinfo=UTC).timestamp()
+        ):
+            return MockHttpResponse(503, b"temporary outage")
+        return MockHttpResponse(200, _candles_body(start_epoch, end_epoch))
+
+    adapter = DeltaIndiaHistoricalAdapter(
+        transport=flaky_refresh_transport,
+        policy=TrustedAcquisitionPolicy(max_retries=0),
+    )
+    refresh_req = _make_request(
+        tmp_path / "custody",
+        refresh_reason="interrupted refresh test",
+        refresh_id="r2",
+    )
+    partial = adapter.acquire(refresh_req)
+    assert partial.status == AcquisitionStatus.INCOMPLETE_ACQUISITION
+    assert partial.chunks_acquired == 1
+
+    fail_second["active"] = False
+    resumed = adapter.acquire(refresh_req)
+    assert resumed.status == AcquisitionStatus.ACQUIRED
+    assert resumed.chunks_reused == 1
+    assert resumed.chunks_acquired == 1
