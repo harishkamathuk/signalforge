@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { loadChartLibrary } from '../explorer/loadChartLibrary';
 import { toneBar, toneText } from '../explorer/tone';
 import { laneLabel, paths, profiles } from '@/research/connected-contract';
-import type { Chart, ChartView, Lane, PriceField } from '@/research/chart-contract';
+import type { Chart, ChartView, Lane, PriceField, RField } from '@/research/chart-contract';
 import {
   buildStrategyLifecycleAnnotations,
   deriveStrategyCandles,
@@ -72,14 +72,20 @@ export function strategyCoordinates(view: ChartView, candles: ReadonlyArray<Deri
   });
 }
 
-function describe(field: PriceField) {
+function describe(field: PriceField | RField) {
   return field.status === 'SAVED' ? field.value : field.status + ' / ' + field.reason_code;
+}
+
+function describeLaneRBadge(lane: Lane): string {
+  if (lane.membership === 'BLOCKED' || lane.r.status === 'NOT_APPLICABLE') return 'No fill';
+  if (lane.r.status === 'SAVED') return `${lane.r.value}R`;
+  if (lane.r.status === 'WITHHELD') return lane.r.reason_code === 'BOUNDARY_CENSORED' ? 'R censored' : 'R withheld';
+  return 'R unavailable';
 }
 
 function laneTone(lane: Lane): Tone {
   if (lane.membership === 'BLOCKED') return 'neutral';
-  if (lane.state === 'EXPIRED') return 'pending';
-  return lane.reason === 'TARGET' ? 'positive' : 'negative';
+  return lane.state === 'EXPIRED' ? 'pending' : lane.reason === 'TARGET' ? 'positive' : 'negative';
 }
 
 function laneHeadline(lane: Lane): string {
@@ -88,21 +94,16 @@ function laneHeadline(lane: Lane): string {
 }
 
 function bucketDurationMinutes(lane: Lane): number | null {
-  if (lane.membership !== 'CREATED' || lane.state !== 'CLOSED' || !lane.entry_bucket || !lane.exit_bucket) {
-    return null;
-  }
+  if (lane.membership !== 'CREATED' || lane.state !== 'CLOSED' || !lane.entry_bucket || !lane.exit_bucket) return null;
   const diff = Math.round((Date.parse(lane.exit_bucket) - Date.parse(lane.entry_bucket)) / 60_000);
   return Number.isFinite(diff) && diff >= 0 ? diff : null;
 }
 
 function hasLaneDisagreement(view: ChartView): boolean {
-  const outcomes = new Set(
-    choices.map(({ profile, path }) => {
-      const lane = view.lanes[profile][path];
-      return lane.membership === 'BLOCKED' ? 'BLOCKED' : lane.state + ':' + lane.reason;
-    }),
-  );
-  return outcomes.size > 1;
+  return new Set(choices.map(({ profile, path }) => {
+    const lane = view.lanes[profile][path];
+    return lane.membership === 'BLOCKED' ? 'BLOCKED' : lane.state + ':' + lane.reason;
+  })).size > 1;
 }
 
 function ConnectedTimeline({ view, lane }: { view: ChartView; lane: Lane }) {
@@ -224,7 +225,7 @@ function ConnectedScenarioGrid({
             <div className="mt-2 flex items-start justify-between gap-3">
               <span className={cn('text-xs font-medium', toneText[tone])}>{laneHeadline(lane)}</span>
               <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {lane.membership === 'CREATED' ? 'R withheld' : 'No fill'}
+                {describeLaneRBadge(lane)}
               </span>
             </div>
             {lane.membership === 'CREATED' ? (
@@ -251,7 +252,7 @@ function ConnectedScenarioGrid({
       })}
     </div>
     <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground">
-      Alternative modeled outcomes of one decision, not four independent historical trades. Modeled R is withheld.
+      Alternative modeled outcomes of one decision, not four independent historical trades. Modeled R is gross (before costs), scenario-conditioned, and does not establish execution validity.
     </p>
   </section>;
 }
@@ -266,7 +267,12 @@ function ModeledLane({ lane }: { lane: Lane }) {
         <dd className="mt-1 break-all font-mono text-xs">{describe(lane[key])}</dd>
       </div>)}
     </dl>
-    <p className="text-xs">Gross modeled R · {describe(lane.r)}</p>
+    <p className="text-xs">
+      Gross modeled R · {describe(lane.r)}
+    </p>
+    <p className="mt-0.5 text-[11px] text-muted-foreground">
+      Before costs · scenario-conditioned · execution validity not established.
+    </p>
     <p className="mt-1 break-words text-xs text-muted-foreground">
       {lane.entry_bucket && <>Entry bucket {lane.entry_bucket} · </>}
       {lane.exit_bucket ? 'Exit' : 'Expiry'} bucket {lane.terminal_event_bucket} · Valid until {lane.valid_until_boundary}

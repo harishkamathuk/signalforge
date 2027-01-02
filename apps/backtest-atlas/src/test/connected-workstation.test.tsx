@@ -637,4 +637,51 @@ describe('SF-437 & SF-438 Authentic Atlas Research Workstation', () => {
     await act(async () => { await Promise.resolve(); });
     expect(within(panel).getByRole('button', { name: '1m Execution' })).toHaveAttribute('aria-pressed', 'true');
   });
+
+  it('displays exact saved gross modeled R per lane and clears all values on fail-closed withdrawal (SF-514)', async () => {
+    const snap = makeSnapshot(true);
+    if (snap.chart && snap.chart.status === 'AVAILABLE') {
+      const refOhlc = snap.chart.view.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1;
+      const refOlhc = snap.chart.view.lanes.REFERENCE_RAW.BTC_OLHC_PATH_V1;
+      const advOhlc = snap.chart.view.lanes.ADVERSE_RAW.BTC_OHLC_PATH_V1;
+      if (refOhlc.membership === 'CREATED') {
+        refOhlc.r = { status: 'SAVED', value: '1.50' };
+      }
+      if (refOlhc.membership === 'CREATED') {
+        refOlhc.r = { status: 'SAVED', value: '-1E-7' };
+      }
+      if (advOhlc.membership === 'CREATED') {
+        advOhlc.r = { status: 'NOT_APPLICABLE', reason_code: 'NO_FILL' };
+      }
+    }
+    mockHook.state.snapshot = snap;
+    const { rerender } = render(<ConnectedEntry authentic />);
+    await act(async () => { await Promise.resolve(); });
+
+    const grid = screen.getByLabelText('Four-scenario comparison');
+    expect(within(grid).getByText('1.50R')).toBeInTheDocument();
+    expect(within(grid).getByText('-1E-7R')).toBeInTheDocument();
+    expect(within(grid).getAllByText('No fill').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Gross modeled R · 1.50')).toBeInTheDocument();
+    expect(screen.getByText(/Before costs · scenario-conditioned · execution validity not established/)).toBeInTheDocument();
+
+    // Switch to Reference OLHC to inspect exact exponent-notation R string.
+    fireEvent.click(within(grid).getByRole('button', { name: 'Reference OLHC' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Gross modeled R · -1E-7')).toBeInTheDocument();
+
+    // Switch to Adverse OHLC (EXPIRED) to verify explicit NOT_APPLICABLE / NO_FILL.
+    fireEvent.click(within(grid).getByRole('button', { name: 'Adverse OHLC' }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Gross modeled R · NOT_APPLICABLE / NO_FILL')).toBeInTheDocument();
+
+    // Withdraw snapshot (fail-closed) and confirm individual R is completely cleared.
+    mockHook.state.snapshot = null;
+    mockHook.state.failure = new ConnectedFailure('EVIDENCE_UNAVAILABLE', true);
+    rerender(<ConnectedEntry authentic />);
+    expect(screen.queryByText('1.50R')).not.toBeInTheDocument();
+    expect(screen.queryByText('-1E-7R')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Gross modeled R/)).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Evidence denied or unavailable (503)');
+  });
 });

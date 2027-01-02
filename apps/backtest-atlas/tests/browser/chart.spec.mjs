@@ -422,3 +422,69 @@ test('SF485 real-chart C2 preserves zoomed visible UTC range across representabl
     await page.unrouteAll({ behavior: 'wait' });
   }
 });
+
+test('SF-514 decision-level gross modeled R: exact display, zero extra requests, and fail-closed withdrawal', async ({ page }) => {
+  const sf514Chart = structuredClone(chart);
+  sf514Chart.view.lanes.REFERENCE_RAW.BTC_OHLC_PATH_V1.r = { status: 'SAVED', value: '1.50' };
+  sf514Chart.view.lanes.REFERENCE_RAW.BTC_OLHC_PATH_V1.r = { status: 'SAVED', value: '-1E-7' };
+  sf514Chart.view.lanes.ADVERSE_RAW.BTC_OHLC_PATH_V1.r = { status: 'NOT_APPLICABLE', reason_code: 'NO_FILL' };
+
+  const current = { ...common, study_id, decision_id, chart: sf514Chart };
+  let failClosed = false;
+  const apiRequests = [];
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+
+  await page.route('**/api/research/**', route => {
+    const path = new URL(route.request().url()).pathname.slice('/api/research'.length);
+    apiRequests.push(path);
+    if (failClosed) {
+      return route.fulfill({
+        status: 503,
+        json: {
+          schema: 'sf335-connected-error-v1',
+          code: 'EVIDENCE_UNAVAILABLE',
+        },
+        headers: { 'cache-control': 'no-store, private' },
+      });
+    }
+    return route.fulfill({
+      json: path === selected ? current : packets[path],
+      headers: { 'cache-control': 'no-store, private' },
+    });
+  });
+
+  try {
+    await page.goto('/?' + new URLSearchParams({ mode: 'connected-authentic', study: study_id, decision: decision_id }));
+    const panel = page.getByLabel('Saved decision chart');
+    await expect(panel.locator('canvas').first()).toBeVisible();
+
+    // Exact saved R strings and truthful non-fill state render per lane with mandatory caveat.
+    const grid = panel.getByLabel('Four-scenario comparison');
+    await expect(grid.getByText('1.50R', { exact: true })).toBeVisible();
+    await expect(grid.getByText('-1E-7R', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Gross modeled R · 1.50')).toBeVisible();
+    await expect(panel.getByText(/Before costs · scenario-conditioned · execution validity not established/)).toBeVisible();
+
+    await grid.getByRole('button', { name: 'Reference OLHC' }).click();
+    await expect(panel.getByText('Gross modeled R · -1E-7')).toBeVisible();
+
+    await grid.getByRole('button', { name: 'Adverse OHLC' }).click();
+    await expect(panel.getByText('Gross modeled R · NOT_APPLICABLE / NO_FILL')).toBeVisible();
+
+    // Zero extra API requests: no /economics endpoint calls, only existing chart request.
+    expect(apiRequests.filter(p => p.includes('/economics'))).toHaveLength(0);
+    expect(apiRequests.filter(p => p === selected)).toHaveLength(1);
+
+    // Fail-closed withdrawal (503) clears all displayed individual R values completely.
+    failClosed = true;
+    await page.getByRole('button', { name: 'Revalidate' }).click();
+    await expect(page.getByRole('alert')).toContainText('503');
+    await expect(page.getByText('1.50R')).toHaveCount(0);
+    await expect(page.getByText('-1E-7R')).toHaveCount(0);
+    await expect(page.getByText(/Gross modeled R/)).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
