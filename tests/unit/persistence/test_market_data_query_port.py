@@ -188,3 +188,89 @@ def test_detects_numeric_vs_text_price_fidelity_mismatch() -> None:
     )
     assert res.status == QueryStatus.INTEGRITY_FAILED
     assert res.error_code == "PRICE_FIDELITY_MISMATCH"
+
+
+def test_rev01_rejects_boundary_crossing_and_interior_missing_minute() -> None:
+    port = CatalogueAndQueryPort()
+
+    # 1. Boundary-crossing range (starts inside, ends past coverage_end) denied before candle read
+    conn_boundary = _SpyConn(meta_row=_meta_row(), forbid_candle_read=True)
+    res_boundary = port.read_candles(
+        conn_boundary,  # type: ignore[arg-type]
+        CandleQueryRequest(
+            storage_key="a" * 64,
+            start=datetime(2025, 11, 1, 0, 5, tzinfo=UTC),
+            end=datetime(2025, 11, 1, 0, 15, tzinfo=UTC),
+        ),
+    )
+    assert res_boundary.status == QueryStatus.ABSENT_COVERAGE
+    assert res_boundary.error_code == "RANGE_OUTSIDE_COVERAGE"
+
+    # 2. Interior missing minute (3-minute request with minute 1 missing) fails closed
+    rows = [
+        {
+            "bucket_start": datetime(2025, 11, 1, 0, m, tzinfo=UTC),
+            "open": Decimal("100.00"),
+            "open_text": "100.00",
+            "high": Decimal("101.00"),
+            "high_text": "101.00",
+            "low": Decimal("99.00"),
+            "low_text": "99.00",
+            "close": Decimal("100.50"),
+            "close_text": "100.50",
+            "volume": 10,
+            "quality": "valid",
+            "source_record_count": 1,
+            "provider_timestamp_raw": "1761955200",
+            "provider_timestamp_interpreted": datetime(2025, 11, 1, 0, m, tzinfo=UTC),
+        }
+        for m in (0, 2)
+    ]
+    conn_gap = _SpyConn(meta_row=_meta_row(), candle_rows=rows)
+    res_gap = port.read_candles(
+        conn_gap,  # type: ignore[arg-type]
+        CandleQueryRequest(
+            storage_key="a" * 64,
+            start=datetime(2025, 11, 1, 0, 0, tzinfo=UTC),
+            end=datetime(2025, 11, 1, 0, 3, tzinfo=UTC),
+        ),
+    )
+    assert res_gap.status == QueryStatus.ABSENT_COVERAGE
+    assert res_gap.error_code == "INCOMPLETE_COVERAGE_GRID"
+
+
+def test_rev02_validates_qualification_against_manifest_limitations_before_candle_read() -> None:
+    port = CatalogueAndQueryPort()
+    req = CandleQueryRequest(
+        storage_key="a" * 64,
+        start=datetime(2025, 11, 1, 0, 0, tzinfo=UTC),
+        end=datetime(2025, 11, 1, 0, 5, tzinfo=UTC),
+    )
+
+    # 1. Stored FICTIONAL contradicts UNQUALIFIED_HISTORICAL_METADATA limitation -> INTEGRITY_FAILED
+    bad_meta = _meta_row(
+        qualification_status="FICTIONAL",
+        manifest={
+            "provider": "fixture",
+            "canonicalisation_version": "fictional-orchestrator-v1",
+            "limitations": ["UNQUALIFIED_HISTORICAL_METADATA"],
+        },
+    )
+    conn_bad = _SpyConn(meta_row=bad_meta, forbid_candle_read=True)
+    res_bad = port.read_candles(conn_bad, req)  # type: ignore[arg-type]
+    assert res_bad.status == QueryStatus.INTEGRITY_FAILED
+    assert res_bad.error_code == "QUALIFICATION_LIMITATION_MISMATCH"
+
+    # 2. Stored UNQUALIFIED_HISTORICAL_METADATA with default FICTIONAL -> QUALIFICATION_FAILED
+    unq_meta = _meta_row(
+        qualification_status="UNQUALIFIED_HISTORICAL_METADATA",
+        manifest={
+            "provider": "fixture",
+            "canonicalisation_version": "fictional-orchestrator-v1",
+            "limitations": ["UNQUALIFIED_HISTORICAL_METADATA"],
+        },
+    )
+    conn_unq = _SpyConn(meta_row=unq_meta, forbid_candle_read=True)
+    res_unq = port.read_candles(conn_unq, req)  # type: ignore[arg-type]
+    assert res_unq.status == QueryStatus.QUALIFICATION_FAILED
+    assert res_unq.error_code == "QUALIFICATION_MISMATCH"

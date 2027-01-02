@@ -87,7 +87,7 @@ class CandleQueryRequest:
     end: datetime
     expected_classification: str = "FICTIONAL"
     permitted_purpose: QueryPurpose = QueryPurpose.DIAGNOSTIC_READ
-    required_qualification_status: str | None = None
+    required_qualification_status: str = "FICTIONAL"
     expected_instrument_id: str | None = None
     as_of_utc: datetime | None = None
     availability_kind: str = "UNKNOWN"
@@ -217,10 +217,10 @@ class CatalogueAndQueryPort:
                 permitted_purpose=request.permitted_purpose,
                 as_of_utc=request.as_of_utc,
             )
-            if request.required_qualification_status is not None and (
-                request.required_qualification_status
-                not in {"FICTIONAL", "UNQUALIFIED_HISTORICAL_METADATA"}
-            ):
+            if request.required_qualification_status not in {
+                "FICTIONAL",
+                "UNQUALIFIED_HISTORICAL_METADATA",
+            }:
                 raise _QueryDenied(
                     QueryStatus.QUALIFICATION_FAILED,
                     "QUALIFICATION_UNSUPPORTED",
@@ -243,11 +243,13 @@ class CatalogueAndQueryPort:
                 ) from exc
             start_utc = to_utc(request.start)
             end_utc = to_utc(request.end)
-            if end_utc <= start_utc:
+            if end_utc <= start_utc or any(
+                ts.second or ts.microsecond for ts in (start_utc, end_utc)
+            ):
                 raise _QueryDenied(
                     QueryStatus.VALIDATION_FAILED,
                     "INVALID_RANGE",
-                    "Query end must be strictly greater than start",
+                    "Query bounds must be minute-aligned with start < end",
                 )
             t_admit = time.perf_counter()
 
@@ -281,10 +283,20 @@ class CatalogueAndQueryPort:
                     "DATASET_CLASSIFICATION_DENIED",
                     "Stored dataset classification or execution_valid flag is not admitted",
                 )
-            if (
-                request.required_qualification_status is not None
-                and entry.qualification_status != request.required_qualification_status
-            ):
+            manifest: dict[str, Any] = meta_row["manifest"]
+            limitations = manifest.get("limitations") or []
+            expected_status = (
+                "UNQUALIFIED_HISTORICAL_METADATA"
+                if "UNQUALIFIED_HISTORICAL_METADATA" in limitations
+                else "FICTIONAL"
+            )
+            if entry.qualification_status != expected_status:
+                raise _QueryDenied(
+                    QueryStatus.INTEGRITY_FAILED,
+                    "QUALIFICATION_LIMITATION_MISMATCH",
+                    "Stored qualification_status contradicts manifest limitations",
+                )
+            if entry.qualification_status != request.required_qualification_status:
                 raise _QueryDenied(
                     QueryStatus.QUALIFICATION_FAILED,
                     "QUALIFICATION_MISMATCH",
@@ -299,16 +311,15 @@ class CatalogueAndQueryPort:
                     "INSTRUMENT_MISMATCH",
                     "Stored dataset instrument_id does not match requested instrument",
                 )
-            if end_utc <= entry.coverage_start or start_utc >= entry.coverage_end:
+            if not (entry.coverage_start <= start_utc and end_utc <= entry.coverage_end):
                 raise _QueryDenied(
                     QueryStatus.ABSENT_COVERAGE,
                     "RANGE_OUTSIDE_COVERAGE",
-                    "Requested range does not overlap dataset coverage",
+                    "Requested range is not completely contained within dataset coverage",
                 )
             t_meta = time.perf_counter()
 
             # Phase C: Index-backed range retrieval on (storage_key, bucket_start) PK.
-            manifest: dict[str, Any] = meta_row["manifest"]
             provider = str(manifest["provider"])
             canon_version = str(manifest["canonicalisation_version"])
             inst_id = InstrumentId(entry.instrument_id)
@@ -352,6 +363,15 @@ class CatalogueAndQueryPort:
                         provider_timestamp_interpreted=row["provider_timestamp_interpreted"],
                         canonicalisation_version=canon_version,
                     )
+                )
+            expected_minutes = int((end_utc - start_utc) / _ONE_MINUTE)
+            expected_grid = {start_utc + i * _ONE_MINUTE for i in range(expected_minutes)}
+            observed_starts = {c.interval.start for c in candles}
+            if len(candles) != expected_minutes or observed_starts != expected_grid:
+                raise _QueryDenied(
+                    QueryStatus.ABSENT_COVERAGE,
+                    "INCOMPLETE_COVERAGE_GRID",
+                    "Persisted candles do not form a complete minute grid for the requested range",
                 )
             t_end = time.perf_counter()
             return CandleQueryResult(
