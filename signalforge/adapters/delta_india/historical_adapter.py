@@ -192,19 +192,27 @@ class AcquisitionResult:
     chunks_reused: int
     retries_performed: int
     timings_ms: dict[str, float]
+    missing_interval_count: int = 0
     error_code: str | None = None
     error_detail: str | None = None
 
 
 class _PreflightDenied(ValueError):
     def __init__(
-        self, status: AcquisitionStatus, code: str, detail: str, *, retries: int = 0
+        self,
+        status: AcquisitionStatus,
+        code: str,
+        detail: str,
+        *,
+        retries: int = 0,
+        missing_interval_count: int = 0,
     ) -> None:
         super().__init__(detail)
         self.status = status
         self.code = code
         self.detail = detail
         self.retries = retries
+        self.missing_interval_count = missing_interval_count
 
 
 def _canonical_json_bytes(payload: object) -> bytes:
@@ -750,10 +758,12 @@ class DeltaIndiaHistoricalAdapter:
                         )
                     observed_starts.add(candle.start_utc)
                 if len(candles) != expected_minutes or observed_starts != expected_grid:
+                    missing = len(expected_grid - observed_starts)
                     raise _PreflightDenied(
                         AcquisitionStatus.INCOMPLETE_ACQUISITION,
                         "INCOMPLETE_CHUNK_COVERAGE",
                         f"Chunk {chunk.index} timestamps do not match exact expected minute grid",
+                        missing_interval_count=missing,
                     )
                 c_raw = custody_dir / f"chunk-{chunk.index:06d}.json"
                 c_meta = custody_dir / f"chunk-{chunk.index:06d}.meta.json"
@@ -821,6 +831,7 @@ class DeltaIndiaHistoricalAdapter:
                     "preflight_ms": round((t_preflight - t0) * 1000.0, 3),
                     "total_ms": round((t_end - t0) * 1000.0, 3),
                 },
+                missing_interval_count=failure.missing_interval_count,
                 error_code=failure.code,
                 error_detail=failure.detail,
             )
