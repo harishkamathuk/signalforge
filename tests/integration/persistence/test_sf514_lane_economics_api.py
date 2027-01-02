@@ -688,6 +688,9 @@ def test_sf514_reusable_batch_selector_api_fidelity_revocation_and_snapshot_tamp
 def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin_mismatch() -> None:
     """REV01 & REV02: NO_ELIGIBLE_CANDIDATE, no silent substitution, authentic pin mismatch."""
     import hashlib
+    from decimal import Decimal
+
+    from signalforge.config.identity import canonical_config_json
 
     engine = _disposable_engine()
     lane_source_bytes: dict[tuple[str, str], bytes] = {}
@@ -699,7 +702,7 @@ def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin
 
     for path, profile in sorted(LANES):
         lane = view_closed["lanes"][profile][path]
-        doc = {
+        doc: dict[str, object] = {
             "scenario_result_id": "e" * 64,
             "manifest": {
                 "strategy": {"strategy_id": "btc_momentum_baseline_v0"},
@@ -722,12 +725,12 @@ def test_sf514_no_eligible_candidate_uncharted_no_substitution_and_authentic_pin
                         "entry_bucket": lane["entry_bucket"],
                         "exit_bucket": lane["exit_bucket"],
                         "terminal_event_bucket": lane["terminal_event_bucket"],
-                        "r": "1.25" if path == "BTC_OHLC_PATH_V1" else "-1.00",
+                        "r": Decimal("1.25") if path == "BTC_OHLC_PATH_V1" else Decimal("-1.00"),
                     }
                 ],
             },
         }
-        raw = json.dumps(doc).encode("utf-8")
+        raw = (canonical_config_json(doc) + "\n").encode("utf-8")
         lane_source_bytes[(path, profile)] = raw
         lane_digests[(path, profile)] = hashlib.sha256(raw).hexdigest()
 

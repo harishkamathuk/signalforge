@@ -419,34 +419,79 @@ def _scan_json_value_end(text: str, pos: int) -> int:
     return pos
 
 
-def _index_top_level_object_fields(text: str, start: int, end: int) -> dict[str, tuple[int, int]]:
-    """Index key -> (val_start, val_end) slices of a JSON object without decoding values."""
-    pos = _skip_ws(text, start)
-    if pos >= end or text[pos] != "{":
-        raise ValueError("Expected JSON object")
-    pos = _skip_ws(text, pos + 1)
+def _index_canonical_map_fields(text: str, start: int, end: int) -> dict[str, tuple[int, int]]:
+    """Index key -> (val_start, val_end) slices of a canonical type-tagged map node.
+
+    Expects the repository's canonical JSON map encoding produced by
+    ``signalforge.config.identity.canonical_config_json`` and verified by
+    ``signalforge.research.scenario_reportability._decode_canonical``:
+    ``["map", [[key, tagged_value], ...]]`` with strictly ascending unique
+    string keys. Never decodes ``tagged_value`` slices.
+    """
+    outer = list(_iter_raw_array_element_spans(text, start, end))
+    if len(outer) != 2:
+        raise ValueError("Expected canonical type-tagged map node ['map', [...]]")
+    tag_s, tag_e = outer[0]
+    if json.loads(text[tag_s:tag_e]) != "map":
+        raise ValueError("Expected canonical type-tagged map node ['map', [...]]")
+    entries_s, entries_e = outer[1]
     fields: dict[str, tuple[int, int]] = {}
-    if pos < end and text[pos] == "}":
-        return fields
-    while pos < end:
-        key_end = _scan_json_string_end(text, pos)
-        key = json.loads(text[pos:key_end])
-        if key in fields:
-            raise ValueError(f"Duplicate JSON key in source artifact: {key!r}")
-        pos = _skip_ws(text, key_end)
-        if pos >= end or text[pos] != ":":
-            raise ValueError("Expected ':' after JSON object key")
-        val_start = _skip_ws(text, pos + 1)
-        val_end = _scan_json_value_end(text, val_start)
-        fields[key] = (val_start, val_end)
-        pos = _skip_ws(text, val_end)
-        if pos < end and text[pos] == ",":
-            pos = _skip_ws(text, pos + 1)
-            continue
-        if pos < end and text[pos] == "}":
-            return fields
-        raise ValueError("Expected ',' or '}' in JSON object")
-    raise ValueError("Unterminated JSON object")
+    previous: str | None = None
+    for entry_s, entry_e in _iter_raw_array_element_spans(text, entries_s, entries_e):
+        pair = list(_iter_raw_array_element_spans(text, entry_s, entry_e))
+        if len(pair) != 2:
+            raise ValueError("Invalid canonical map entry: expected [key, tagged_value]")
+        k_s, k_e = pair[0]
+        key = json.loads(text[k_s:k_e])
+        if type(key) is not str:
+            raise ValueError("Canonical map key must be a string")
+        if previous is not None and key <= previous:
+            raise ValueError(f"Duplicate or unsorted canonical map key: {key!r}")
+        previous = key
+        fields[key] = pair[1]
+    return fields
+
+
+def _iter_canonical_list_element_spans(
+    text: str, start: int, end: int
+) -> Iterator[tuple[int, int]]:
+    """Yield raw (elem_start, elem_end) spans from a canonical ``['list', [...]]`` node."""
+    outer = list(_iter_raw_array_element_spans(text, start, end))
+    if len(outer) != 2:
+        raise ValueError("Expected canonical type-tagged list node ['list', [...]]")
+    tag_s, tag_e = outer[0]
+    if json.loads(text[tag_s:tag_e]) != "list":
+        raise ValueError("Expected canonical type-tagged list node ['list', [...]]")
+    items_s, items_e = outer[1]
+    yield from _iter_raw_array_element_spans(text, items_s, items_e)
+
+
+def _decode_canonical_scalar(raw_slice: str, *, require_decimal_or_null: bool = False) -> Any:
+    """Decode one leaf canonical type-tagged scalar node, preserving exact decimal text."""
+    node = json.loads(raw_slice)
+    if not isinstance(node, list) or len(node) not in (1, 2) or type(node[0]) is not str:
+        raise ValueError("Invalid canonical scalar node")
+    kind = node[0]
+    if kind == "null":
+        if len(node) != 1:
+            raise ValueError("Invalid canonical null node")
+        return None
+    if len(node) != 2:
+        raise ValueError("Invalid canonical scalar arity")
+    value = node[1]
+    if require_decimal_or_null:
+        if kind != "decimal" or type(value) is not str:
+            raise ValueError("Canonical economic field must be tagged 'decimal' or 'null'")
+        return _require_exact_finite_decimal_text(value, "canonical.decimal")
+    if kind == "str" and type(value) is str:
+        return value
+    if kind == "bool" and type(value) is bool:
+        return value
+    if kind == "int" and type(value) is str:
+        return int(value)
+    if kind == "decimal" and type(value) is str:
+        return _require_exact_finite_decimal_text(value, "canonical.decimal")
+    raise ValueError(f"Unsupported or malformed canonical scalar tag: {kind!r}")
 
 
 def _iter_raw_array_element_spans(text: str, start: int, end: int) -> Iterator[tuple[int, int]]:
@@ -471,10 +516,10 @@ def _iter_raw_array_element_spans(text: str, start: int, end: int) -> Iterator[t
     raise ValueError("Unterminated JSON array")
 
 
-class _OpaqueJsonObjectView(Mapping[str, Any]):
-    """Lazy opaque Mapping over one JSON object span.
+class _OpaqueCanonicalMapView(Mapping[str, Any]):
+    """Lazy opaque Mapping over one canonical type-tagged ``['map', [...]]`` span.
 
-    Only decodes a field's raw JSON slice when that exact key is requested,
+    Only decodes a field's raw canonical slice when that exact key is requested,
     guaranteeing protected post-cutoff or economic fields are never decoded or
     materialized when eligibility fails.
     """
@@ -491,7 +536,10 @@ class _OpaqueJsonObjectView(Mapping[str, Any]):
         if key not in self._decoded:
             self.decoded_keys.append(key)
             s, e = self._spans[key]
-            self._decoded[key] = json.loads(self._text[s:e])
+            self._decoded[key] = _decode_canonical_scalar(
+                self._text[s:e],
+                require_decimal_or_null=(key == SOURCE_FIELD),
+            )
         return self._decoded[key]
 
     def __iter__(self) -> Iterator[str]:
@@ -512,13 +560,14 @@ def extract_lane_economics_from_source_bytes(
     path: str,
     profile: str,
 ) -> tuple[ValidatedLaneEconomicsOverlay, tuple[str, ...]]:
-    """Verify canonical scenario-result-v2 envelope bytes and extract one bound lane overlay.
+    """Verify canonical type-tagged scenario-result-v2 bytes and extract one bound lane overlay.
 
     Computes SHA-256 over ``raw_bytes`` against ``expected_result_sha256`` (the
     original pinned ``scenario-result.json`` digest without repackaging),
-    navigates the canonical producer envelope (``manifest`` + ``result``, with
-    nested ``result.schema_version == 'scenario-result-v2'`` and ``result.outcomes``;
-    ``scenario_reportability.py:678-691`` and ``saved_evidence.py:178-180``)
+    navigates the repository's canonical type-tagged JSON producer envelope
+    (``["map", [["manifest", ...], ["result", ["map", [["outcomes", ["list", ...]],
+    ["schema_version", ["str", "scenario-result-v2"]], ...]]], ...]]``;
+    ``signalforge/config/identity.py`` and ``scenario_reportability.py:33-105``)
     via an opaque field-level scanner on authenticated canonical source bytes so
     non-target outcomes and post-cutoff OOS fields are NEVER JSON-decoded into
     Python objects, locates the unique matching outcome for ``decision_end``,
@@ -535,31 +584,35 @@ def extract_lane_economics_from_source_bytes(
     start_dt = end_dt - timedelta(minutes=5)
 
     text = raw_bytes.decode("utf-8")
-    root_fields = _index_top_level_object_fields(text, 0, len(text))
+    root_start = _skip_ws(text, 0)
+    root_end = _scan_json_value_end(text, root_start)
+    if _skip_ws(text, root_end) != len(text):
+        raise ValueError("Unexpected trailing data after canonical scenario-result-v2 envelope")
+    root_fields = _index_canonical_map_fields(text, root_start, root_end)
     if "manifest" not in root_fields or "result" not in root_fields:
         raise ValueError(
             "Source artifact is not a canonical scenario-result-v2 envelope (manifest/result)"
         )
     r_start, r_end = root_fields["result"]
-    result_fields = _index_top_level_object_fields(text, r_start, r_end)
+    result_fields = _index_canonical_map_fields(text, r_start, r_end)
     if "schema_version" not in result_fields or "outcomes" not in result_fields:
         raise ValueError(
             "Source artifact result missing canonical schema_version or outcomes"
         )
     sv_start, sv_end = result_fields["schema_version"]
-    if json.loads(text[sv_start:sv_end]) != SOURCE_SCHEMA:
+    if _decode_canonical_scalar(text[sv_start:sv_end]) != SOURCE_SCHEMA:
         raise ValueError("Source artifact result.schema_version is not scenario-result-v2")
 
     o_start, o_end = result_fields["outcomes"]
     matched_spans: dict[str, tuple[int, int]] | None = None
-    for elem_start, elem_end in _iter_raw_array_element_spans(text, o_start, o_end):
-        entry_spans = _index_top_level_object_fields(text, elem_start, elem_end)
+    for elem_start, elem_end in _iter_canonical_list_element_spans(text, o_start, o_end):
+        entry_spans = _index_canonical_map_fields(text, elem_start, elem_end)
         if "signal_interval_start" not in entry_spans or "signal_interval_end" not in entry_spans:
             continue
         ss, se = entry_spans["signal_interval_start"]
         es, ee = entry_spans["signal_interval_end"]
-        sig_start_raw = json.loads(text[ss:se])
-        sig_end_raw = json.loads(text[es:ee])
+        sig_start_raw = _decode_canonical_scalar(text[ss:se])
+        sig_end_raw = _decode_canonical_scalar(text[es:ee])
         if not isinstance(sig_start_raw, str) or not isinstance(sig_end_raw, str):
             continue
         if utc(sig_start_raw) == start_dt and utc(sig_end_raw) == end_dt:
@@ -570,7 +623,7 @@ def extract_lane_economics_from_source_bytes(
     if matched_spans is None:
         raise ValueError("Target decision_end outcome not found in verified source artifact")
 
-    opaque_view = _OpaqueJsonObjectView(text, matched_spans)
+    opaque_view = _OpaqueCanonicalMapView(text, matched_spans)
     overlay = extract_lane_economics_overlay(
         opaque_view,
         study_id=study_id,

@@ -277,13 +277,15 @@ def test_exact_finite_decimal_fidelity_missingness_and_domain_digest() -> None:
 def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """REV02 & REV03: Opaque field-level decode never calls json.loads on OOS/non-target values."""
+    """COR01 / REV02 & REV03: Canonical type-tagged ['map', ...] opaque decode + OOS protection."""
     import hashlib
     import json
 
+    from signalforge.config.identity import canonical_config_json
     from signalforge.persistence import research_lane_economics as mod
+    from signalforge.research.scenario_reportability import _decode_canonical
 
-    doc = {
+    doc: dict[str, object] = {
         "scenario_result_id": "d" * 64,
         "manifest": {
             "strategy": {"strategy_id": "btc_momentum_baseline_v0"},
@@ -303,7 +305,18 @@ def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos(
                     "entry_bucket": "2026-01-01T00:06:00+00:00",
                     "exit_bucket": "2026-01-01T00:10:00+00:00",
                     "terminal_event_bucket": "2026-01-01T00:10:00+00:00",
-                    "r": "1.50",
+                    "r": Decimal("1.50"),
+                },
+                {
+                    "opportunity_id": "opp-is-exp",
+                    "signal_interval_start": "2026-01-01T00:05:00+00:00",
+                    "signal_interval_end": "2026-01-01T00:10:00+00:00",
+                    "state": "CLOSED",
+                    "reason": "STOP",
+                    "entry_bucket": "2026-01-01T00:11:00+00:00",
+                    "exit_bucket": "2026-01-01T00:14:00+00:00",
+                    "terminal_event_bucket": "2026-01-01T00:14:00+00:00",
+                    "r": Decimal("-1E-7"),
                 },
                 {
                     "opportunity_id": "opp-boundary-oos",
@@ -314,20 +327,67 @@ def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos(
                     "entry_bucket": "2026-06-30T23:56:00+00:00",
                     "exit_bucket": "2026-07-01T00:05:00+00:00",
                     "terminal_event_bucket": "2026-07-01T00:05:00+00:00",
-                    "r": "99.99",
+                    "r": Decimal("99.99"),
                 },
             ],
         },
     }
-    raw = json.dumps(doc).encode("utf-8")
+    raw = (canonical_config_json(doc) + "\n").encode("utf-8")
+    assert raw.startswith(b'["map",')
+    assert _decode_canonical(raw)["result"]["schema_version"] == SOURCE_SCHEMA
     digest = hashlib.sha256(raw).hexdigest()
 
-    # Non-canonical flat root (without manifest/result envelope) must fail closed.
-    flat_raw = json.dumps({"schema": SOURCE_SCHEMA, "outcomes": []}).encode("utf-8")
-    with pytest.raises(ValueError, match="canonical scenario-result-v2 envelope"):
+    # Negative: plain JSON object root (non-canonical) must fail closed.
+    plain_obj = json.dumps(
+        {"manifest": {}, "result": {"schema_version": SOURCE_SCHEMA, "outcomes": []}}
+    ).encode()
+    with pytest.raises(ValueError, match="Expected JSON array"):
         extract_lane_economics_from_source_bytes(
-            flat_raw,
-            expected_result_sha256=hashlib.sha256(flat_raw).hexdigest(),
+            plain_obj,
+            expected_result_sha256=hashlib.sha256(plain_obj).hexdigest(),
+            study_id=STUDY_ID,
+            qualification_id=QUAL_ID,
+            classification="AUTHENTIC",
+            decision_end=DECISION_END,
+            path="BTC_OHLC_PATH_V1",
+            profile="REFERENCE_RAW",
+        )
+
+    # Negative: unsorted canonical map keys must fail closed.
+    unsorted_raw = b'["map",[["result",["map",[]]],["manifest",["map",[]]]]]\n'
+    with pytest.raises(ValueError, match="Duplicate or unsorted canonical map key"):
+        extract_lane_economics_from_source_bytes(
+            unsorted_raw,
+            expected_result_sha256=hashlib.sha256(unsorted_raw).hexdigest(),
+            study_id=STUDY_ID,
+            qualification_id=QUAL_ID,
+            classification="AUTHENTIC",
+            decision_end=DECISION_END,
+            path="BTC_OHLC_PATH_V1",
+            profile="REFERENCE_RAW",
+        )
+
+    # Negative: wrong canonical tag on 'r' (['str', '1.5'] instead of ['decimal', '1.5']).
+    wrong_r_tag = raw.replace(b'["r",["decimal","1.5"]]', b'["r",["str","1.5"]]')
+    assert wrong_r_tag != raw
+    with pytest.raises(ValueError, match="must be tagged 'decimal' or 'null'"):
+        extract_lane_economics_from_source_bytes(
+            wrong_r_tag,
+            expected_result_sha256=hashlib.sha256(wrong_r_tag).hexdigest(),
+            study_id=STUDY_ID,
+            qualification_id=QUAL_ID,
+            classification="AUTHENTIC",
+            decision_end=DECISION_END,
+            path="BTC_OHLC_PATH_V1",
+            profile="REFERENCE_RAW",
+        )
+
+    # Negative: trailing non-whitespace bytes fail closed.
+    trailing_raw = raw + b"[]"
+    with pytest.raises(ValueError, match="Unexpected trailing data"):
+        extract_lane_economics_from_source_bytes(
+            trailing_raw,
+            expected_result_sha256=hashlib.sha256(trailing_raw).hexdigest(),
             study_id=STUDY_ID,
             qualification_id=QUAL_ID,
             classification="AUTHENTIC",
@@ -347,7 +407,7 @@ def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos(
 
     monkeypatch.setattr(mod.json, "loads", spy_loads)
 
-    # 1. Valid IS-contained outcome binds exact opportunity_id and actual file digest,
+    # 1. Valid IS-contained outcome binds exact opportunity_id, exact Decimal text, and digest,
     #    without ever decoding the sibling OOS outcome's 'r' ("99.99").
     ov, decoded = extract_lane_economics_from_source_bytes(
         raw,
@@ -362,8 +422,24 @@ def test_bounded_source_bytes_extraction_verifies_digest_and_protects_oos(
     assert ov.opportunity_id == "opp-is-target"
     assert ov.result_sha256 == digest
     assert ov.r_status == "SAVED"
-    assert ov.r_text == "1.50"
+    assert ov.r_text == "1.5"
     assert "r" in decoded
+    assert all("99.99" not in sl for sl in decoded_slices)
+
+    # 1b. Exact exponent-notation canonical decimal ('-1E-7') preserved.
+    decoded_slices.clear()
+    ov_exp, _ = extract_lane_economics_from_source_bytes(
+        raw,
+        expected_result_sha256=digest,
+        study_id=STUDY_ID,
+        qualification_id=QUAL_ID,
+        classification="AUTHENTIC",
+        decision_end="2026-01-01T00:10:00+00:00",
+        path="BTC_OHLC_PATH_V1",
+        profile="REFERENCE_RAW",
+    )
+    assert ov_exp.r_status == "SAVED"
+    assert ov_exp.r_text == "-0.0000001"
     assert all("99.99" not in sl for sl in decoded_slices)
 
     # 2. Boundary-censored outcome NEVER decodes r/state/reason/entry/exit or "99.99".
