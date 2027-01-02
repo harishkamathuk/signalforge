@@ -171,7 +171,7 @@ def test_sf367_committed_roundtrip_idempotency_and_downgrade_refusal(fictional):
         command.downgrade(config, "20261212_0012")
     with engine.connect() as reader:
         assert reader.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
-            "20261231_0016"
+            "20270101_0017"
         )
         assert _counts(reader, sid, source) == (11, 1, 4)
         assert read_chart(reader, sid, key, rows, "FICTIONAL", None)["view"] == view

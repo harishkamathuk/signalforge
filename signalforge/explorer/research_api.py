@@ -7,10 +7,12 @@ import os
 import re
 import secrets
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import date, timedelta
 from urllib.parse import parse_qsl, urlsplit
 
-from sqlalchemy.engine import Engine
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection, Engine
 
 from signalforge.explorer.artifact import ArtifactStore
 from signalforge.explorer.chart_import import current_qualification, projection_for_key
@@ -34,7 +36,12 @@ from signalforge.persistence.research_inventory import (
     _load,
     _verify_projection_sql,
 )
-from signalforge.persistence.research_provenance import StudyProvenance
+from signalforge.persistence.research_lane_economics import (
+    LaneEconomicsDisclosureAuthority,
+    read_decision_lane_economics,
+)
+from signalforge.persistence.research_models import chart_lanes, studies
+from signalforge.persistence.research_provenance import StudyProvenance, parse_provenance
 
 SCHEMA = "sf-research-api-v1"
 MAX_PAGE = 100
@@ -75,6 +82,11 @@ class ResearchAPI:
         self, engine: Engine, alias: str, *,
         store: ArtifactStore | None = None, case: str | None = None,
         fictional_id: str | None = None,
+        lane_economics_authority: (
+            LaneEconomicsDisclosureAuthority
+            | Callable[[], LaneEconomicsDisclosureAuthority | None]
+            | None
+        ) = None,
     ) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", alias):
             raise AdapterUnavailable()
@@ -85,6 +97,7 @@ class ResearchAPI:
         self.store = store
         self.case = case
         self.session_key = secrets.token_bytes(32)
+        self._lane_economics_authority = lane_economics_authority
         if store is not None and case is not None and fictional_id is None:
             self.mode = "AUTHENTIC"
             with engine.connect() as connection:
@@ -108,6 +121,46 @@ class ResearchAPI:
             return 400, wire({"schema": schema, "code": "INVALID_QUERY"})
         except Exception:
             return 503, wire({"schema": schema, "code": "EVIDENCE_UNAVAILABLE"})
+
+    def _resolve_lane_economics_authority(self) -> LaneEconomicsDisclosureAuthority | None:
+        source = self._lane_economics_authority
+        if callable(source):
+            return source()
+        return source
+
+    def _fresh_lane_categories(
+        self, connection: Connection, decision_end: str,
+    ) -> dict[tuple[str, str], str]:
+        end_dt = utc(decision_end)
+        return {
+            (row.path, row.profile): row.category
+            for row in connection.execute(
+                sa.select(
+                    chart_lanes.c.path,
+                    chart_lanes.c.profile,
+                    chart_lanes.c.category,
+                ).where(
+                    chart_lanes.c.study_id == self.study_id,
+                    chart_lanes.c.decision_end == end_dt,
+                )
+            )
+            if row.category != "BLOCKED"
+        }
+
+    def _fresh_authentic_pins(
+        self, connection: Connection,
+    ) -> dict[tuple[str, str], str] | None:
+        if self.mode != "AUTHENTIC":
+            return None
+        row = connection.execute(
+            sa.select(studies.c.provenance, studies.c.provenance_sha256).where(
+                studies.c.study_id == self.study_id
+            )
+        ).one_or_none()
+        if row is None or row.provenance is None or row.provenance_sha256 is None:
+            raise AdapterUnavailable()
+        prov = parse_provenance(row.provenance, row.provenance_sha256)
+        return {(lane.path, lane.profile): lane.result_sha256 for lane in prov.lanes}
 
     def _chart_request(self, target: str) -> bytes:
         if len(target) > 2048 or any(c in target for c in ("?", "#", "%")):
@@ -189,14 +242,50 @@ class ResearchAPI:
                     if (population_record is None
                             or population_record.disposition == "PRESERVED"):
                         expected = projection_for_key(self.store, self.case, identity, key)
+                overlay_wire: dict[tuple[str, str], dict[str, str]] = {}
+                overlay_digests: tuple[tuple[str, str, str], ...] = ()
+                expected_lane_categories: dict[tuple[str, str], str] = {}
+                expected_authentic_pins: dict[tuple[str, str], str] | None = (
+                    {(lane.path, lane.profile): lane.result_sha256 for lane in identity.lanes}
+                    if identity is not None
+                    else None
+                )
                 if key is None:
                     result.update(ready=True, chart_supported=True, cache_ttl_ms=0)
                 else:
-                    result.update(decision_id=key, chart=read_chart(
+                    chart_resp = read_chart(
                         connection, self.study_id, key, rows, self.mode,
                         expected if expected is not None
                         and expected["decision_end"] == key else None,
-                    ))
+                    )
+                    if chart_resp.get("status") == "AVAILABLE":
+                        view = chart_resp["view"]
+                        assert isinstance(view, dict)
+                        lanes_map = view["lanes"]
+                        for path, profile in LANES:
+                            lane_entry = lanes_map[profile][path]
+                            if lane_entry["membership"] == "CREATED":
+                                lane_cat = (
+                                    lane_entry["reason"]
+                                    if lane_entry["state"] == "CLOSED"
+                                    else lane_entry["state"]
+                                )
+                                expected_lane_categories[(path, profile)] = lane_cat
+                        if expected_lane_categories:
+                            snap1_authority = self._resolve_lane_economics_authority()
+                            overlay_wire, overlay_digests = read_decision_lane_economics(
+                                connection,
+                                self.study_id,
+                                key,
+                                expected_qid=qid,
+                                expected_classification=self.mode,
+                                expected_lane_categories=expected_lane_categories,
+                                expected_authentic_pins=expected_authentic_pins,
+                                authority=snap1_authority,
+                            )
+                            for (path, profile), r_wire in overlay_wire.items():
+                                lanes_map[profile][path]["r"] = r_wire
+                    result.update(decision_id=key, chart=chart_resp)
                     if (population_record is not None
                             and population_record.disposition in ("UNSUPPORTED", "UNAVAILABLE")):
                         chart = result["chart"]
@@ -205,8 +294,31 @@ class ResearchAPI:
                         result["chart"] = {"status": "UNAVAILABLE", "reason_code": (
                             "UNSUPPORTED" if population_record.disposition == "UNSUPPORTED"
                             else "NOT_PERSISTED")}
-            # Leaving the snapshot starts a fresh transaction for revocation.
-            current_qualification(connection, self.study_id, qid)
+            # Leaving the snapshot starts a fresh transaction for revocation,
+            # independent disclosure authority, lane lifecycle, authentic pins,
+            # and full second-snapshot payload revalidation (REV01/REV02/REV05).
+            with connection.begin():
+                current_qualification(connection, self.study_id, qid)
+                if key is not None and expected_lane_categories:
+                    fresh_lane_categories = self._fresh_lane_categories(connection, key)
+                    if fresh_lane_categories != expected_lane_categories:
+                        raise AdapterUnavailable()
+                    fresh_authentic_pins = self._fresh_authentic_pins(connection)
+                    if fresh_authentic_pins != expected_authentic_pins:
+                        raise AdapterUnavailable()
+                    fresh_authority = self._resolve_lane_economics_authority()
+                    fresh_wire, fresh_digests = read_decision_lane_economics(
+                        connection,
+                        self.study_id,
+                        key,
+                        expected_qid=qid,
+                        expected_classification=self.mode,
+                        expected_lane_categories=fresh_lane_categories,
+                        expected_authentic_pins=fresh_authentic_pins,
+                        authority=fresh_authority,
+                    )
+                    if fresh_wire != overlay_wire or fresh_digests != overlay_digests:
+                        raise AdapterUnavailable()
             if population_record is not None and self.store is not None:
                 pins = _pins_for_study(self.store, self.study_id)
                 _live_db_guard(

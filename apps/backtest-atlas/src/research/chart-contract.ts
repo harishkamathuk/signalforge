@@ -21,9 +21,12 @@ export function greater(a: string, b: string): boolean {
   return BigInt(ai + af.padEnd(scale, "0")) > BigInt(bi + bf.padEnd(scale, "0"));
 }
 const unavailable = z.strictObject({ status: z.literal("UNAVAILABLE"), reason_code: z.enum(["NOT_PERSISTED", "UNSUPPORTED"]) });
+const unavailableR = z.strictObject({ status: z.literal("UNAVAILABLE"), reason_code: z.enum(["NOT_PERSISTED", "NOT_RECORDED", "UNSUPPORTED"]) });
 const withheld = z.strictObject({ status: z.literal("WITHHELD"), reason_code: z.enum(["NOT_APPROVED", "BOUNDARY_CENSORED"]) });
 const notApplicable = z.strictObject({ status: z.literal("NOT_APPLICABLE"), reason_code: z.enum(["NO_FILL", "NOT_CREATED"]) });
+const rDecimal = z.string().max(2048).regex(/^[+-]?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?$/);
 const value = z.discriminatedUnion("status", [z.strictObject({ status: z.literal("SAVED"), value: price }), unavailable, withheld, notApplicable]);
+const rValue = z.discriminatedUnion("status", [z.strictObject({ status: z.literal("SAVED"), value: rDecimal }), unavailableR, withheld, notApplicable]);
 const blocked = z.strictObject({
   membership: z.literal("BLOCKED"), state: z.literal("BLOCKED"), reason: z.literal("ACTIVE_SETUP_BLOCKED"),
   blocking_state: z.enum(["OPEN", "ARMED"]),
@@ -33,7 +36,7 @@ const created = z.strictObject({
   reason: z.enum(["STOP", "TARGET", "PRE_ENTRY_INVALIDATION", "VALIDITY_WINDOW_END"]),
   terminal_event_bucket: bucket, valid_until_boundary: bucket, strategy_cutoff_boundary: bucket.nullable(),
   entry_bucket: bucket.nullable(), exit_bucket: bucket.nullable(),
-  entry_price: value, modeled_stop_price: value, modeled_target_price: value, exit_price: value, r: z.strictObject({ status: z.literal("WITHHELD"), reason_code: z.literal("NOT_APPROVED") }),
+  entry_price: value, modeled_stop_price: value, modeled_target_price: value, exit_price: value, r: rValue,
 });
 const lane = z.discriminatedUnion("membership", [created, blocked]);
 const paths = z.strictObject({ BTC_OHLC_PATH_V1: lane, BTC_OLHC_PATH_V1: lane });
@@ -56,6 +59,7 @@ const viewSchema = z.strictObject({
 export type ChartView = Infer<typeof viewSchema>;
 export type Lane = Infer<typeof lane>;
 export type PriceField = Infer<typeof value>;
+export type RField = Infer<typeof rValue>;
 export type Mode = 'FICTIONAL' | 'AUTHENTIC';
 
 function lifecycle(row: Lane, times: Set<string>, decision: number, population = false) {
@@ -72,6 +76,7 @@ function lifecycle(row: Lane, times: Set<string>, decision: number, population =
   if (row.modeled_stop_price.status === 'NOT_APPLICABLE') return false;
   if (row.state === 'EXPIRED') {
     return row.entry_bucket === null && row.exit_bucket === null &&
+      row.r.status !== 'SAVED' &&
       fills.every(v => v.status === 'WITHHELD' || (v.status === 'NOT_APPLICABLE' && v.reason_code === 'NO_FILL')) &&
       ((row.reason === 'VALIDITY_WINDOW_END' && terminal === valid && cutoff >= valid) ||
        (row.reason === 'PRE_ENTRY_INVALIDATION' && terminal < valid && terminal < cutoff));
@@ -79,7 +84,9 @@ function lifecycle(row: Lane, times: Set<string>, decision: number, population =
   if (!row.entry_bucket || row.exit_bucket !== row.terminal_event_bucket) return false;
   const entry = Date.parse(row.entry_bucket);
   return (row.reason === 'STOP' || row.reason === 'TARGET') && entry >= decision &&
-    entry <= terminal && entry < valid && entry < cutoff && fills.every(v => v.status !== 'NOT_APPLICABLE');
+    entry <= terminal && entry < valid && entry < cutoff &&
+    row.r.status !== 'NOT_APPLICABLE' &&
+    fills.every(v => v.status !== 'NOT_APPLICABLE');
 }
 
 function consistent(view: ChartView, population = false) {

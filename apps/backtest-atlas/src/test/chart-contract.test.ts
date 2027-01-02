@@ -61,16 +61,44 @@ describe('SF367 closed chart evidence', () => {
       expect(parseTarget(path)).toBeNull();
     }
   });
-  it('rejects lost lanes, forbidden R, invalid lifecycle, grids, units and OHLC', () => {
+  it('rejects lost lanes, invalid R, invalid lifecycle, grids, units and OHLC', () => {
     const { view } = available();
     const group = view.lanes.REFERENCE_RAW;
     const row = group.BTC_OHLC_PATH_V1;
-    for (const change of [{ r: { status: 'SAVED', value: '1' } }, { exit_bucket: null },
+    // SF-514 (D-ECON-1-R1): valid exact R strings (positive, negative, zero, exponent, long)
+    // and truthful non-numeric states are accepted on CLOSED lanes without weakening prices.
+    for (const r of [
+      { status: 'SAVED', value: '1.50' },
+      { status: 'SAVED', value: '-1.00' },
+      { status: 'SAVED', value: '0' },
+      { status: 'SAVED', value: '-0' },
+      { status: 'SAVED', value: '-1E-7' },
+      { status: 'SAVED', value: '0.' + '1'.repeat(90) },
+      { status: 'WITHHELD', reason_code: 'BOUNDARY_CENSORED' },
+      { status: 'UNAVAILABLE', reason_code: 'NOT_RECORDED' },
+    ]) {
+      const lanes = { ...view.lanes, REFERENCE_RAW: { ...group, BTC_OHLC_PATH_V1: { ...row, r } } };
+      expect(parse({ ...packet(), chart: { status: 'AVAILABLE', view: { ...view, lanes } } })).not.toBeNull();
+    }
+    for (const change of [
+      { r: { status: 'SAVED', value: 'NaN' } },
+      { r: { status: 'SAVED', value: 1.5 } },
+      { r: { status: 'NOT_APPLICABLE', reason_code: 'NO_FILL' } },
+      { exit_bucket: null },
       { valid_until_boundary: key }, { entry_bucket: view.decision.signal_interval_start },
-      { state: 'EXPIRED' }, { modeled_stop_price: { status: 'SAVED', value: '-1' } }]) {
+      { state: 'EXPIRED' }, { modeled_stop_price: { status: 'SAVED', value: '-1' } },
+    ]) {
       const lanes = { ...view.lanes, REFERENCE_RAW: { ...group, BTC_OHLC_PATH_V1: { ...row, ...change } } };
       expect(parse({ ...packet(), chart: { status: 'AVAILABLE', view: { ...view, lanes } } })).toBeNull();
     }
+    // EXPIRED lane must reject numeric SAVED R.
+    const expiredGroup = view.lanes.ADVERSE_RAW;
+    const expiredRow = expiredGroup.BTC_OHLC_PATH_V1;
+    const badExpiredLanes = {
+      ...view.lanes,
+      ADVERSE_RAW: { ...expiredGroup, BTC_OHLC_PATH_V1: { ...expiredRow, r: { status: 'SAVED', value: '1' } } },
+    };
+    expect(parse({ ...packet(), chart: { status: 'AVAILABLE', view: { ...view, lanes: badExpiredLanes } } })).toBeNull();
     for (const change of [{ lanes: { REFERENCE_RAW: group } }, { candles: view.candles.slice(1) },
       { units: { ...view.units, volume_unit: 'CONTRACT_COUNT' } },
       ...[{ low: '100.00000000000000001' }, { volume: 0 }, { open: '1e2' }, { bucket_start: key }]
