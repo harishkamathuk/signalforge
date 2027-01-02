@@ -787,3 +787,43 @@ def test_sf511_fictional_orchestrator_end_to_end_postgres_and_recovery(
     assert uncommitted.committed is False
     assert uncommitted.storage_key is None
     assert uncommitted.prepared_storage_key is not None
+
+
+def test_sf512_catalogue_and_query_port_postgres(connect, source):
+    """Verify real PostgreSQL CatalogueAndQueryPort discovery, range read, and timings."""
+    from signalforge.persistence.market_data_query import (
+        CandleQueryRequest,
+        CatalogueAndQueryPort,
+        QueryStatus,
+    )
+
+    prepared = batch(source)
+    key = prepared.parent["storage_key"]
+    port = CatalogueAndQueryPort()
+
+    with connect() as conn:
+        assert publish(conn, prepared) == "INGESTED"
+        entries = port.list_datasets(conn)
+        assert len(entries) == 1
+        assert entries[0].storage_key == key
+        assert entries[0].classification == "FICTIONAL"
+        assert entries[0].execution_valid is False
+
+        start = source.bars[0].interval.start
+        end = source.bars[3].interval.start
+        res = port.read_candles(conn, CandleQueryRequest(storage_key=key, start=start, end=end))
+        assert res.status == QueryStatus.OK
+        assert res.row_count == 3
+        assert res.candles == source.bars[:3]
+        assert {"admission_ms", "metadata_ms", "query_ms", "total_ms"} <= set(res.timings_ms)
+
+        # Absent range fails closed.
+        absent = port.read_candles(
+            conn,
+            CandleQueryRequest(
+                storage_key=key,
+                start=source.manifest.requested_end,
+                end=source.manifest.requested_end + timedelta(minutes=5),
+            ),
+        )
+        assert absent.status == QueryStatus.ABSENT_COVERAGE
